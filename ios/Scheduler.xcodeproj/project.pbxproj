@@ -15,6 +15,8 @@
 		437F5192E8FE4E00E1C2255C /* RailNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07741295A21175D6D7B9006B /* RailNavigationTests.swift */; };
 		A76A00000000000000000003 /* RailControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A76A00000000000000000001 /* RailControls.swift */; };
 		582D3DC01436B2F6157C3268 /* SchedulerRail.js in Resources */ = {isa = PBXBuildFile; fileRef = 66978E7DC06C39670F4DCCD9 /* SchedulerRail.js */; };
+		160000000000000000000011 /* FilterSheetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160000000000000000000021 /* FilterSheetTests.swift */; };
+		160000000000000000000012 /* SchedulerControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160000000000000000000022 /* SchedulerControllerTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -38,6 +40,9 @@
 		46FD1622F79EB4B2696B2261 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		5188D04EC29F99DDD02E3199 /* SchedulerUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SchedulerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		66978E7DC06C39670F4DCCD9 /* SchedulerRail.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = SchedulerRail.js; sourceTree = "<group>"; };
+		160000000000000000000021 /* FilterSheetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterSheetTests.swift; sourceTree = "<group>"; };
+		160000000000000000000022 /* SchedulerControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchedulerControllerTests.swift; sourceTree = "<group>"; };
+		160000000000000000000023 /* SchedulerTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SchedulerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -46,6 +51,7 @@
 			children = (
 				EB0DDD68F5F35A09D5AC6DB5 /* design */,
 				8831E71B364CCF9D134F459F /* Scheduler */,
+				160000000000000000000030 /* SchedulerTests */,
 				EEFFD35F46D9AD781A80C092 /* SchedulerUITests */,
 				A02E7DEBE727B2F07082CCFF /* Products */,
 			);
@@ -68,6 +74,7 @@
 			isa = PBXGroup;
 			children = (
 				3E6F7FCD4014A6FC8D9AEAD2 /* Scheduler.app */,
+				160000000000000000000023 /* SchedulerTests.xctest */,
 				5188D04EC29F99DDD02E3199 /* SchedulerUITests.xctest */,
 			);
 			name = Products;
@@ -88,6 +95,15 @@
 				07741295A21175D6D7B9006B /* RailNavigationTests.swift */,
 			);
 			path = SchedulerUITests;
+			sourceTree = "<group>";
+		};
+		160000000000000000000030 /* SchedulerTests */ = {
+			isa = PBXGroup;
+			children = (
+				160000000000000000000021 /* FilterSheetTests.swift */,
+				160000000000000000000022 /* SchedulerControllerTests.swift */,
+			);
+			path = SchedulerTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -129,6 +145,22 @@
 			productReference = 5188D04EC29F99DDD02E3199 /* SchedulerUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		160000000000000000000040 /* SchedulerTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 160000000000000000000050 /* Build configuration list for PBXNativeTarget "SchedulerTests" */;
+			buildPhases = (
+				160000000000000000000060 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				160000000000000000000070 /* PBXTargetDependency */,
+			);
+			name = SchedulerTests;
+			productName = SchedulerTests;
+			productReference = 160000000000000000000023 /* SchedulerTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -138,6 +170,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
+					160000000000000000000040 = {
+						TestTargetID = 374966D1D7AB94212268A710;
+					};
 					92C55C8C16373D3177A1EB33 = {
 						TestTargetID = 374966D1D7AB94212268A710;
 					};
@@ -158,6 +193,7 @@
 			projectRoot = "";
 			targets = (
 				374966D1D7AB94212268A710 /* Scheduler */,
+				160000000000000000000040 /* SchedulerTests */,
 				92C55C8C16373D3177A1EB33 /* SchedulerUITests */,
 			);
 		};
@@ -196,10 +232,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		160000000000000000000060 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				160000000000000000000011 /* FilterSheetTests.swift in Sources */,
+				160000000000000000000012 /* SchedulerControllerTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
 		4D7024D34E0CBB6E3AFDBF13 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 374966D1D7AB94212268A710 /* Scheduler */;
+			targetProxy = 6597716E1F065F75F733FCBE /* PBXContainerItemProxy */;
+		};
+		160000000000000000000070 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 374966D1D7AB94212268A710 /* Scheduler */;
 			targetProxy = 6597716E1F065F75F733FCBE /* PBXContainerItemProxy */;
@@ -400,6 +450,28 @@
 			};
 			name = Debug;
 		};
+		160000000000000000000081 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = house.thezoo.githubscheduler.tests;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Scheduler.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Scheduler";
+			};
+			name = Debug;
+		};
+		160000000000000000000082 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = house.thezoo.githubscheduler.tests;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Scheduler.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Scheduler";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -426,6 +498,15 @@
 			buildConfigurations = (
 				03697EEB30CCF8D0AA6C0D6B /* Debug */,
 				5639BB9E13EA7B6858385E08 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		160000000000000000000050 /* Build configuration list for PBXNativeTarget "SchedulerTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				160000000000000000000081 /* Debug */,
+				160000000000000000000082 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

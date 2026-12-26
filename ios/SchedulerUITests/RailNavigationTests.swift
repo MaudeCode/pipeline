@@ -41,6 +41,21 @@ final class RailNavigationTests: XCTestCase {
         XCTAssertEqual(rail.viewControllers?.count, 1)
     }
 
+    private static let waitLimit: Duration = .seconds(30)
+
+    @MainActor
+    private func waitFor(_ stage: String, file: StaticString = #filePath, line: UInt = #line,
+                         until ready: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now + Self.waitLimit
+        while !ready() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for \(stage)", file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
     @MainActor
     private func fixture(_ action: String) async throws {
         let origin = try XCTUnwrap(ProcessInfo.processInfo.environment["SCHEDULER_FIXTURE"])
@@ -61,22 +76,22 @@ final class RailNavigationTests: XCTestCase {
         app.launch()
         if retry {
             let button = app.buttons["Retry connection"].firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout: 30))
+            try await waitFor("connection retry") { button.exists }
             button.tap()
         }
         let signIn = app.webViews.links["Sign in with Pocket ID"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 30))
+        try await waitFor("Pocket ID sign-in link") { signIn.exists }
         signIn.tap()
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let rail = app.buttons["Schedules"]
         let consent = system.alerts.buttons["Continue"]
         let localConsent = app.alerts.buttons["Continue"]
-        let ready = expectation(for: NSPredicate { _, _ in consent.exists || localConsent.exists || rail.exists }, evaluatedWith: nil)
-        await fulfillment(of: [ready], timeout: 30)
+        try await waitFor("system consent or signed-in rail") {
+            consent.exists || localConsent.exists || rail.exists
+        }
         if consent.exists { consent.tap() }
         else if localConsent.exists { localConsent.tap() }
-        XCTAssertTrue(rail.waitForExistence(timeout: 30))
-        XCTAssertTrue(rail.isSelected)
+        try await waitFor("selected Schedules tab") { rail.exists && rail.isSelected }
         return app
     }
 
@@ -84,26 +99,25 @@ final class RailNavigationTests: XCTestCase {
     func testBackgroundReturnRefreshesTheSelectedSchedule() async throws {
         let app = try await signIn(retry: false)
         let nightly = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "API nightly")).firstMatch
-        XCTAssertTrue(nightly.waitForExistence(timeout: 10))
+        try await waitFor("nightly schedule") { nightly.exists }
         nightly.tap()
         let back = app.buttons["Back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.webViews.links["All history"].waitForExistence(timeout: 10))
+        try await waitFor("nightly Back button") { back.exists }
+        try await waitFor("nightly history link") { app.webViews.links["All history"].exists }
         // Home can leave Pipeline visible on Duo. Switch apps and verify the actual lifecycle state.
         XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
-        let background = expectation(for: NSPredicate { _, _ in
+        try await waitFor("Pipeline to enter the background") {
             let state = app.state
             return state == .runningBackground || state == .runningBackgroundSuspended
-        }, evaluatedWith: nil)
-        await fulfillment(of: [background], timeout: 10)
+        }
         try await fixture("resume")
         app.activate()
-        XCTAssertTrue(app.webViews.staticTexts["Resumed nightly"].waitForExistence(timeout: 10))
+        try await waitFor("refreshed schedule detail") { app.webViews.staticTexts["Resumed nightly"].exists }
         XCTAssertTrue(app.buttons["Schedules"].isSelected)
         XCTAssertTrue(app.webViews.links["All history"].exists)
         back.tap()
         let updated = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "Resumed nightly")).firstMatch
-        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+        try await waitFor("refreshed schedule list") { updated.exists }
         XCTAssertFalse(nightly.exists)
     }
 
@@ -114,24 +128,24 @@ final class RailNavigationTests: XCTestCase {
         let filter = app.buttons["Filter schedules"].firstMatch
         filter.tap()
         let state = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "State")).firstMatch
-        XCTAssertTrue(state.waitForExistence(timeout: 30))
+        try await waitFor("State picker") { state.exists }
         state.tap()
         app.buttons["Paused"].firstMatch.tap()
         app.buttons["Done"].firstMatch.tap()
         let paused = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "Site link check")).firstMatch
-        XCTAssertTrue(paused.waitForExistence(timeout: 30))
+        try await waitFor("paused schedule") { paused.exists }
         XCTAssertFalse(app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "API nightly")).firstMatch.exists)
         paused.tap()
         let back = app.buttons["Back"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 30))
+        try await waitFor("paused schedule Back button") { back.exists }
         back.tap()
-        XCTAssertTrue(paused.waitForExistence(timeout: 30))
+        try await waitFor("filtered list after Back") { paused.exists }
         XCTAssertTrue(rail.isSelected)
         let updated = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "Updated link check")).firstMatch
         XCTAssertFalse(updated.exists)
         try await fixture("pull")
         app.webViews.firstMatch.swipeDown()
-        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+        try await waitFor("pull-to-refresh result") { updated.exists }
         XCTAssertFalse(paused.exists)
         XCTAssertFalse(app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "API nightly")).firstMatch.exists)
     }

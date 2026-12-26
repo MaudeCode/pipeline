@@ -1,0 +1,81 @@
+import AuthenticationServices
+import WebKit
+import XCTest
+@testable import Scheduler
+
+@MainActor
+final class SchedulerControllerTests: XCTestCase {
+    private final class RecordingWebView: WKWebView {
+        var requests: [URLRequest] = []
+        var currentURL: URL?
+        override var url: URL? { currentURL }
+        override func load(_ request: URLRequest) -> WKNavigation? {
+            requests.append(request)
+            return nil
+        }
+    }
+
+    private func fixture() throws -> (SchedulerController, RecordingWebView, URL) {
+        let web = RecordingWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let controller = SchedulerController(webView: web)
+        controller.loadViewIfNeeded()
+        addTeardownBlock { @MainActor in controller.disconnect() }
+        let origin = try XCTUnwrap(web.requests.first?.url)
+        web.requests.removeAll()
+        return (controller, web, origin)
+    }
+
+    func testProcessLossRestoresTheSignedInSelectionOnlyOnce() throws {
+        let (controller, web, origin) = try fixture()
+        web.currentURL = origin.appendingPathComponent("runs")
+        controller.receiveRailMessage([
+            "generation": 0, "tabs": [["path": "/runs", "name": "Runs"]], "actions": [],
+            "tab": "/runs", "context": "runs", "back": false, "modal": false
+        ])
+        controller.receiveRailMessage(["generation": 0, "position": ["url": "/runs?run=42", "list": 80]])
+        controller.webViewWebContentProcessDidTerminate(web)
+        // A second loss before the new rail arrives must not reuse the old document’s position.
+        controller.webViewWebContentProcessDidTerminate(web)
+        XCTAssertEqual(web.requests.map { $0.url?.absoluteString }, [origin.absoluteString + "/runs?run=42", origin.absoluteString])
+        XCTAssertEqual(web.requests.map(\.httpMethod), ["GET", "GET"])
+    }
+
+    func testUnavailablePageRetriesUntilASchedulerPageFinishes() throws {
+        let (controller, web, origin) = try fixture()
+        let runs = origin.appendingPathComponent("runs")
+        func overlay() -> UIContentUnavailableView? {
+            controller.view.subviews.compactMap { $0 as? UIContentUnavailableView }.first
+        }
+        let login = try XCTUnwrap(HTTPURLResponse(url: runs, statusCode: 503, httpVersion: nil,
+                                                  headerFields: ["X-Scheduler-Page": "login"]))
+        let failure = try XCTUnwrap(HTTPURLResponse(url: runs, statusCode: 503, httpVersion: nil, headerFields: nil))
+        XCTAssertEqual(controller.navigationPolicy(for: login, isMainFrame: true), .allow)
+        XCTAssertEqual(controller.navigationPolicy(for: failure, isMainFrame: false), .allow)
+        XCTAssertNil(overlay())
+        XCTAssertEqual(controller.navigationPolicy(for: failure, isMainFrame: true), .cancel)
+        let unavailable = try XCTUnwrap(overlay())
+        controller.retryUnavailable()
+        XCTAssertEqual(web.requests.first?.url, runs)
+
+        let offline = URLError(.notConnectedToInternet, userInfo: [NSURLErrorFailingURLErrorKey: origin.appendingPathComponent("auth/native/exchange")])
+        controller.webView(web, didFailProvisionalNavigation: nil, withError: offline)
+        XCTAssertTrue(overlay() === unavailable)
+        controller.retryUnavailable()
+        XCTAssertEqual(web.requests.map(\.url), [runs, origin])
+        web.currentURL = origin
+        controller.webView(web, didFinish: nil)
+        XCTAssertNil(overlay())
+        controller.webView(web, didFail: nil, withError: URLError(.cancelled))
+        controller.retryUnavailable()
+        XCTAssertNil(overlay())
+        XCTAssertEqual(web.requests.count, 2)
+    }
+
+    func testCancelledSignInIsSilentButExchangeFailureOffersAnotherAttempt() throws {
+        XCTAssertNil(SchedulerController.signInAlert(for: ASWebAuthenticationSessionError(.canceledLogin)))
+        let alert = try XCTUnwrap(SchedulerController.signInAlert(for: WKError(.javaScriptExceptionOccurred)))
+        XCTAssertEqual(alert.title, "Couldn’t sign in")
+        XCTAssertEqual(alert.message, "Return to Pipeline and try signing in again.")
+        XCTAssertEqual(alert.actions.map(\.title), ["OK"])
+    }
+}

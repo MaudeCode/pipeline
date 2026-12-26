@@ -90,7 +90,7 @@ struct FilterSheet: View {
     }
 }
 
-private extension Array where Element == FilterSheetState.Option {
+extension Array where Element == FilterSheetState.Option {
     var chunkedByGroup: [[Element]] {
         reduce(into: []) { groups, option in
             if !groups.isEmpty && groups[groups.count - 1].last?.group == option.group {

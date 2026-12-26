@@ -15,7 +15,9 @@ final class SchedulerScene: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
         window.backgroundColor = Self.canvas
-        window.rootViewController = SchedulerController()
+        let configuration = WKWebViewConfiguration()
+        configuration.applicationNameForUserAgent = "SchedulerDuo/1"
+        window.rootViewController = SchedulerController(webView: WKWebView(frame: .zero, configuration: configuration))
         self.window = window
         window.makeKeyAndVisible()
     }
@@ -56,7 +58,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         guard let url else { return false }
         return url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
     }
-    private var web: WKWebView!
+    private let web: WKWebView
     private let refreshIndicator = UIActivityIndicatorView(style: .medium)
     private var rail: RailState?
     private var generation = 0
@@ -68,18 +70,24 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     private var position: [String: Any]?
     private var restoring: [String: Any]?
 
+    init(webView: WKWebView) {
+        web = webView
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = SchedulerScene.canvas
         delegate = self
-        let configuration = WKWebViewConfiguration()
-        configuration.applicationNameForUserAgent = "SchedulerDuo/1"
-        configuration.userContentController.add(self, name: "schedulerRail")
+        let scripts = web.configuration.userContentController
+        scripts.add(self, name: "schedulerRail")
         let script = try! String(contentsOf: Bundle.main.url(forResource: "SchedulerRail", withExtension: "js")!, encoding: .utf8)
         let expected = String(decoding: try! JSONEncoder().encode(origin.absoluteString), as: UTF8.self)
-        configuration.userContentController.addUserScript(WKUserScript(
+        scripts.addUserScript(WKUserScript(
             source: "if (location.origin === \(expected)) {\n\(script)\n}", injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        web = WKWebView(frame: .zero, configuration: configuration)
         // Let the native canvas show through until the first document paints.
         web.isOpaque = false
         web.backgroundColor = .clear
@@ -104,7 +112,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         refreshIndicator.stopAnimating()
         signInTask?.cancel()
         authentication?.cancel()
-        web?.configuration.userContentController.removeScriptMessageHandler(forName: "schedulerRail")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "schedulerRail")
     }
 
     private func page(_ item: Destination? = nil) -> UINavigationController {
@@ -201,7 +209,12 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         let source = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, source.protocol == origin.scheme, source.host == origin.host,
               source.port == (origin.port ?? 0) || (origin.port == nil && source.port == 443),
-              let body = message.body as? [String: Any], body["generation"] as? Int == generation else { return }
+              let body = message.body as? [String: Any] else { return }
+        receiveRailMessage(body)
+    }
+
+    func receiveRailMessage(_ body: [String: Any]) {
+        guard body["generation"] as? Int == generation else { return }
         if let refreshing = body["refreshing"] as? Bool {
             if refreshing, currentRail != nil {
                 web.bringSubviewToFront(refreshIndicator)
@@ -280,13 +293,17 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
                     location.replace(destination.href);
                     """, arguments: ["code": code, "verifier": verifier], in: nil, contentWorld: .defaultClient)
             } catch {
-                if Task.isCancelled || (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { return }
-                let message = (error as? SignInError)?.errorDescription ?? "Return to Pipeline and try signing in again."
-                let alert = UIAlertController(title: "Couldn’t sign in", message: message, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "OK", style: .default))
-                present(alert, animated: true)
+                if let alert = Self.signInAlert(for: error) { present(alert, animated: true) }
             }
         }
+    }
+
+    static func signInAlert(for error: Error) -> UIAlertController? {
+        if Task.isCancelled || (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { return nil }
+        let message = (error as? SignInError)?.errorDescription ?? "Return to Pipeline and try signing in again."
+        let alert = UIAlertController(title: "Couldn’t sign in", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        return alert
     }
 
     private static let callbackScheme = "house.thezoo.githubscheduler"
@@ -361,18 +378,21 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        if response.isForMainFrame {
-            let http = response.response as? HTTPURLResponse
-            let page = http?.value(forHTTPHeaderField: "X-Scheduler-Page") ?? ""
-            nextPageIsSignedIn = isScheduler(response.response.url) && http?.statusCode == 200
-                && ["schedules", "history", "runs", "releases", "tokens", "webhook"].contains(page)
-        }
-        if response.isForMainFrame, isScheduler(response.response.url),
-           let http = response.response as? HTTPURLResponse, (500...599).contains(http.statusCode),
-           http.value(forHTTPHeaderField: "X-Scheduler-Page") != "login" {
+        decisionHandler(navigationPolicy(for: response.response, isMainFrame: response.isForMainFrame))
+    }
+
+    func navigationPolicy(for response: URLResponse, isMainFrame: Bool) -> WKNavigationResponsePolicy {
+        guard isMainFrame else { return .allow }
+        nextPageIsSignedIn = false
+        guard isScheduler(response.url), let http = response as? HTTPURLResponse else { return .allow }
+        let page = http.value(forHTTPHeaderField: "X-Scheduler-Page") ?? ""
+        nextPageIsSignedIn = http.statusCode == 200
+            && ["schedules", "history", "runs", "releases", "tokens", "webhook"].contains(page)
+        if (500...599).contains(http.statusCode), page != "login" {
             unavailable(http.url)
-            decisionHandler(.cancel)
-        } else { decisionHandler(.allow) }
+            return .cancel
+        }
+        return .allow
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
