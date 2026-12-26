@@ -16,5 +16,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "public", "scripts/*.ts"]
+  "include": ["src", "test", "public", "scripts/*.ts", "ios/*.ts"]
 }
