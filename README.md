@@ -27,6 +27,8 @@ bun start
 
 Run `bun run typecheck`, `bun test` (SQLite), `scripts/with-postgres.sh bun test` (disposable Postgres 17 in Docker) and `bun run check:web`. CI runs all four, builds native amd64 and arm64 images, and runs `scripts/container-smoke.sh` against each, with a mounted data directory and on Postgres. On Postgres it also runs `scripts/two-copies.ts`: two containers behind a round-robin proxy are updated from the last published image, one is killed in the middle of a dispatch and a release, and the database is taken away. The `Checks` job requires all of them. To run one of those scenarios (`update`, `kill` or `outage`) on an image you built: `scripts/with-postgres.sh bun scripts/two-copies.ts pipeline update`.
 
+Server tests use the harness clock for GitHub request deadlines. To exercise a timeout, start the request, await `fake.waitForHang()` (or pass the number of hung requests expected), advance the clock by the configured timeout, then await the result. The service and tests that select `realTime` use the system clock.
+
 ### Installed web app
 
 Use Safari's Share → Add to Home Screen to install Pipeline. Its manifest launches `/` in a standalone window, and every entry page, including sign-in, supplies the same install metadata. The layout supports Duo's outer display, inner display, and split view. Safari supplies the safe content viewport with `viewport-fit=contain`; the shell does not add system insets a second time, and returning to the app refreshes the current page without discarding an open editor.

@@ -600,7 +600,16 @@ export class FakeGitHub {
     return Response.json(wrap(all.slice((page - 1) * size, page * size)), { headers });
   }
 
+  private nextHang = Promise.withResolvers<void>();
+
+  /** Wait for the nth deliberately hung request since this fake started. */
+  async waitForHang(count = 1): Promise<void> {
+    while (this.hanging.length < count) await this.nextHang.promise;
+  }
+
   private hang(): Promise<Response> {
+    this.nextHang.resolve();
+    this.nextHang = Promise.withResolvers<void>();
     return new Promise((resolve) => this.hanging.push(() => resolve(new Response(null, { status: 504 }))));
   }
 

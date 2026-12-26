@@ -116,7 +116,7 @@ function sessionView(identity: Identity) {
 /** The first letters of up to two words of a name, for someone with no picture. */
 const initials = (name: string) => (name.match(/\p{L}+/gu) ?? []).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
 
-export type AppOptions = { config: Config; now?: () => number; log?: Logger; /** How Cowtail is reached; tests record requests here. */ fetch?: typeof fetch };
+export type AppOptions = { config: Config; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** How Cowtail is reached; tests record requests here. */ fetch?: typeof fetch };
 export type App = Awaited<ReturnType<typeof createApp>>;
 
 class HttpError extends Error {
@@ -232,7 +232,7 @@ function authorize(principal: Principal, actions: Action | Action[], schedule?: 
   if (!scopes.some((s) => covers(s, token, schedule))) throw denied;
 }
 
-export async function createApp({ config, now = Date.now, log = new Logger(undefined, now), fetch: cowtailFetch }: AppOptions) {
+export async function createApp({ config, now = Date.now, deadline, log = new Logger(undefined, now), fetch: cowtailFetch }: AppOptions) {
   log.addSecret(config.operatorToken);
   log.addSecret(config.github.privateKey);
   if (config.databaseUrl) {
@@ -250,7 +250,7 @@ export async function createApp({ config, now = Date.now, log = new Logger(undef
   /** When each repository was last written to through Pipeline: a tag or a dispatch. */
   const writtenAt = new Map<string, number>();
   const github = new GitHubClient({
-    ...config.github, timeoutMs: config.dispatchTimeoutMs, now, log,
+    ...config.github, timeoutMs: config.dispatchTimeoutMs, deadline, now, log,
     async onWrite(repository) {
       writtenAt.set(repository.toLowerCase(), now());
       // What GitHub did stands whether or not this can be noted, and its answer must reach whoever asked for it.

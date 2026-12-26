@@ -48,6 +48,12 @@ jobs:
             file=$(echo "$asset" | sed -E 's|^/v/[^/]+/|/|')
             test -f "public$file" || { echo "Test names a missing client asset $asset"; exit 1; }
           done
+      - name: Keep GitHub deadlines on the test clock
+        run: |
+          if grep -nE 'DISPATCH_TIMEOUT_SECONDS[[:space:]]*:' test/harness.ts; then
+            echo 'Use the configured deadline and advance the test clock after the fake receives the request.'
+            exit 1
+          fi
       - run: bun run typecheck
       - run: bun test
       - name: The same tests on Postgres

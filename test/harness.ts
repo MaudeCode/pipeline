@@ -41,11 +41,22 @@ export class Clock {
     this.t = Date.parse(iso);
   }
   now = () => this.t;
+  private deadlines = new Map<AbortController, number>();
+  deadline = (ms: number) => {
+    const controller = new AbortController();
+    this.deadlines.set(controller, this.t + ms);
+    return controller.signal;
+  };
   set(iso: string) {
-    this.t = Date.parse(iso);
+    this.advance(Date.parse(iso) - this.t);
   }
   advance(ms: number) {
     this.t += ms;
+    for (const [controller, at] of this.deadlines) {
+      if (this.t < at) continue;
+      this.deadlines.delete(controller);
+      controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    }
   }
 }
 
@@ -67,13 +78,12 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
     GITHUB_API_URL: fake.url,
     DATA_DIR: dir,
     ...(postgres && { DATABASE_URL: postgres.url }),
-    DISPATCH_TIMEOUT_SECONDS: "0.3",
     COOKIE_SECURE: "false",
     ...opts.env,
   };
   const apps: App[] = [];
   const start = async (overrides: Record<string, string> = {}) => {
-    const app = await createApp({ config: loadConfig({ ...env, ...overrides }), now, log: new Logger((l) => logs.push(l), now), fetch: opts.fetch });
+    const app = await createApp({ config: loadConfig({ ...env, ...overrides }), now, deadline: opts.realTime ? undefined : clock.deadline, log: new Logger((l) => logs.push(l), now), fetch: opts.fetch });
     apps.push(app);
     return app;
   };
@@ -141,9 +151,11 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
       return (await call("GET", `/api/occurrences${scheduleId ? `?scheduleId=${scheduleId}` : ""}`)).body.occurrences as any[];
     },
     async cleanup() {
+      // Free any requests a timed-out test left hanging before waiting for its ticks.
+      fake.stop();
+      await Promise.allSettled(apps.map((a) => a.drain()));
       for (const a of apps) await a.close().catch(() => {});
       await postgres?.drop();
-      fake.stop();
       rmSync(dir, { recursive: true, force: true });
     },
   };

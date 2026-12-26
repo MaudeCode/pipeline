@@ -11,7 +11,14 @@ afterEach(() => h?.cleanup());
 async function dispatchOnce(fault?: Fault) {
   const s = await h.createSchedule();
   if (fault) h.fake.faults.dispatch.push(fault);
-  await h.call("POST", `/api/schedules/${s.id}/trigger`);
+  const trigger = h.call("POST", `/api/schedules/${s.id}/trigger`);
+  if (fault?.kind === "hang" || fault?.kind === "create-then-hang") {
+    await h.fake.waitForHang();
+    h.clock.advance(loadConfig(h.env).dispatchTimeoutMs);
+    expect((await trigger).body.occurrence.latestAttempt.dispatch).toMatchObject({ state: "unknown", error: expect.stringContaining("timed out") });
+  } else {
+    await trigger;
+  }
   await h.tick();
   return s;
 }
@@ -99,6 +106,18 @@ describe("ambiguous dispatch outcomes", () => {
 });
 
 describe("definite outcomes", () => {
+  test("a late dispatch token leaves the attempt unsent at the configured deadline", async () => {
+    h = await harness({ env: { DISPATCH_TIMEOUT_SECONDS: "2" } });
+    const s = await h.createSchedule();
+    const token = h.fake.holdNext("/app/installations/1000/access_tokens");
+    const trigger = h.call("POST", `/api/schedules/${s.id}/trigger`);
+    await token.captured;
+    h.clock.advance(2_000);
+    token.release();
+    expect((await trigger).body.occurrence.latestAttempt.dispatch).toMatchObject({ state: "not_sent", error: expect.stringContaining("timed out") });
+    expect(h.fake.dispatchRequests).toHaveLength(0);
+  });
+
   test.each([
     { name: "429 with Retry-After", fault: { kind: "status", status: 429, headers: { "retry-after": "120" }, body: { message: "API rate limit exceeded" } } },
     {
@@ -179,12 +198,20 @@ test("a service told to stop waits 5 seconds by default, and not at all on SQLit
   expect([delay({}), delay({ DATABASE_URL: "postgres://db/pipeline" }), delay({ DATABASE_URL: "postgres://db/pipeline", STOP_DELAY_SECONDS: "0" })]).toEqual([0, 5000, 0]);
 });
 
+test("the service clock aborts a hung GitHub request without a test deadline", async () => {
+  h = await harness({ realTime: true, env: { DISPATCH_TIMEOUT_SECONDS: "1" } });
+  h.fake.faults.app.push({ kind: "hang" });
+  const events = h.call("GET", "/api/webhook/events");
+  await h.fake.waitForHang();
+  expect(await events).toMatchObject({ status: 502, body: { error: expect.stringContaining("timed out") } });
+});
+
 describe("process crashes", () => {
   /**
-   * Start a manual dispatch in the real service and SIGKILL it at `crashWhen`. `beforeTrigger` runs once the
+   * Start a manual dispatch in the real service and SIGKILL it once the fake holds the request. `beforeTrigger` runs once the
    * schedule exists, so injected faults hit the dispatch.
    */
-  async function crashDuringDispatch(crashWhen: () => boolean, beforeTrigger: () => void = () => {}) {
+  async function crashDuringDispatch(beforeTrigger: () => void) {
     const { proc, url } = await startService();
     const schedule = await (
       await fetch(`${url}/api/schedules`, {
@@ -195,12 +222,12 @@ describe("process crashes", () => {
     ).json();
     beforeTrigger();
     void fetch(`${url}/api/schedules/${schedule.schedule.id}/trigger`, { method: "POST", headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }).catch(() => {});
-    for (let i = 0; !crashWhen(); i++) {
-      if (i > 200) throw new Error("crash point never reached");
-      await Bun.sleep(25);
+    try {
+      await h.fake.waitForHang();
+    } finally {
+      proc.kill("SIGKILL");
+      await proc.exited;
     }
-    proc.kill("SIGKILL");
-    await proc.exited;
     // Postgres can't tell that it is gone until its time runs out.
     if (POSTGRES) await onServer("UPDATE copies SET expires_at = 0", h.env.DATABASE_URL);
     return schedule.schedule.id as number;
@@ -209,8 +236,7 @@ describe("process crashes", () => {
   test("a crash after sending recovers the created run without replaying", async () => {
     h = await harness({ realTime: true });
     await h.app.close();
-    h.fake.faults.dispatch.push({ kind: "create-then-hang" });
-    const scheduleId = await crashDuringDispatch(() => h.fake.runs.length === 1);
+    const scheduleId = await crashDuringDispatch(() => h.fake.faults.dispatch.push({ kind: "create-then-hang" }));
 
     await h.restart();
     await h.tick();
@@ -222,11 +248,8 @@ describe("process crashes", () => {
   test("a crash before sending leaves the attempt unknown for the operator without replaying", async () => {
     h = await harness({ realTime: true });
     await h.app.close();
-    const dispatchTokens = () => h.fake.tokenRequests.filter((t) => t.permissions.actions === "write").length;
-    const scheduleId = await crashDuringDispatch(
-      () => dispatchTokens() === 1,
-      () => h.fake.faults.token.push({ kind: "hang" }),
-    );
+    const scheduleId = await crashDuringDispatch(() => h.fake.faults.token.push({ kind: "hang" }));
+    expect(h.fake.tokenRequests.filter((t) => t.permissions.actions === "write")).toHaveLength(1);
 
     await h.restart();
     await h.tick();
