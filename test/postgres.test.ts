@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { TAG_LAST_RELEASE } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness | undefined;
 const after: (() => unknown)[] = [];
@@ -207,7 +207,7 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
 
   /** An open page: what it is told on connecting, and then as it comes. */
   async function open({ app }: Copy, since = "", token = OPERATOR_TOKEN) {
-    const res = await app.fetch(new Request(`http://scheduler.test/api/events?scoped=1&since=${encodeURIComponent(since)}`, { headers: { authorization: `Bearer ${token}` } }));
+    const res = await app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1&since=${encodeURIComponent(since)}`, { headers: { authorization: `Bearer ${token}` } }));
     expect(res.status).toBe(200);
     const reader = res.body!.getReader();
     after.push(() => reader.cancel());

@@ -1,7 +1,7 @@
 import { clientAssets, pages } from "./assets";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Logger } from "../src/log";
-import { MINUTE, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -23,12 +23,12 @@ describe("authentication", () => {
       expect(ui.text).not.toContain("/schedules.js");
       expect(ui.text).not.toContain('id="first-view"');
     }
-    const icon = await h.app.fetch(new Request("http://scheduler.test/favicon.png"));
+    const icon = await h.app.fetch(new Request(`${TEST_ORIGIN}/favicon.png`));
     expect(icon.status).toBe(200);
     expect(icon.headers.get("content-type")).toBe("image/png");
 
     const form = (token: string) =>
-      h.app.fetch(new Request("http://scheduler.test/login", { method: "POST", body: new URLSearchParams({ token }) }));
+      h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token }) }));
     expect((await form("wrong-token-0123456789")).status).toBe(401);
     const signedIn = await form(OPERATOR_TOKEN);
     expect(signedIn.status).toBe(303);
@@ -43,7 +43,7 @@ describe("authentication", () => {
     await h.restart(); // an image update keeps the session
     expect((await h.call("GET", "/api/schedules", undefined, session)).status).toBe(200);
 
-    await h.app.fetch(new Request("http://scheduler.test/logout", { method: "POST", headers: { cookie } }));
+    await h.app.fetch(new Request(`${TEST_ORIGIN}/logout`, { method: "POST", headers: { cookie } }));
     expect((await h.call("GET", "/api/schedules", undefined, session)).status).toBe(401);
 
     const fresh = { authorization: "", cookie: (await form(OPERATOR_TOKEN)).headers.get("set-cookie")!.split(";")[0]! };
@@ -67,7 +67,7 @@ test("release pages share immutable first-paint assets and inline just the sprit
 
 test("static assets revalidate the selected representation without sending its bytes again", async () => {
   h = await harness();
-  const get = (headers: HeadersInit = {}) => h.app.fetch(new Request("http://scheduler.test/reveal.js", { headers }));
+  const get = (headers: HeadersInit = {}) => h.app.fetch(new Request(`${TEST_ORIGIN}/reveal.js`, { headers }));
   const plain = await get();
   const tag = plain.headers.get("etag")!;
   expect(tag).toMatch(/^"[a-f0-9]+"$/);
@@ -87,7 +87,7 @@ test("static assets revalidate the selected representation without sending its b
 test("text assets negotiate gzip and preserve the original bytes", async () => {
   h = await harness();
   for (const path of ["/v/0.0.0-dev/reveal.js", "/style.css", "/icons.svg", "/manifest.webmanifest"]) {
-    const get = (encoding: string) => h.app.fetch(new Request(`http://scheduler.test${path}`, { headers: { "Accept-Encoding": encoding } }));
+    const get = (encoding: string) => h.app.fetch(new Request(`${TEST_ORIGIN}${path}`, { headers: { "Accept-Encoding": encoding } }));
     const compressed = await get("br, gzip");
     expect(compressed.headers.get("content-encoding")).toBe("gzip");
     expect(compressed.headers.get("vary")).toBe("Accept-Encoding");
@@ -200,7 +200,7 @@ describe("secret handling", () => {
 test("a session lasts while it is used: each visit starts its 30 days again, and one left unused ends", async () => {
   h = await harness();
   const DAY = 24 * 60 * 60_000;
-  const signedIn = await h.app.fetch(new Request("http://scheduler.test/login", { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+  const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
   const session = { authorization: "", cookie: signedIn.headers.get("set-cookie")!.split(";")[0]! };
   const visit = () => h.call("GET", "/", undefined, session);
 
@@ -228,7 +228,7 @@ test("a session lasts while it is used: each visit starts its 30 days again, and
 test("SESSION_DAYS sets how long an unused session lasts, and a session of a day or less still renews with use", async () => {
   h = await harness({ env: { SESSION_DAYS: "1" } });
   const HOUR = 60 * 60_000;
-  const signedIn = await h.app.fetch(new Request("http://scheduler.test/login", { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+  const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
   expect(signedIn.headers.get("set-cookie")).toContain("Max-Age=86400");
   const session = { authorization: "", cookie: signedIn.headers.get("set-cookie")!.split(";")[0]! };
   // Used at hour 13, it runs to hour 37, so it is still good at hour 30, past its first expiry.

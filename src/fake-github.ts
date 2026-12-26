@@ -208,9 +208,9 @@ export class FakeGitHub {
    *   feature, so a minor is suggested; a failed CI run with a long log, and a passed nightly. v1.4.0 was made public
    *   on TestFlight.
    * - `example-org/web`: v2.0.0 is being released right now (its run is in progress for the next 40 seconds).
+   *   Staging and production run the same commit. Deploying the next commit to staging failed.
    * - `example-org/mobile`: its last release run failed, and one commit is unreleased. Making v0.8.0 public on
    *   TestFlight failed, so it is offered again.
-   *   It is hosted too: production runs what staging last deployed, and deploying the commit after it to staging failed.
    * - `acme-labs/site`: commits but no release yet, and a run on a branch with a very long name. It deploys without
    *   releases: staging runs its head, and production the commit before, so there is one to promote.
    * Commits follow Conventional Commits, and each release is dated when its run was, by its tagged commit.
@@ -674,7 +674,8 @@ export class FakeGitHub {
       if (fault?.kind === "status") return this.respond(fault);
       if (fault) return this.hang();
       if (this.now() >= this.allEventsAt) this.appEvents = ["workflow_run", "workflow_job", "push", "create", "delete"];
-      return Response.json({ slug: "example-scheduler", owner: { login: "example-org", type: "Organization" }, html_url: `${this.web}/apps/example-scheduler`, events: this.appEvents });
+      const slug = "example-pipeline";
+      return Response.json({ slug, owner: { login: "example-org", type: "Organization" }, html_url: `${this.web}/apps/${slug}`, events: this.appEvents });
     }
 
     if (path === "/app/hook/deliveries" && req.method === "GET") {
