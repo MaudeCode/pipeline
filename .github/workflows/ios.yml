@@ -47,6 +47,27 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.4 }
       - run: bun install --frozen-lockfile
+      - name: Check native test fixtures and main-actor waits
+        run: |
+          awk '
+            /"xcodebuild".*"-quiet"/ {
+              print FILENAME ":" FNR " Preserve XCTest failure messages and wait stages in CI"
+              failed = 1
+            }
+            /[Cc]onsent[.]exists.*[|][|].*rail[.]exists/ {
+              print FILENAME ":" FNR " Wait for the signed-in response before querying the rail"
+              failed = 1
+            }
+            /class[[:space:]]+[[:alnum:]_]+[[:space:]]*:[[:space:]]*WKNavigationResponse/ {
+              print FILENAME ":" FNR " Pass an HTTPURLResponse to navigationPolicy instead of subclassing WKNavigationResponse"
+              failed = 1
+            }
+            /waitFor(Non)?Existence[[:space:]]*[(]|XCTNSPredicateExpectation|expectation[(]for:[[:space:]]*NSPredicate/ {
+              print FILENAME ":" FNR " Use waitFor with a stage name and a main-actor condition"
+              failed = 1
+            }
+            END { exit failed }
+          ' ios/simulator-site.ts ios/SchedulerTests/*.swift ios/SchedulerUITests/*.swift
       - name: Recover, sign in and navigate on a fresh Duo
         env:
           DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer

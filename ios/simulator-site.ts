@@ -17,6 +17,11 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT 
       });
       unavailable = path === "/fixture/retry";
       await site;
+    } else if (path === "/fixture/recover") {
+      // Activation can retry the page before the test sees the connection screen.
+      unavailable = false;
+    } else if (path === "/fixture/signed-in") {
+      return new Response(null, { status: (await site).servedSchedules ? 204 : 202 });
     } else {
       // The next read must see the new name on the same schedule.
       const change = path === "/fixture/pull" ? ["Site link check", "Updated link check"]
@@ -28,11 +33,13 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT 
     }
     return new Response(null, { status: 204 });
   }
-  if (unavailable && path === "/") {
-    unavailable = false;
-    return new Response("Unavailable", { status: 503 });
-  }
-  return (await site).app.fetch(req);
+  if (unavailable && path === "/") return new Response("Unavailable", { status: 503 });
+  const current = await site;
+  const response = await current.app.fetch(req);
+  // Keep the signal with this fixture, even if a previous launch finishes a request after reset.
+  if (testing && req.method === "GET" && path === "/" && response.status === 200 &&
+      response.headers.get("X-Scheduler-Page") === "schedules") current.servedSchedules = true;
+  return response;
 } });
 const origin = `http://localhost:${server.port}`;
 async function makeSite() {
@@ -41,7 +48,7 @@ async function makeSite() {
     PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "operators",
   } });
   world.fake.latencyMs = 250;
-  return world;
+  return { ...world, servedSchedules: false };
 }
 // Requests arriving during startup or a fixture reset wait for the new database.
 let site = makeSite();
@@ -62,7 +69,7 @@ if (testing) {
   try {
     const device = process.env.SCHEDULER_TEST_DEVICE;
     if (!device) throw new Error("Set SCHEDULER_TEST_DEVICE to a fresh Duo simulator ID");
-    const result = Bun.spawn(["xcodebuild", "-quiet", "test", "-project", "ios/Scheduler.xcodeproj", "-scheme", "Scheduler",
+    const result = Bun.spawn(["xcodebuild", "test", "-project", "ios/Scheduler.xcodeproj", "-scheme", "Scheduler",
       "-destination", `id=${device}`, "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO",
       `SCHEDULER_HOST=localhost:${server.port}`], {
       env: { ...process.env, TEST_RUNNER_SCHEDULER_FIXTURE: origin },

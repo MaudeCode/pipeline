@@ -44,6 +44,17 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "160000000000000000000040"
+               BuildableName = "SchedulerTests.xctest"
+               BlueprintName = "SchedulerTests"
+               ReferencedContainer = "container:Scheduler.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "92C55C8C16373D3177A1EB33"
                BuildableName = "SchedulerUITests.xctest"
                BlueprintName = "SchedulerUITests"
