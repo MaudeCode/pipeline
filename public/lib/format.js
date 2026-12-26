@@ -4,7 +4,7 @@
 /** The browser tab's title: what is open, then the product, as the server writes it. @param {string[]} parts */
 export const pageTitle = (...parts) => [...parts, "Pipeline"].join(" · ");
 
-export const DATE_TIME = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const DATE_TIME = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 const DATE_TIME_YEAR = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 

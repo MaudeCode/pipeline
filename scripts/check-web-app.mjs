@@ -304,7 +304,7 @@ try {
       // Filtering a list while its selected schedule stays visible leaves the detail intact.
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(origin + "/?schedule=" + schedule.id);
-      await page.locator("#detail .timeline .row, #detail .timeline li:not(.skeleton)").first().waitFor();
+      await page.locator("#detail .timeline li:not(.skeleton)").first().waitFor();
       const detailReads = [];
       const watchDetail = request => {
         const path = new URL(request.url()).pathname;
