@@ -18,7 +18,7 @@ describe("authentication", () => {
     for (const path of ["/", "/history"]) {
       const ui = await h.call("GET", path, undefined, { authorization: "" });
       expect(ui.text).toContain('action="/login"');
-      expect(ui.text).toContain('href="/favicon.png"');
+      expect(ui.text).toContain('href="/v/0.0.0-dev/favicon.png"');
       expect(ui.text).not.toContain("/schedules.js");
       expect(ui.text).not.toContain('id="first-view"');
     }
@@ -49,6 +49,52 @@ describe("authentication", () => {
     h.clock.advance(30 * 24 * 60 * MINUTE);
     expect((await h.call("GET", "/api/schedules", undefined, fresh)).status).toBe(401);
   });
+});
+
+test("release pages share immutable first-paint assets and inline just the sprite markup", async () => {
+  h = await harness({ env: { PIPELINE_VERSION: "2.0.0" } });
+  for (const path of ["/login", "/"]) {
+    const { text } = await h.call("GET", path);
+    expect(text).toContain('<script src="/v/2.0.0/reveal.js">');
+    expect(text).toContain('rel="icon" type="image/png" href="/v/2.0.0/favicon.png"');
+    expect(text).toContain('class="brand-icon" src="/v/2.0.0/favicon.png"');
+    const sprite = text.match(/<svg class="sprite"[^>]*>([\s\S]*?)<\/svg>/)?.[1];
+    expect(sprite).toContain('<symbol id="i-');
+    expect(sprite).not.toContain("<!--");
+  }
+});
+
+test("static assets revalidate the selected representation without sending its bytes again", async () => {
+  h = await harness();
+  const get = (headers: HeadersInit = {}) => h.app.fetch(new Request("http://scheduler.test/reveal.js", { headers }));
+  const plain = await get();
+  const tag = plain.headers.get("etag")!;
+  expect(tag).toMatch(/^"[a-f0-9]+"$/);
+  const unchanged = await get({ "If-None-Match": tag });
+  expect(unchanged.status).toBe(304);
+  expect(unchanged.headers.get("etag")).toBe(tag);
+  expect(unchanged.headers.get("cache-control")).toBe("no-cache");
+  expect(unchanged.body).toBeNull();
+  const gzip = await get({ "Accept-Encoding": "gzip", "If-None-Match": tag });
+  expect(gzip.status).toBe(200);
+  expect(gzip.headers.get("etag")).not.toBe(tag);
+  const hit = await get({ "Accept-Encoding": "gzip", "If-None-Match": `"old", W/${gzip.headers.get("etag")}` });
+  expect(hit.status).toBe(304);
+  expect(hit.headers.get("vary")).toBe("Accept-Encoding");
+});
+
+test("text assets negotiate gzip and preserve the original bytes", async () => {
+  h = await harness();
+  for (const path of ["/v/0.0.0-dev/reveal.js", "/style.css", "/icons.svg", "/manifest.webmanifest"]) {
+    const get = (encoding: string) => h.app.fetch(new Request(`http://scheduler.test${path}`, { headers: { "Accept-Encoding": encoding } }));
+    const compressed = await get("br, gzip");
+    expect(compressed.headers.get("content-encoding")).toBe("gzip");
+    expect(compressed.headers.get("vary")).toBe("Accept-Encoding");
+    const plain = await get("gzip;q=0, *;q=1");
+    expect(plain.headers.has("content-encoding")).toBe(false);
+    expect(plain.headers.get("vary")).toBe("Accept-Encoding");
+    expect(Bun.gunzipSync(await compressed.bytes())).toEqual(await plain.bytes());
+  }
 });
 
 test("a release's file is kept for good at its own version's address, and not at all at another's", async () => {

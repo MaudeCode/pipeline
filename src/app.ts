@@ -1,5 +1,5 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Identity, type Principal } from "./auth";
 import type { Config } from "./config";
@@ -22,16 +22,37 @@ const PUBLIC_DIR = join(import.meta.dir, "..", "public");
  * Page templates (.html) are not in it: they are rendered by `page`, never served as files.
  */
 const TYPES: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json" };
-const STATIC = new Map<string, string>(
-  (readdirSync(PUBLIC_DIR, { recursive: true }) as string[]).flatMap((file) => {
+// Strong validators identify the bytes on the wire, so gzip and identity have different tags.
+function representation(bytes: Uint8Array<ArrayBuffer>) {
+  return { bytes, etag: `"${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}"` };
+}
+const STATIC = new Map(
+  readdirSync(PUBLIC_DIR, { recursive: true, encoding: "utf8" }).flatMap((file) => {
     const type = TYPES[extname(file)];
-    return type ? [[`/${file.replaceAll("\\", "/")}`, type] as [string, string]] : [];
+    if (!type) return [];
+    const bytes = readFileSync(join(PUBLIC_DIR, file));
+    const gzip = type === "image/png" ? null : representation(Bun.gzipSync(bytes));
+    const path = `/${file.replaceAll("\\", "/")}`;
+    return [[path, { type, plain: representation(bytes), gzip }] as const];
   }),
 );
-/** Scripts and styles are linked under this prefix plus the version, so a release's files can be cached for good. */
+
+/** An explicit gzip preference (including q=0) takes precedence over the wildcard. */
+function acceptsGzip(header: string | null): boolean {
+  let wildcard = false;
+  for (const item of header?.split(",") ?? []) {
+    const match = /^\s*(gzip|\*)\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/i.exec(item);
+    if (!match) continue;
+    const allowed = Number(match[2] ?? 1) > 0;
+    if (match[1] !== "*") return allowed;
+    wildcard = allowed;
+  }
+  return wildcard;
+}
+
+/** A release's files can be cached for good under its own version. */
 const VERSIONED = /^\/v\/([^/]+)(\/.+)$/;
 const TITLE = "Pipeline";
-const BRAND_ICON = '<img class="brand-icon" src="/icon-192.png" width="24" height="24" alt="" />';
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -40,7 +61,14 @@ const SECURITY_HEADERS = {
 /** A template in `public/`, read once: the files of a running build do not change. */
 const templates = new Map<string, Promise<string>>();
 function template(file: string): Promise<string> {
-  if (!templates.has(file)) templates.set(file, Bun.file(join(PUBLIC_DIR, file)).text());
+  if (!templates.has(file)) {
+    const text = Bun.file(join(PUBLIC_DIR, file)).text().then((html) => {
+      // Keep the license in the standalone sprite. Prefix inline IDs so they cannot collide with page elements.
+      if (file === "icons.svg") return html.replace(/<!--[\s\S]*?-->/g, "").replace("<svg ", '<svg class="sprite" aria-hidden="true" ').replaceAll('<symbol id="', '<symbol id="i-');
+      return html.replaceAll('href="/icons.svg#', 'href="#i-');
+    });
+    templates.set(file, text);
+  }
   return templates.get(file)!;
 }
 
@@ -920,6 +948,8 @@ export async function createApp({ config, now = Date.now, log = new Logger(undef
   let leaving = false;
   /** This version as it stands in the address of its files. */
   const ownVersion = encodeURIComponent(config.version);
+  const versioned = `/v/${ownVersion}`;
+  const BRAND_ICON = `<img class="brand-icon" src="${versioned}/favicon.png" width="24" height="24" alt="" />`;
   let logDownloads = 0;
 
   /** Whether the background work was this copy's when it last renewed. */
@@ -1878,12 +1908,21 @@ export async function createApp({ config, now = Date.now, log = new Logger(undef
       );
     }
     const [, version, file = path] = path.match(VERSIONED) ?? [];
-    const type = method === "GET" ? STATIC.get(file) : undefined;
-    if (type) {
+    const asset = method === "GET" ? STATIC.get(file) : undefined;
+    if (asset) {
       // A release never changes, so its versioned files are kept; anything else is checked with the server each time.
       // While an update rolls out, a page of the other version may ask here, and must not keep this one's file as its own.
       const keep = version === undefined ? "no-cache" : version !== ownVersion ? "no-store" : RELEASE.test(config.version) ? "public, max-age=31536000, immutable" : "no-cache";
-      return new Response(Bun.file(join(PUBLIC_DIR, file.slice(1))), { headers: { "Content-Type": type, "Cache-Control": keep } });
+      const gzip = asset.gzip && acceptsGzip(req.headers.get("accept-encoding")) ? asset.gzip : null;
+      const { bytes, etag } = gzip ?? asset.plain;
+      const headers = new Headers({ "Content-Type": asset.type, "Cache-Control": keep, ETag: etag });
+      if (asset.gzip) headers.set("Vary", "Accept-Encoding");
+      if (gzip) headers.set("Content-Encoding", "gzip");
+      const condition = req.headers.get("if-none-match");
+      if (condition === "*" || condition?.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      return new Response(bytes, { headers });
     }
     // The manual-login URL: both ways to sign in, without starting single sign-on.
     if (method === "GET" && path === "/login") return page("login");
@@ -1987,18 +2026,15 @@ export async function createApp({ config, now = Date.now, log = new Logger(undef
   async function page(name: string, status = 200, error?: string, data?: unknown, top = ""): Promise<Response> {
     const [layout, fragment, icons] = await Promise.all([template("layout.html"), template(`pages/${name}.html`), template("icons.svg")]);
     const [path, signedIn] = Object.entries(PAGES).find(([, p]) => p.name === name) ?? [];
-    // Linked under the version, so a release's script, what it imports and the stylesheet are downloaded once.
-    const versioned = `/v/${ownVersion}`;
     const parts: Record<string, string> = {
+      assets: versioned,
       title: signedIn ? (signedIn.name === "schedules" ? TITLE : `${signedIn.label} · ${TITLE}`) : `Sign in · ${TITLE}`,
       script: signedIn ? `<script type="module" src="${versioned}/${name}.js"></script>` : "",
       body: signedIn ? "" : ' class="login-page"',
-      // Icons are part of the page, so they are there at its first paint. The prefix keeps their names apart from element IDs.
-      sprite: icons.replace("<svg ", '<svg class="sprite" aria-hidden="true" ').replaceAll('<symbol id="', '<symbol id="i-'),
+      sprite: icons,
       header: top,
       subnav: signedIn?.settings && path ? subnav(path) : "",
       brand: BRAND_ICON,
-      page: fragment.replaceAll('href="/icons.svg#', 'href="#i-'),
       // "<" is escaped so no stored text (a schedule name) can close the script element.
       data: data ? `<script id="first-view" type="application/json">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>` : "",
       error: error ? `<p class="error" role="alert">${error}</p>` : "",
@@ -2006,7 +2042,8 @@ export async function createApp({ config, now = Date.now, log = new Logger(undef
     };
     // One pass, with a function, so text put in (a name with "$&" in it) is never read as a pattern, and nothing put in is itself filled in.
     const fill = (html: string) => html.replace(/<!--([a-z]+)-->/g, (marker, key: string) => parts[key] ?? marker);
-    const html = fill(layout.replace("<!--page-->", () => fill(parts.page!))).replace('href="/style.css"', `href="${versioned}/style.css"`);
+    parts.page = fill(fragment);
+    const html = fill(layout);
     return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "X-Scheduler-Page": name } });
   }
 
