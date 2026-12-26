@@ -151,11 +151,14 @@ test("at most four job logs download at once; the next request is told to retry"
   const log = () => h.call("GET", `/api/jobs/${run.id * 10 + 1}/log?repository=${REPOS[0]}`);
   h.fake.holdLogs = true;
   const held = Array.from({ length: 4 }, log);
-  while (h.fake.requests.filter((r) => r.startsWith("GET /_logs/")).length < 4) await Bun.sleep(5);
+  await h.fake.waitForHang(held.length);
   const refused = await log();
   expect([refused.status, refused.headers.get("retry-after")]).toEqual([503, "5"]);
   // The held downloads time out and free their places.
-  expect((await Promise.all(held)).map((r) => r.status)).toEqual([502, 502, 502, 502]);
+  h.clock.advance(MINUTE);
+  for (const response of await Promise.all(held)) {
+    expect(response).toMatchObject({ status: 502, body: { error: expect.stringContaining("timed out") } });
+  }
   h.fake.holdLogs = false;
   expect((await log()).status).toBe(200);
 });

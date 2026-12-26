@@ -33,7 +33,8 @@ async function tick(...copies: App[]) {
 describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
   /** An app on a database whose clock is the test's: there, `clock_timestamp()` is the function made here. */
   async function first(env: Record<string, string> = {}) {
-    h = await harness({ start: "2026-11-02T12:00:00Z", env: { DISPATCH_TIMEOUT_SECONDS: "60", ...env } });
+    // Late answers must survive the full 90 seconds of simulated copy failover.
+    h = await harness({ start: "2026-11-02T12:00:00Z", env: { DISPATCH_TIMEOUT_SECONDS: "120", ...env } });
     h.fake.tokenTtlMs = 24 * 60 * MINUTE;
     const url = h.env.DATABASE_URL!;
     db = new SQL(url, { adapter: "postgres", max: 1 });
@@ -350,13 +351,15 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
   test("a release whose copy died before GitHub had the dispatch can be started again within 90 seconds", async () => {
     const { a, b } = await releasable(TAG_LAST_RELEASE);
     h!.fake.faults.dispatch.push({ kind: "hang" });
-    void cut(a, "v1.1.0");
-    while (!started().length) await Bun.sleep(5);
+    const lost = cut(a, "v1.1.0");
+    await h!.fake.waitForHang();
     for (let i = 0; i < 6; i++) {
       await advance(TICK);
       await tick(b);
     }
     expect([(await cut(b, "v1.1.0")).status, h!.fake.runs.filter((r) => r.workflow === "release.yml").length]).toEqual([202, 1]);
+    await advance(2 * TICK);
+    await lost;
   });
 
   test("a copy that wakes from a pause before it dispatched starts nothing once another has had its turn", async () => {

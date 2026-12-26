@@ -133,6 +133,7 @@ export type GitHubOptions = {
   /** Hears that GitHub refuses an installation's requests, or with 0 those of the App itself, until `endsAt`. */
   onLimit(installation: number, endsAt: number): Promise<void>;
   timeoutMs: number;
+  deadline?: (ms: number) => AbortSignal;
   now: () => number;
   log: Logger;
 };
@@ -191,6 +192,10 @@ export class GitHubClient {
 
   constructor(private opts: GitHubOptions) {
     this.key = createPrivateKey(opts.privateKey);
+  }
+
+  private deadline(): AbortSignal {
+    return (this.opts.deadline ?? AbortSignal.timeout)(this.opts.timeoutMs);
   }
 
   private appJwt(): string {
@@ -257,7 +262,7 @@ export class GitHubClient {
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.opts.timeoutMs),
+        signal: this.deadline(),
         redirect: "manual",
       });
       if (res.status < 400) answer = res.status === 304 ? "unchanged" : "ok";
@@ -936,7 +941,7 @@ export class GitHubClient {
     const res = await this.request("GET", `${repoPath(target)}/actions/jobs/${jobId}/logs`, await this.repositoryToken(target));
     const location = res.headers.get("location");
     if (res.status !== 302 || !location) throw await this.fail(res, "Reading job log failed");
-    const log = await fetch(location, { signal: AbortSignal.timeout(this.opts.timeoutMs) });
+    const log = await fetch(location, { signal: this.deadline() });
     if (!log.ok) throw new GitHubError(`Downloading job log failed: HTTP ${log.status}`, log.status);
     const chunks: Uint8Array[] = [];
     let kept = 0;
