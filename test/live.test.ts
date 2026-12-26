@@ -1,7 +1,7 @@
 import { pages } from "./assets";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { CHANGES_KEPT } from "../src/store";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -270,7 +270,7 @@ test("/tokens arrives with tokens embedded, without secrets or hashes, and store
   expect(page.text).not.toContain(created.body.secret);
   expect(page.text).not.toContain(hash);
 
-  const signedOut = await h.app.fetch(new Request("http://scheduler.test/tokens"));
+  const signedOut = await h.app.fetch(new Request(`${TEST_ORIGIN}/tokens`));
   const login = await signedOut.text();
   expect(login).toContain('action="/login"');
   expect(login).not.toContain('id="first-view"');
@@ -278,7 +278,7 @@ test("/tokens arrives with tokens embedded, without secrets or hashes, and store
 
 test("every entry page advertises the same installable app, whose launch URL and icons work without a session", async () => {
   h = await harness();
-  const signedOut = await h.app.fetch(new Request("http://scheduler.test/"));
+  const signedOut = await h.app.fetch(new Request(`${TEST_ORIGIN}/`));
   const entries = [await signedOut.text()];
   for (const path of pages) entries.push((await h.call("GET", path)).text);
   for (const html of entries) {
@@ -286,19 +286,19 @@ test("every entry page advertises the same installable app, whose launch URL and
     expect(html).toContain('name="apple-mobile-web-app-capable" content="yes"');
     expect(html).toContain('rel="manifest" href="/manifest.webmanifest"');
   }
-  const response = await h.app.fetch(new Request("http://scheduler.test/manifest.webmanifest"));
+  const response = await h.app.fetch(new Request(`${TEST_ORIGIN}/manifest.webmanifest`));
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toBe("application/manifest+json");
   const manifest = await response.json();
   expect(manifest.display).toBe("standalone");
   expect(manifest.scope).toBe("/");
   expect(manifest.id).toBe("/");
-  const launch = await h.app.fetch(new Request(new URL(manifest.start_url, "http://scheduler.test")));
+  const launch = await h.app.fetch(new Request(new URL(manifest.start_url, TEST_ORIGIN)));
   expect(await launch.text()).toContain('action="/login"');
   for (const size of [192, 512]) {
     const icon = manifest.icons.find((icon: { sizes: string }) => icon.sizes === `${size}x${size}`);
     expect(icon).toBeDefined();
-    const asset = await h.app.fetch(new Request(new URL(icon.src, "http://scheduler.test")));
+    const asset = await h.app.fetch(new Request(new URL(icon.src, TEST_ORIGIN)));
     expect(asset.status).toBe(200);
     expect(asset.headers.get("content-type")).toBe("image/png");
     const png = new DataView(await asset.arrayBuffer());
@@ -353,8 +353,8 @@ test.each(pages)("the scripts %s loads are served, including what they import", 
     expect(response.headers.get("content-type"), script).toBe("text/javascript");
     for (const dependency of parser.scanImports(response.text)) {
       if (dependency.kind !== "import-statement") continue;
-      const url = new URL(dependency.path, `http://scheduler.test${script}`);
-      expect(url.origin).toBe("http://scheduler.test");
+      const url = new URL(dependency.path, `${TEST_ORIGIN}${script}`);
+      expect(url.origin).toBe(TEST_ORIGIN);
       scripts.add(url.pathname + url.search);
     }
   }
@@ -365,7 +365,7 @@ test("operator streams carry scoped changes, token streams stay opaque", async (
   h = await harness();
   const created = await h.call("POST", "/api/tokens", { name: "agent", permissions: { read: "own" }, repositories: [REPOS[1]] });
   const initial = firstView((await h.call("GET", "/")).text);
-  const open = async (secret: string) => (await h.app.fetch(new Request("http://scheduler.test/api/events?scoped=1", {
+  const open = async (secret: string) => (await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, {
     headers: { authorization: `Bearer ${secret}` },
   }))).body!.getReader();
   reader = await open(OPERATOR_TOKEN);
@@ -399,7 +399,7 @@ test("revisions go on after a restart, and a page that reconnects is told exactl
   const revision = async () => firstView((await h.call("GET", "/")).text).revision as string;
   /** What a page that last heard `since` is told on connecting; undefined says to read everything. */
   const missed = async (since: string, headers: Record<string, string> = {}) => {
-    const url = `http://scheduler.test/api/events?scoped=1&since=${encodeURIComponent(since)}`;
+    const url = `${TEST_ORIGIN}/api/events?scoped=1&since=${encodeURIComponent(since)}`;
     const stream = (await h.app.fetch(new Request(url, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}`, ...headers } }))).body!.getReader();
     const greeting = decoder.decode((await stream.read()).value);
     await stream.cancel();
@@ -441,7 +441,7 @@ test("review totals follow unknown attempts and return to zero without reloading
   h = await harness();
   const a = await h.createSchedule();
   const b = await h.createSchedule({ repository: REPOS[1] });
-  const res = await h.app.fetch(new Request("http://scheduler.test/api/events?scoped=1", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
+  const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
   reader = res.body!.getReader();
   const count = async () => JSON.parse((await next()).split("data: ")[1]!).reviewCount;
   expect(await count()).toBe(0);
@@ -460,7 +460,7 @@ test("review totals follow unknown attempts and return to zero without reloading
 
 test("an open event stream is told about API writes and scheduler ticks that change something, and nothing else", async () => {
   h = await harness({ start: "2026-11-02T12:00:30Z" });
-  const res = await h.app.fetch(new Request("http://scheduler.test/api/events", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
+  const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
   expect(res.headers.get("content-type")).toBe("text/event-stream");
   reader = res.body!.getReader();
   expect(await next()).toBe("retry: 3000\n\n");
@@ -482,7 +482,7 @@ test("an open event stream is told about API writes and scheduler ticks that cha
 test("an open event stream learns of a token's new last-used time at the next tick", async () => {
   h = await harness();
   const created = await h.call("POST", "/api/tokens", { name: "agent", repositories: null });
-  const res = await h.app.fetch(new Request("http://scheduler.test/api/events", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
+  const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
   reader = res.body!.getReader();
   await next(); // the retry line
 
@@ -496,5 +496,5 @@ test("an open event stream learns of a token's new last-used time at the next ti
 
 test("the event stream requires the operator credential", async () => {
   h = await harness();
-  expect((await h.app.fetch(new Request("http://scheduler.test/api/events"))).status).toBe(401);
+  expect((await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`))).status).toBe(401);
 });

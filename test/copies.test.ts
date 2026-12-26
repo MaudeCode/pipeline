@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import type { App } from "../src/app";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, REBUILD_RELEASE, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeWorkflow } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, onServer, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, onServer, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness | undefined;
 let db: SQL | undefined;
@@ -17,7 +17,7 @@ const [api, web] = REPOS;
 const dispatches = (repository: string) => `/repos/${repository}/actions/workflows/nightly.yml/dispatches`;
 const headers = { authorization: `Bearer ${OPERATOR_TOKEN}`, "content-type": "application/json" };
 const ask = async (copy: App, method: string, path: string, body?: unknown) => {
-  const res = await copy.fetch(new Request(`http://scheduler.test${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }));
+  const res = await copy.fetch(new Request(`${TEST_ORIGIN}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }));
   return { status: res.status, body: (await res.json()) as any };
 };
 const call = async (copy: App, method: string, path: string) => (await ask(copy, method, path)).body;
@@ -190,7 +190,7 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     await h!.call("POST", "/api/release-repositories", { repository: api });
     const { secret } = await call(a, "POST", "/api/webhook");
     await tick(a, b);
-    const reader = (await b.fetch(new Request("http://scheduler.test/api/events?scoped=1", { headers }))).body!.getReader();
+    const reader = (await b.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers }))).body!.getReader();
     const heard = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).split("data: ")[1]!).changes;
     await heard();
     const asked = h!.fake.requests.length;

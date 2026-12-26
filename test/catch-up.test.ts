@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -182,7 +182,7 @@ test.each<[string, string, () => Promise<unknown>]>([
 /** What an open page hears next. */
 const heard = async () => JSON.parse(new TextDecoder().decode((await reader!.read()).value).split("data: ")[1]!);
 async function listen() {
-  reader = (await h.app.fetch(new Request("http://scheduler.test/api/events?scoped=1", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }))).body!.getReader();
+  reader = (await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }))).body!.getReader();
 }
 
 test.each<[string, () => Promise<unknown>]>([

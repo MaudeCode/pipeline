@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { Logger } from "../src/log";
 import { createMcp } from "../src/mcp";
-import { MINUTE, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, REBUILD_RELEASE, TESTFLIGHT_PUBLIC } from "../src/fake-github";
 
 let h: Harness;
@@ -12,7 +12,7 @@ afterEach(async () => {
   await h?.cleanup();
 });
 
-const MCP = "http://scheduler.test/mcp";
+const MCP = `${TEST_ORIGIN}/mcp`;
 const FIELDS = { name: "Nightly", repository: REPOS[0], workflow: "nightly.yml", ref: "main", cron: "0 3 * * *", timezone: "UTC" };
 const bearer = (secret: string) => ({ authorization: `Bearer ${secret}` });
 
@@ -217,6 +217,7 @@ describe("the current protocol", () => {
     h.fake.setWorkflows(repository, [REBUILD_RELEASE]);
     const sha = h.fake.commit(repository, "Fix startup");
     const client = await connect((await issue({ release: true })).secret);
+    expect(client.getInstructions()).toContain("rebuild_release");
     const { rebuild } = (await tool(client, "get_release", { repository })).json();
     expect(rebuild).toMatchObject({ tag: "v1.0.0", available: true });
     const result = await tool(client, "rebuild_release", { repository, tag: rebuild.tag, sha });
@@ -294,7 +295,7 @@ describe("the endpoint", () => {
     h = await harness();
     const revoked = await issue();
     expect((await h.call("DELETE", `/api/tokens/${revoked.id}`)).status).toBe(204);
-    const signedIn = await h.app.fetch(new Request("http://scheduler.test/login", { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+    const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
     const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
 
     const refused: Record<string, string>[] = [{}, bearer(`gsch_${"x".repeat(43)}`), bearer(revoked.secret), { cookie }];
@@ -406,7 +407,7 @@ describe("live updates", () => {
       // A token's first use writes lastUsedAt, which is a change of its own. Get that out of the way.
       await h.call("GET", "/api/meta", undefined, bearer(secret));
       await h.tick();
-      const stream = await h.app.fetch(new Request("http://scheduler.test/api/events", { headers: bearer(secret) }));
+      const stream = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: bearer(secret) }));
       const reader = stream.body!.getReader();
 
       await create(secret, FIELDS);

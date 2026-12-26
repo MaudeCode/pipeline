@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { MINUTE, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -18,7 +18,7 @@ async function issue(permissions: object = {}, repositories: string[] | null = n
 }
 type Token = Awaited<ReturnType<typeof issue>>;
 
-const openStream = (secret: string) => h.app.fetch(new Request("http://scheduler.test/api/events", { headers: bearer(secret) }));
+const openStream = (secret: string) => h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: bearer(secret) }));
 
 type Target = { scheduleId: number; attemptId: number };
 
@@ -80,7 +80,7 @@ describe("authentication", () => {
     const t = await issue();
     expect((await t.send("GET", "/api/meta")).status).toBe(200);
 
-    const login = await h.app.fetch(new Request("http://scheduler.test/login", { method: "POST", body: new URLSearchParams({ token: t.secret }) }));
+    const login = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: t.secret }) }));
     expect(login.status).toBe(401);
     expect(login.headers.get("set-cookie")).toBeNull();
     for (const path of ["/", "/history", "/tokens"]) {
@@ -682,7 +682,7 @@ describe("the operator", () => {
 
   test("an operator session manages tokens, with the same JSON requirement as other writes", async () => {
     h = await harness();
-    const signedIn = await h.app.fetch(new Request("http://scheduler.test/login", { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+    const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
     const session = { authorization: "", cookie: signedIn.headers.get("set-cookie")!.split(";")[0]! };
     const body = { name: "from-the-page", repositories: null };
     expect((await h.call("POST", "/api/tokens", body, { ...session, "content-type": "text/plain" })).status).toBe(415);

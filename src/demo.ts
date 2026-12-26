@@ -17,7 +17,8 @@ const DAY = 24 * HOUR;
  * - History: dispatches that succeeded, one whose workflow failed, one running now, one GitHub rejected, one whose
  *   outcome is unknown and waits for review, and a skipped occurrence.
  * - Releases: six of the seven demo repositories, one of them releasing tag last, one with an automatic patch release,
- *   two that deploy to staging and production, and one whose view was saved three hours ago and can't be read again.
+ *   three that deploy to staging and production (`web`, `site`, `cli`), and one whose saved view is three hours old
+ *   and cannot be refreshed.
  * - Tokens: three, with narrow, release and read-only reach; one of them created a schedule.
  * - Webhook: set up, its last delivery a job starting moments ago, with three of the events it needs missing in the App
  *   until five minutes in. Its first catch-up finds the one delivery that failed since the last.

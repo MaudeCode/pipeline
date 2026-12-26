@@ -8,7 +8,7 @@ import type { App } from "../src/app";
 import { ConfigError, loadConfig } from "../src/config";
 import { DatabaseUnavailable } from "../src/database";
 import { FakeOidc, type FakeUser, type TokenFault } from "./fake-oidc";
-import { MINUTE, OPERATOR_TOKEN, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 let idp: FakeOidc;
@@ -39,7 +39,7 @@ async function setup() {
 /** A request with no bearer token, as a browser sends it. */
 function browser(path: string, init: { cookie?: string; method?: string; body?: BodyInit; userAgent?: string; app?: App } = {}) {
   const headers: Record<string, string> = { ...(init.cookie ? { cookie: init.cookie } : {}), ...(init.userAgent ? { "user-agent": init.userAgent } : {}) };
-  return (init.app ?? h.app).fetch(new Request(`http://scheduler.test${path}`, { method: init.method ?? "GET", headers, body: init.body }));
+  return (init.app ?? h.app).fetch(new Request(`${TEST_ORIGIN}${path}`, { method: init.method ?? "GET", headers, body: init.body }));
 }
 
 function setCookie(res: Response, name: string): string | undefined {
@@ -132,7 +132,7 @@ describe("OIDC sign-in", () => {
     const handoff = new URL(callback.headers.get("location")!);
     expect([handoff.protocol, handoff.host, handoff.pathname]).toEqual(["house.thezoo.githubscheduler:", "sign-in", ""]);
     expect(handoff.searchParams.get("state")).toBe(nativeChallenge);
-    const exchange = (proof: string, contentType = "application/json") => h.app.fetch(new Request("http://scheduler.test/auth/native/exchange", {
+    const exchange = (proof: string, contentType = "application/json") => h.app.fetch(new Request(`${TEST_ORIGIN}/auth/native/exchange`, {
       method: "POST", headers: { "Content-Type": contentType },
       body: JSON.stringify({ code: handoff.searchParams.get("code"), verifier: proof }),
     }));
@@ -151,7 +151,7 @@ describe("OIDC sign-in", () => {
     const { callback } = await signIn(ADA, { nativeChallenge: createHash("sha256").update(verifier).digest("base64url") });
     const code = new URL(callback.headers.get("location")!).searchParams.get("code");
     h.clock.advance(MINUTE);
-    const res = await h.app.fetch(new Request("http://scheduler.test/auth/native/exchange", {
+    const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/auth/native/exchange`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, verifier }),
     }));
     expect(res.status).toBe(401);
@@ -428,7 +428,7 @@ describe("OIDC sign-in", () => {
     await signIn(ADA, { fault: { nonce: "other-nonce" } });
     const [idToken, accessToken] = idp.issued.slice(-2);
     for (const token of [idToken, accessToken]) {
-      const res = await h.app.fetch(new Request("http://scheduler.test/api/schedules", { headers: { authorization: `Bearer ${token}` } }));
+      const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/schedules`, { headers: { authorization: `Bearer ${token}` } }));
       expect(res.status).toBe(401);
     }
 
@@ -470,7 +470,7 @@ describe("two copies on one database", () => {
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const handoffCode = (callback: Response) => new URL(callback.headers.get("location")!).searchParams.get("code")!;
   const exchange = (app: App, code: string) =>
-    app.fetch(new Request("http://scheduler.test/auth/native/exchange", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, verifier }) }));
+    app.fetch(new Request(`${TEST_ORIGIN}/auth/native/exchange`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, verifier }) }));
 
   /** Resolves once `app` has read a session `n` more times. */
   function sessionReads(app: App, n: number): Promise<void> {

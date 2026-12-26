@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -23,7 +23,7 @@ async function totals(by: "cause" | "answer") {
 
 /** Headers of a signed-in browser, which an open page's requests carry. */
 async function session() {
-  const res = await h.app.fetch(new Request("http://scheduler.test/login", { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+  const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
   return { authorization: "", cookie: res.headers.getSetCookie()[0]!.split(";")[0]! };
 }
 
@@ -146,7 +146,7 @@ test("the usage route shows the operator what each installation has left, and re
 
 test("saving counts tells no open page to reload, and a tick with none to save writes nothing", async () => {
   h = await harness();
-  const stream = await h.app.fetch(new Request("http://scheduler.test/api/events", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
+  const stream = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
   reader = stream.body!.getReader();
   await reader.read(); // the retry line
   await h.call("GET", "/api/meta");

@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeRun, type FakeWorkflow } from "../src/fake-github";
-import { deliver as sendDelivery, deliverBody, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
+import { deliver as sendDelivery, deliverBody, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -146,7 +146,7 @@ test("any delivery has a listed repository's release read when none is saved yet
 
 /** Follow the changes an operator's page is told of. */
 async function listen() {
-  reader = (await h.app.fetch(new Request("http://scheduler.test/api/events?scoped=1", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }))).body!.getReader();
+  reader = (await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }))).body!.getReader();
   await reader.read();
 }
 const heard = async () => JSON.parse(new TextDecoder().decode((await reader!.read()).value).split("data: ")[1]!).changes.map(({ seen: _, ...change }: { seen?: string }) => change);
@@ -203,7 +203,7 @@ const started = { action: "in_progress", repository: job.repository, workflow_ru
 test("a signed delivery is recorded, refreshes the all-repositories run list at once, and tells open pages", async () => {
   h = await harness();
   const { secret } = (await h.call("POST", "/api/webhook")).body;
-  const stream = await h.app.fetch(new Request("http://scheduler.test/api/events", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
+  const stream = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
   reader = stream.body!.getReader();
   await reader.read(); // the retry line
 
@@ -302,7 +302,7 @@ test("a delivery is refused with no secret, a wrong signature, or the secret a n
   for (const signature of [null, "sha256=bad"]) {
     const headers = new Headers({ "content-type": "application/json" });
     if (signature) headers.set("x-hub-signature-256", signature);
-    const response = await h.app.fetch(new Request("http://scheduler.test/webhooks/github", { method: "POST", body: "{}", headers }));
+    const response = await h.app.fetch(new Request(`${TEST_ORIGIN}/webhooks/github`, { method: "POST", body: "{}", headers }));
     expect(response.status).toBe(401);
   }
   expect((await deliver("not-the-secret", "workflow_job", job)).status).toBe(401);
@@ -320,7 +320,7 @@ test("each event the App should send is on or missing, as GitHub says, and one i
   h.fake.appEvents = ["workflow_run", "push", "issues"];
   const { body } = await events();
   expect(labels(body)).toEqual([["Workflow runs", "On", false], ["Workflow jobs", "Missing", true], ["Pushes", "On", false], ["Branch or tag creation", "Missing", true], ["Branch or tag deletion", "Missing", true]]);
-  expect(body.settingsUrl).toBe(`${h.fake.url}/organizations/example-org/settings/apps/example-scheduler/permissions`);
+  expect(body.settingsUrl).toBe(`${h.fake.url}/organizations/example-org/settings/apps/example-pipeline/permissions`);
   h.fake.faults.app.push({ kind: "status", status: 503, body: { message: "Unavailable" } });
   expect(await events()).toMatchObject({ status: 502, body: { error: expect.stringContaining("Unavailable") } });
 });

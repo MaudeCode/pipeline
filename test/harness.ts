@@ -9,6 +9,7 @@ import { seedDemo } from "../src/demo";
 import { FakeGitHub } from "../src/fake-github";
 import { Logger } from "../src/log";
 
+export const TEST_ORIGIN = "http://pipeline.test";
 export const OPERATOR_TOKEN = "op-token-0123456789abcdef";
 export const REPOS: [string, string] = ["example-org/api", "example-org/web"];
 export const MINUTE = 60_000;
@@ -56,7 +57,7 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
   const now = opts.realTime ? Date.now : clock.now;
   const repositories = opts.repositories ?? REPOS;
   const fake = opts.demo ? FakeGitHub.demo(now) : FakeGitHub.start(repositories, now);
-  const dir = mkdtempSync(join(tmpdir(), "ghs-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-test-"));
   const postgres = POSTGRES && !opts.sqlite ? await emptyDatabase() : null;
   const logs: string[] = [];
   const env = {
@@ -81,7 +82,7 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
 
   const caller = (to: () => App) => async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await to().fetch(
-      new Request(`http://scheduler.test${path}`, {
+      new Request(`${TEST_ORIGIN}${path}`, {
         method,
         headers: { authorization: `Bearer ${OPERATOR_TOKEN}`, "content-type": "application/json", ...headers },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -156,6 +157,6 @@ export function deliver(h: Pick<Harness, "app">, secret: string, event: string, 
 export function deliverBody(h: Pick<Harness, "app">, secret: string, event: string, body: string) {
   const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
   return h.app.fetch(
-    new Request("http://scheduler.test/webhooks/github", { method: "POST", body, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), "x-github-event": event, "x-hub-signature-256": signature } }),
+    new Request(`${TEST_ORIGIN}/webhooks/github`, { method: "POST", body, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), "x-github-event": event, "x-hub-signature-256": signature } }),
   );
 }

@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -194,7 +194,7 @@ test("an open page is told once per re-read, when the new copy is there to read"
   const deliverRun = await listed();
   await get(RUNS);
   await get(RELEASE);
-  const stream = await h.app.fetch(new Request("http://scheduler.test/api/events?scoped=1", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
+  const stream = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
   reader = stream.body!.getReader();
   await reader.read();
   const runs = [addRun(), addRun()];
