@@ -84,7 +84,11 @@ const proxy = Bun.serve({
     const { pathname, search } = new URL(req.url);
     let res: Response;
     try {
-      res = await fetch(`${copy.url}${pathname}${search}`, { method: req.method, headers: req.headers, body: req.method === "GET" ? undefined : await req.arrayBuffer(), redirect: "manual", signal: req.signal });
+      // Forward the encoded bytes along with the copy's Content-Encoding, length and ETag.
+      res = await fetch(`${copy.url}${pathname}${search}`, {
+        method: req.method, headers: req.headers, body: req.method === "GET" ? undefined : await req.arrayBuffer(),
+        redirect: "manual", signal: req.signal, decompress: false,
+      });
     } catch (err) {
       return new Response(`${copy.name}: ${(err as Error).message}`, { status: 502 });
     }
