@@ -8,13 +8,16 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 
 | Piece | Call | Module |
 |---|---|---|
-| Element, icon, icon or version button | `el`, `svgIcon`, `button` | `ui/elements.js` |
+| Find an element by ID, create an element, icon, button or checkbox | `$`, `el`, `svgIcon`, `button`, `checkbox` | `ui/elements.js` |
+| Count beside a heading, hidden when zero | `showCount` | `ui/elements.js` |
 | Settings tabs over each settings page, ending in the version and sign-out where the navigation is a tab bar | `subnav` (from `settings: true` in `PAGES`) | `src/app.ts` |
 | The sidebar open or folded to a rail, and its toggle | `SIDE_TOGGLE` in `src/app.ts`, state in `public/reveal.js` | both |
+| Connect the page's navigation and actions to the native Duo rail | `startRail` | `lib/duo.js` |
 | App brand image, sign-in and sidebar | `BRAND_ICON` | `src/app.ts` |
 | Status badge, tone dot (a turning ring while something runs) | `badge`, `toneDot` | `ui/elements.js` |
 | Link that leaves the site, "Open on GitHub" | `externalLink`, `githubLink` | `ui/elements.js` |
 | Relative time that stays current; the same in a few characters, past ("11m") and to come ("in 12h"); a running time that counts up each second | `relativeEl`, `agoEl`, `untilEl`, `durationEl` | `ui/elements.js` |
+| Keep relative times and running durations current on the page | `tick` | `ui/elements.js` |
 | How old the answer on screen is ("Checking…", "Checked 4 minutes ago"), and the warning on a row that could not be read again | `showChecked`, `staleMark` | `ui/checked.js` |
 | A small icon in a row that says something about it, in the accent or a tone | `markEl` | `ui/elements.js` |
 | Copy a field's value to the clipboard | `copyValue` | `ui/elements.js` |
@@ -35,9 +38,15 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Repositories as filter choices, the installed list, a repository checkbox picker, a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositoryPicker`, `repositoryLink` | `ui/repositories.js` |
 | One dispatch on a timeline | `dispatchItem` | `ui/timeline.js` |
 | API call, page start and live reload (a read the person asked for is `refresh(undefined, true)`, which skips what the server saved), follow GitHub every 10 s while something runs, and idle only while the server isn't told of every change | `api`, `start`, `refresh`, `following` | `lib/api.js` |
+| Cancel pending reads together when a selection changes | `readGroup` | `lib/api.js` |
 | What the page showed last visit | `recall`, `keep` | `lib/api.js` |
+| Keep server answers for this build and retry the first paint without an unusable answer | `keepAnswer`, `recallAnswer`, `paintKept` | `lib/api.js` |
 | The later of this browser's copy of an answer and the page's | `newer` | `lib/api.js` |
-| Moments, durations, plurals, cron sentences, repository names, the browser tab's title | `when`, `relative`, `duration`, `plural`, `describeCron`, `repositoryName`, `repositoryOwner`, `groupRepositories`, `pageTitle` | `lib/format.js` |
+| Date and time, time of day, timeline day heading | `when`, `TIME`, `dayLabel` | `lib/format.js` |
+| Relative time, short past and future times, elapsed time | `relative`, `ago`, `until`, `duration` | `lib/format.js` |
+| Repeat patterns and cron sentences | `CRON_SHAPES`, `describeCron` | `lib/format.js` |
+| Compare names ignoring case, split repository names and group repositories by owner | `sameName`, `repositoryName`, `repositoryOwner`, `groupRepositories` | `lib/format.js` |
+| Link to a run in Pipeline, plural forms, browser tab title | `runHref`, `plural`, `pageTitle` | `lib/format.js` |
 
 The server owns the document: `public/layout.html` is the one shell, `public/pages/<name>.html` holds a page's `<main>` and dialogs, and `PAGES` in `src/app.ts` lists the pages (the sidebar, titles and script tags come from it). Scripts and the stylesheet are linked under `/v/<version>/`, cached for good in a release.
 
@@ -166,7 +175,7 @@ A plain page under Settings. Off, it is the empty state: "No webhook yet" and th
 - Disabled is 50 % opacity with a progress cursor while the action runs.
 
 ### Forms
-`.field` wraps one label, control and its `.field-hint` or `.field-error`. `.form-columns` is two columns on wide screens, one on phones. `.form-section` has a hairline above and an `h3`. `fieldset` and `legend` group checkboxes, radios and limit fields. `.field-grid` auto-fits 160 px columns. `label.check` is a checkbox or radio with its text; `.check-row` lays those out inline.
+`.field` wraps one label, control and its `.field-hint` or `.field-error`. `.form-columns` is two columns on wide screens, one on phones. `.form-section` has a hairline above and an `h3`. `fieldset` and `legend` group checkboxes, radios and limit fields. `label.check` is a checkbox or radio with its text. `.check-row` lays those out inline.
 
 Selects use a drawn chevron, so they look the same in every browser. `.combobox` is a text input with a filtered `[role=listbox]` below, following the WAI-ARIA 1.2 pattern. `.repository-list` is the scrolling tree of organizations and repositories in the token editor.
 

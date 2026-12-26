@@ -20,9 +20,9 @@ const FLAG_KEYS = /** @type {(keyof typeof FLAGS)[]} */ (Object.keys(FLAGS));
 
 /** The optional limits, each one number field and one line in the access summary. */
 const LIMITS = {
-  minIntervalMinutes: { label: "Minutes between runs", summary: (/** @type {number} */ n) => `Runs at least ${plural(n, "minute")} apart` },
-  maxSchedules: { label: "Schedules it can create", summary: (/** @type {number} */ n) => `Creates at most ${plural(n, "schedule")}` },
-  triggerCooldownMinutes: { label: "Minutes between triggers", summary: (/** @type {number} */ n) => `Triggers a schedule once every ${plural(n, "minute")}` },
+  minIntervalMinutes: "Minutes between runs",
+  maxSchedules: "Schedules it can create",
+  triggerCooldownMinutes: "Minutes between triggers",
 };
 const LIMIT_KEYS = /** @type {(keyof typeof LIMITS)[]} */ (Object.keys(LIMITS));
 
@@ -146,7 +146,7 @@ function tokenDetails(t) {
     used,
     lines("Access", access, "No access. Edit the token to grant some."),
     repositories,
-    lines("Limits", LIMIT_KEYS.filter((k) => t.limits[k]).map((k) => [LIMITS[k].label, String(t.limits[k])]), "No limits"),
+    lines("Limits", LIMIT_KEYS.filter((k) => t.limits[k]).map((k) => [LIMITS[k], String(t.limits[k])]), "No limits"),
   ];
 }
 
@@ -274,7 +274,7 @@ $("permission-flags").append(
 );
 $("limits").append(
   ...LIMIT_KEYS.map((key) => {
-    const label = el("label", LIMITS[key].label);
+    const label = el("label", LIMITS[key]);
     label.htmlFor = `f-${key}`;
     const input = el("input");
     input.id = `f-${key}`;

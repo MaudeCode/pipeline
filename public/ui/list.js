@@ -58,12 +58,10 @@ export function skeletonItems(n) {
  * @param {string} [row.trail] the value at the end of the second line
  * @param {boolean} [row.off] the lead is not a live value (paused, no release)
  * @param {{ icon: string, label: string }} [row.mark] a setting in effect, as an accent icon after the name, such as an automatic patch release
- * @param {string} [row.href]
  * @param {string} [row.title] the tooltip, when there is more to say than the status
  */
-export function pickItem({ status, name, sub, lead, trail = "", off = false, mark, href, title }) {
+export function pickItem({ status, name, sub, lead, trail = "", off = false, mark, title }) {
   const a = el("a");
-  if (href) a.href = href;
   a.title = title ?? status.label;
   const nameEl = el("span", name, "name");
   if (mark) nameEl.append(markEl(mark.icon, mark.label));

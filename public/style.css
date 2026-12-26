@@ -199,7 +199,6 @@ main { position: relative; min-width: 0; min-height: 0; overflow-y: auto; oversc
 /* Every icon in the bar is quiet but the primary one. */
 .page-head button.icon:not(.primary) { border-color: transparent; background: transparent; color: var(--fg-muted); }
 .page-head button.icon:not(.primary):hover { background: var(--bg-hover); color: var(--fg); }
-.page-head button.icon.active { color: var(--accent-text); background: var(--accent-soft); }
 .count { color: var(--fg-faint); font-weight: 400; margin-left: var(--space-2); }
 /* A count beside a heading that is also the way to those things, such as the dispatches waiting for review. */
 .page-head .waiting { margin-right: var(--space-1); }
@@ -276,8 +275,6 @@ button.chip.removable { min-height: 0; height: auto; align-items: center; paddin
 button.chip.removable:hover { background: var(--bg-selected); }
 button.chip.removable svg { width: 12px; height: 12px; color: var(--fg-muted); }
 @media (pointer: coarse) { button.chip.removable { padding: 7px 8px 7px 10px; } }
-/* An icon button whose setting is in effect, such as a filter that is narrowing the list. */
-button.icon.active { color: var(--accent-text); background: var(--accent-soft); }
 
 .detail-pane { min-width: 0; padding: 0 var(--gutter) var(--space-7); }
 /* What a pane holds is at most this wide; the pane itself reaches the window's edge, where its scrollbar belongs. */
@@ -299,7 +296,8 @@ button.icon.active { color: var(--accent-text); background: var(--accent-soft); 
 /* Every action in the bar is as quiet as the next; the one that destroys turns red under the pointer, and asks first. */
 .toolbar button.danger { color: var(--fg-muted); }
 .toolbar button.danger:hover { background: color-mix(in srgb, var(--error) 12%, transparent); color: var(--error); }
-.toolbar button.active { color: var(--accent-text); background: var(--accent-soft); }
+/* A setting in effect, such as a filter that is narrowing the list. */
+.page-head button.icon.active, button.icon.active, .toolbar button.active { color: var(--accent-text); background: var(--accent-soft); }
 .back { display: none; }
 
 .hero { margin: var(--space-4) 0; }
@@ -357,9 +355,8 @@ button.icon.active { color: var(--accent-text); background: var(--accent-soft); 
 /* The reason is one line, with the whole of it in its tooltip; a tap opens it in place. */
 .timeline .who .sub { margin: 0; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .timeline .who .sub.open { white-space: normal; overflow-wrap: anywhere; }
-.timeline .state { min-width: 0; max-width: 36cqw; display: flex; justify-content: flex-end; }
+.timeline .state { grid-column: 3; min-width: 0; max-width: 36cqw; display: flex; justify-content: flex-end; }
 .timeline .state a { min-width: 0; display: flex; }
-.timeline .state { grid-column: 3; }
 .timeline .row-action-group { grid-column: 4; }
 .timeline .t { grid-column: 5; min-width: 6ch; font-size: var(--text-sm); color: var(--fg-muted); white-space: nowrap; text-align: right; }
 .timeline .row-action-group:empty { display: none; }
@@ -458,12 +455,7 @@ button.danger:hover { background: color-mix(in srgb, var(--error) 12%, transpare
 button.icon, .button.icon { width: var(--control); padding: 0; flex: none; }
 button:disabled { opacity: 0.5; cursor: progress; }
 
-/* 7. Tables (the permission matrix) and shared text helpers ------------------------------------ */
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; vertical-align: top; padding: var(--space-3); border-bottom: 1px solid var(--line); }
-th { padding-top: 0; padding-bottom: var(--space-2); font-size: var(--text-sm); font-weight: 500; color: var(--fg-muted); white-space: nowrap; }
-th:first-child, td:first-child { padding-left: 0; }
-th:last-child, td:last-child { padding-right: 0; }
+/* 7. Shared row and text helpers -------------------------------------------------------------- */
 .row-action-group { display: inline-flex; gap: 2px; }
 .sub { display: block; color: var(--fg-muted); font-size: var(--text-sm); margin-top: 2px; }
 .empty { padding: var(--space-7) 0; text-align: center; color: var(--fg-muted); }
@@ -489,8 +481,9 @@ button.badge { min-height: 0; border: 0; cursor: pointer; }
 /* Permission matrix: one row per permission, one radio per scope. */
 .matrix { width: auto; margin-top: 0; border-collapse: collapse; }
 .matrix th, .matrix td { padding: 1px var(--space-2); border-bottom: 0; }
-.matrix thead th { padding-top: 0; text-align: center; font-size: var(--text-sm); font-weight: 500; color: var(--fg-muted); }
-.matrix tbody th { padding-left: 0; text-align: left; vertical-align: middle; font-weight: 400; font-size: var(--text-md); color: var(--fg); white-space: nowrap; }
+.matrix th { white-space: nowrap; }
+.matrix thead th { padding-top: 0; vertical-align: top; text-align: center; font-size: var(--text-sm); font-weight: 500; color: var(--fg-muted); }
+.matrix tbody th { padding-left: 0; text-align: left; vertical-align: middle; font-weight: 400; font-size: var(--text-md); color: var(--fg); }
 .matrix td { text-align: center; vertical-align: middle; }
 .matrix label { display: flex; align-items: center; justify-content: center; min-width: 44px; min-height: 28px; margin: 0; }
 @media (pointer: coarse) { .matrix label { min-height: var(--control); } }
@@ -503,8 +496,6 @@ button.badge { min-height: 0; border: 0; cursor: pointer; }
 
 /* 9. Forms ------------------------------------------------------------------------------------ */
 label { display: block; font-weight: 500; font-size: var(--text-sm); color: var(--fg-muted); margin-bottom: var(--space-1); }
-label.inline { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; }
-label.inline select { width: auto; margin: 0; }
 input, select, textarea {
   font: inherit; width: 100%; min-height: var(--control); padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius);
   background-color: var(--bg-field); color: var(--fg); transition: border-color 120ms;
@@ -522,7 +513,6 @@ input[type="checkbox"], input[type="radio"] { width: 15px; height: 15px; min-hei
 .field-error:empty { display: none; }
 .field-hint { color: var(--fg-muted); font-size: var(--text-sm); margin-top: var(--space-1); }
 .field-hint:empty { display: none; }
-.field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0 var(--space-4); }
 .cron-parts { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--space-3); }
 .cron-parts > div { margin-top: var(--space-3); min-width: 0; }
 fieldset { border: 0; padding: 0; margin: var(--space-4) 0 0; min-width: 0; }
@@ -673,7 +663,8 @@ body.login-page { display: block; overflow-y: auto; }
   .timeline.compact .t { grid-column: 3; }
   .timeline .state { max-width: 44cqw; }
   .matrix { width: 100%; table-layout: fixed; }
-  .matrix th { white-space: normal; padding-left: var(--space-1); padding-right: var(--space-1); }
+  .matrix thead th { white-space: normal; }
+  .matrix th { padding-left: var(--space-1); padding-right: var(--space-1); }
   .matrix th:first-child { width: 40%; }
 }
 /* A screen this short keeps the dialog's own bars thin, so its fields have the room. */
