@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { FakeGitHub, TAG_LAST_RELEASE } from "../src/fake-github";
 import { GitHubClient } from "../src/github";
 import { Logger } from "../src/log";
-import { MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
+import { Clock, MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
 
 let h: Harness | undefined;
 let fake: FakeGitHub | undefined;
@@ -81,8 +81,9 @@ test("a repository under a new installation is read in full", async () => {
 
 /** A client on its own, for what no route shows: which reads its cache still holds. */
 function client() {
-  const server = (fake = FakeGitHub.start([repository]));
-  const github = new GitHubClient({ apiUrl: server.url, appId: server.appId, privateKey: server.privateKeyPem, tagSigner: null, async onWrite() {}, async onLimit() {}, timeoutMs: 5000, now: Date.now, log: new Logger(() => {}) });
+  const { now } = new Clock("2026-11-02T12:00:00Z");
+  const server = (fake = FakeGitHub.start([repository], now));
+  const github = new GitHubClient({ apiUrl: server.url, appId: server.appId, privateKey: server.privateKeyPem, tagSigner: null, async onWrite() {}, async onLimit() {}, timeoutMs: 5000, now, log: new Logger(() => {}, now) });
   /** Read a run and return how GitHub answered each request that took. */
   const run = async (id: number) => {
     server.transfers.length = 0;
@@ -93,12 +94,16 @@ function client() {
   return { server, github, run, add };
 }
 
-test("one URL read with two permission sets is kept once for each", async () => {
-  const { server, github } = client();
-  // No two routes read one URL with different permissions today, so the client's own read is asked.
-  const read = (permissions: Record<string, "read">) => github["get"](repository, "", "Reading failed", permissions);
-  for (const permission of ["actions", "contents", "actions", "contents"]) await read({ [permission]: "read" });
-  expect(server.transfers.map((t) => t.status)).toEqual([200, 200, 304, 304]);
+test("a run read under a new installation scope cannot reuse the old validator", async () => {
+  const { server, github, add, run } = client();
+  const id = add();
+  expect(await run(id)).toEqual([200]);
+  expect(await run(id)).toEqual([304]);
+  // Refresh installation discovery alone, without a webhook clearing the read cache.
+  server.reinstall("example-org");
+  github.invalidateInstalled();
+  expect(await run(id)).toEqual([200]);
+  expect(await run(id)).toEqual([304]);
 });
 
 test("past 512 reads the one used longest ago goes, and is read in full once", async () => {

@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeRun, type FakeWorkflow } from "../src/fake-github";
-import { deliver as sendDelivery, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
+import { deliver as sendDelivery, deliverBody, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -284,11 +284,27 @@ test("a signed burst is acknowledged before GitHub replies and drains one final 
   expect((await h.history())[0].latestAttempt.workflow.conclusion).toBe("success");
 });
 
+test.each([
+  { name: "malformed JSON", body: "{", status: 400 },
+  { name: "exactly one MiB", body: "{}".padEnd(1024 * 1024), status: 204 },
+  { name: "one byte too large", body: "{}".padEnd(1024 * 1024 + 1), status: 413 },
+])("a signed delivery with $name returns $status", async ({ body, status }) => {
+  h = await harness();
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+  expect((await deliverBody(h, secret, "ping", body)).status).toBe(status);
+});
+
 test("a delivery is refused with no secret, a wrong signature, or the secret a new one replaced", async () => {
   h = await harness();
   expect((await deliver("anything", "workflow_job", job)).status).toBe(404);
 
   const first = (await h.call("POST", "/api/webhook")).body.secret;
+  for (const signature of [null, "sha256=bad"]) {
+    const headers = new Headers({ "content-type": "application/json" });
+    if (signature) headers.set("x-hub-signature-256", signature);
+    const response = await h.app.fetch(new Request("http://scheduler.test/webhooks/github", { method: "POST", body: "{}", headers }));
+    expect(response.status).toBe(401);
+  }
   expect((await deliver("not-the-secret", "workflow_job", job)).status).toBe(401);
   const second = (await h.call("POST", "/api/webhook")).body.secret;
   expect(second).not.toBe(first);

@@ -55,7 +55,7 @@ test("without Contents: read, every active workflow is listed, refs fall back to
   const refs = await h.call("GET", `/api/refs?repository=${REPOS[0]}`);
   expect(refs.body).toEqual({ defaultBranch: "trunk", branches: ["trunk"], tags: [], available: false, truncated: false });
 
-  const s = await h.createSchedule();
+  const s = await h.createSchedule({ workflow: "scalar.yml" });
   const triggered = await h.call("POST", `/api/schedules/${s.id}/trigger`);
   expect(triggered.body.occurrence.latestAttempt.dispatch.state).toBe("accepted");
 });
@@ -130,4 +130,13 @@ test("a revoked token is dropped after a 401 on a paginated read, so the next li
   h.clock.advance(MINUTE);
   expect((await h.call("GET", `/api/workflows?repository=${REPOS[0]}`)).status).toBe(502);
   expect((await h.call("GET", `/api/workflows?repository=${REPOS[0]}`)).status).toBe(200);
+});
+
+test.each([["missing.yml", 404], ["push.yml", 422]] as const)("dispatching %s is rejected without creating a run", async (workflow, httpStatus) => {
+  h = await harness();
+  h.fake.setWorkflows(REPOS[0], WORKFLOWS);
+  const schedule = await h.createSchedule({ workflow });
+  const trigger = await h.call("POST", `/api/schedules/${schedule.id}/trigger`);
+  expect(trigger.body.occurrence.latestAttempt.dispatch).toMatchObject({ state: "rejected", httpStatus });
+  expect(h.fake.runs).toHaveLength(0);
 });

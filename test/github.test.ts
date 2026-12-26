@@ -155,3 +155,24 @@ test("an unreadable Retry-After waits the default minute, and the rate-limit blo
   h.clock.advance(MINUTE);
   expect((await list()).status).toBe(200);
 });
+
+test.each(["actions/runs", "actions/workflows/nightly.yml/runs"])("%s links to the remaining filtered runs in order", async (path) => {
+  h = await harness();
+  const repository = REPOS[0];
+  const schedule = await h.createSchedule();
+  const trigger = () => h.call("POST", `/api/schedules/${schedule.id}/trigger`);
+  const first = (await trigger()).body.occurrence.latestAttempt.run.id;
+  h.clock.advance(MINUTE);
+  const last = (await trigger()).body.occurrence.latestAttempt.run.id;
+  h.fake.addRun({ repository, workflow: "nightly.yml", ref: "other", status: "queued", conclusion: null, createdAt: h.clock.now() });
+  const headers = { authorization: `Bearer ${h.fake.issuedTokens.at(-1)}` };
+  const url = `${h.fake.url}/repos/${repository}/${path}?branch=main&per_page=1`;
+  const page = await fetch(url, { headers });
+  expect(page.status).toBe(200);
+  expect(page.headers.get("link")).toBe(`<${url}&page=2>; rel="next"`);
+  expect(await page.json()).toMatchObject({ total_count: 2, workflow_runs: [{ id: last }] });
+  const next = await fetch(`${url}&page=2`, { headers });
+  expect(next.status).toBe(200);
+  expect(next.headers.has("link")).toBe(false);
+  expect(await next.json()).toMatchObject({ total_count: 2, workflow_runs: [{ id: first }] });
+});

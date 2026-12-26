@@ -66,7 +66,7 @@ test("a broad runs refresh stays within GitHub's concurrent request limit", asyn
 
 test("runs of every workflow and event are listed newest first, and filter by workflow, branch and event", async () => {
   h = await harness();
-  h.fake.setWorkflows(REPOS[0], [{ name: "CI", path: ".github/workflows/ci.yml" }, { name: "Release", path: ".github/workflows/release.yml" }]);
+  h.fake.setWorkflows(REPOS[0], [{ name: "CI", path: ".github/workflows/ci.yml", content: "on: [push, workflow_dispatch]" }, { name: "Release", path: ".github/workflows/release.yml" }]);
   const ci = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "failure", createdAt: h.clock.t });
   h.clock.advance(MINUTE);
   const release = h.fake.addRun({ repository: REPOS[0], workflow: "release.yml", event: "push", ref: "v1.2.0", status: "in_progress", conclusion: null, createdAt: h.clock.t });

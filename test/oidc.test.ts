@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { clientAssets, pages } from "./assets";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import { MINUTE, OPERATOR_TOKEN, harness, type Harness } from "./harness";
 let h: Harness;
 let idp: FakeOidc;
 afterEach(async () => {
+  setSystemTime();
   await h?.cleanup();
   idp?.stop();
 });
@@ -19,7 +21,10 @@ afterEach(async () => {
 const ADA: FakeUser = { sub: "user-ada", name: "Ada Lovelace", email: "ada@example.test", groups: ["scheduler-admins"] };
 
 async function setup() {
-  idp = await FakeOidc.start();
+  // openid-client validates JWT dates against the system clock. Keep the issuer on that same instant.
+  const issuedAt = Date.parse("2026-11-02T12:00:00Z");
+  setSystemTime(issuedAt);
+  idp = await FakeOidc.start(() => issuedAt);
   h = await harness({
     env: {
       OIDC_ISSUER_URL: idp.issuer,
@@ -110,6 +115,13 @@ describe("OIDC sign-in", () => {
     expect((await (await browser("/api/meta", { cookie: tokenCookie })).json()).session.method).toBe("token");
   });
 
+  test("a malformed native challenge cannot start a sign-in", async () => {
+    await setup();
+    const response = await browser("/auth/oidc/login?native_challenge=short");
+    expect(response.status).toBe(400);
+    expect(setCookie(response, "gs_oidc")).toBeUndefined();
+  });
+
   test("system sign-in issues a WebKit session only for the original verifier and only once", async () => {
     await setup();
     const verifier = "v".repeat(43);
@@ -120,10 +132,12 @@ describe("OIDC sign-in", () => {
     const handoff = new URL(callback.headers.get("location")!);
     expect([handoff.protocol, handoff.host, handoff.pathname]).toEqual(["house.thezoo.githubscheduler:", "sign-in", ""]);
     expect(handoff.searchParams.get("state")).toBe(nativeChallenge);
-    const exchange = (proof: string) => h.app.fetch(new Request("http://scheduler.test/auth/native/exchange", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+    const exchange = (proof: string, contentType = "application/json") => h.app.fetch(new Request("http://scheduler.test/auth/native/exchange", {
+      method: "POST", headers: { "Content-Type": contentType },
       body: JSON.stringify({ code: handoff.searchParams.get("code"), verifier: proof }),
     }));
+    expect((await exchange(verifier, "text/plain")).status).toBe(415);
+    expect((await exchange("short")).status).toBe(401);
     expect((await exchange("w".repeat(43))).status).toBe(401);
     const signedIn = await exchange(verifier);
     const cookie = `gs_session=${cookieValue(setCookie(signedIn, "gs_session"))}`;
@@ -170,6 +184,17 @@ describe("OIDC sign-in", () => {
       expect(await page.text()).toContain("/schedules.js");
     }
     expect(setCookie(callback, "gs_session")).toContain("Max-Age=2592000");
+  });
+
+  test.each(["OIDC_ISSUER_URL", "OIDC_CLIENT_ID"])("a session from the old %s is refused at recheck", async (setting) => {
+    await setup();
+    idp.refreshable = true;
+    const { callback } = await signIn(ADA);
+    const cookie = `gs_session=${cookieValue(setCookie(callback, "gs_session"))}`;
+    expect((await browser("/api/meta", { cookie })).status).toBe(200);
+    await h.restart({ [setting]: setting === "OIDC_ISSUER_URL" ? idp.issuer + "/other" : "other" });
+    h.clock.advance(2 * MINUTE);
+    expect((await browser("/api/meta", { cookie })).status).toBe(401);
   });
 
   test("an existing session loses API access when the provider removes its allowed groups", async () => {
@@ -407,8 +432,12 @@ describe("OIDC sign-in", () => {
       expect(res.status).toBe(401);
     }
 
-    const bodies = [await callback.text(), callback.headers.getSetCookie().join("\n")];
-    for (const path of ["/", "/api/meta", "/api/schedules", "/app.js", "/style.css"]) bodies.push(await (await browser(path, { cookie })).text());
+    const bodies = [...(await clientAssets(h)), await callback.text(), callback.headers.getSetCookie().join("\n")];
+    for (const path of [...pages, "/api/meta", "/api/schedules"]) {
+      const response = await browser(path, { cookie });
+      expect(response.status, path).toBe(200);
+      bodies.push(await response.text());
+    }
     bodies.push(await (await browser("/")).text());
     const exposed = [...bodies, ...h.logs].join("\n");
     expect(idp.issued.length).toBeGreaterThan(5);
@@ -469,7 +498,9 @@ describe("two copies on one database", () => {
     expect(callback.status).toBe(302);
     const signedIn = await exchange(a, handoffCode(callback));
     expect(signedIn.status).toBe(200);
+    h.clock.advance(5 * MINUTE);
     expect(await status(b, session(signedIn))).toBe(200);
+    expect(idp.renewals).toBe(1);
   });
 
   test("a sign-in and a hand-off both get at the same moment work once", async () => {
@@ -524,6 +555,28 @@ describe("two copies on one database", () => {
       expect(await status(a, cookie)).toBe(200);
       return claim.apply(b.store, args);
     };
+    expect(await status(b, cookie)).toBe(200);
+    expect(idp.renewals).toBe(1);
+  });
+
+  test("a competing session renewal returns 503 after the five-second wait budget", async () => {
+    const [a, b] = await pair();
+    const cookie = session(await (await begin(a)).answer(a));
+    h.clock.advance(5 * MINUTE);
+    const provider = idp.holdNext("/token");
+    const owner = status(a, cookie);
+    await provider.captured;
+    const start = h.clock.now();
+    const sleep = spyOn(Bun, "sleep").mockImplementation(async (ms) => h.clock.advance(Number(ms)));
+    try {
+      expect(await status(b, cookie)).toBe(503);
+      expect(h.clock.now() - start).toBeGreaterThanOrEqual(5000);
+      expect(h.clock.now() - start).toBeLessThanOrEqual(5100);
+    } finally {
+      sleep.mockRestore();
+      provider.release();
+      await owner;
+    }
     expect(await status(b, cookie)).toBe(200);
     expect(idp.renewals).toBe(1);
   });

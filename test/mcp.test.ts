@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Logger } from "../src/log";
+import { createMcp } from "../src/mcp";
 import { MINUTE, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, REBUILD_RELEASE, TESTFLIGHT_PUBLIC } from "../src/fake-github";
 
@@ -89,7 +91,61 @@ async function sawChange(reader: ReadableStreamDefaultReader<Uint8Array>) {
   }
 }
 
+test("startup refuses a tool outside the token routes", () => {
+  const log = new Logger(() => {});
+  expect(() => createMcp(async () => new Response(), "test", log, new Set())).toThrow(/MCP tool .+ uses .+, which API tokens cannot reach/);
+});
+
 describe("the current protocol", () => {
+  test("a tool rejects undeclared arguments instead of silently ignoring them", async () => {
+    h = await harness();
+    const client = await connect(OPERATOR_TOKEN);
+    const result = await tool(client, "list_schedules", { typo: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).toMatch(/additional propert|typo/i);
+  });
+
+  test("repository discovery reports a GitHub failure alongside the empty list", async () => {
+    h = await harness();
+    h.fake.faults.token.push({ kind: "status", status: 500 });
+    const result = await tool(await connect(OPERATOR_TOKEN), "list_repositories");
+    expect(result.isError).toBe(false);
+    expect(result.json()).toEqual({ repositories: [], repositoriesError: "Could not load repositories from GitHub" });
+  });
+
+  test("get_job_log reports an unfinished job as a tool error", async () => {
+    h = await harness();
+    const repository = REPOS[0];
+    const run = h.fake.addRun({ repository, workflow: "ci.yml", ref: "main", status: "in_progress", conclusion: null, createdAt: h.clock.now() });
+    const result = await tool(await connect(OPERATOR_TOKEN), "get_job_log", { repository, id: run.id * 10 + 1 });
+    expect(result.isError).toBe(true);
+    expect(result.json().error).toBe("The log is available once the job completes");
+  });
+
+  test("get_job_log reports busy downloads as a retryable tool error", async () => {
+    h = await harness({ env: { DISPATCH_TIMEOUT_SECONDS: "10" } });
+    const repository = REPOS[0];
+    const client = await connect(OPERATOR_TOKEN);
+    const { id } = h.fake.addRun({ repository, workflow: "ci.yml", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.now() });
+    const job = id * 10 + 1;
+    const holds = [];
+    const downloads = [];
+    try {
+      for (let i = 0; i < 4; i++) {
+        const hold = h.fake.holdNext(`/_logs/${job}`);
+        holds.push(hold);
+        downloads.push(h.call("GET", `/api/jobs/${job}/log?repository=${repository}`));
+        await hold.captured;
+      }
+      const result = await tool(client, "get_job_log", { repository, id: job });
+      expect(result.isError).toBe(true);
+      expect(result.json().error).toBe("Other logs are loading. Try again in a moment.");
+    } finally {
+      for (const hold of holds) hold.release();
+      await Promise.all(downloads);
+    }
+  });
+
   test("a token with create lists the tools, finds what it needs, and creates a schedule it then owns", async () => {
     h = await harness();
     h.fake.setWorkflows(REPOS[0], [{ name: "Nightly", path: ".github/workflows/nightly.yml", content: "name: Nightly\non: workflow_dispatch\njobs: {}\n" }]);

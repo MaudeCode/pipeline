@@ -150,9 +150,12 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
 
 /** A delivery as GitHub sends one: the JSON body, signed with `secret`. */
 export function deliver(h: Pick<Harness, "app">, secret: string, event: string, payload: unknown) {
-  const body = JSON.stringify(payload);
+  return deliverBody(h, secret, event, JSON.stringify(payload));
+}
+
+export function deliverBody(h: Pick<Harness, "app">, secret: string, event: string, body: string) {
   const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
   return h.app.fetch(
-    new Request("http://scheduler.test/webhooks/github", { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": event, "x-hub-signature-256": signature } }),
+    new Request("http://scheduler.test/webhooks/github", { method: "POST", body, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), "x-github-event": event, "x-hub-signature-256": signature } }),
   );
 }

@@ -963,7 +963,7 @@ function repoPath(target: Installed): string {
  * What a workflow file declares. `on:` may name workflow_dispatch as a string, in a list or as a key; only the key
  * form has inputs. An unparseable file declares nothing.
  */
-function readWorkflow(yaml: string): WorkflowFile {
+export function readWorkflow(yaml: string): WorkflowFile {
   let doc: { name?: unknown; on?: unknown } | null;
   try {
     doc = Bun.YAML.parse(yaml) as typeof doc;

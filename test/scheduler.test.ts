@@ -9,6 +9,7 @@ describe("dispatch", () => {
   test("scheduled and manual triggers share one dispatch path and expose run and workflow status separately", async () => {
     h = await harness({ start: "2026-11-02T02:55:00Z" });
     const api = await h.createSchedule({ name: "API nightly", repository: REPOS[0], inputs: { suite: "full", shards: 4 } });
+    h.fake.setWorkflows(REPOS[1], [{ name: "Build", path: ".github/workflows/build.yaml", content: "on: workflow_dispatch" }]);
     const web = await h.createSchedule({ name: "Web build", repository: REPOS[1], workflow: "build.yaml", ref: "release/1.2", cron: "0 0 1 1 *" });
 
     h.clock.set("2026-11-02T03:00:05Z");
@@ -215,4 +216,42 @@ describe("schedule changes", () => {
     await h.tick();
     expect(h.fake.dispatchRequests).toEqual([{ repository: s.repository, workflow: s.workflow, ref: "release", inputs: { dry_run: true } }]);
   });
+});
+
+test.each([0, 31])("recovery keeps the newest 50 skips when the last run is %i minutes late", async (late) => {
+  h = await harness();
+  const schedule = await h.createSchedule({ cron: "0 * * * *" });
+  h.clock.advance((52 * 60 + late) * MINUTE);
+  await h.tick();
+  const skipped = (await h.history(schedule.id)).filter((o) => o.status === "skipped");
+  expect(skipped).toHaveLength(50);
+  const newest = h.clock.now() - (late || 60) * MINUTE;
+  expect(skipped[0].scheduledAt).toBe(new Date(newest).toISOString());
+  expect(skipped.at(-1).scheduledAt).toBe(new Date(newest - 49 * 60 * MINUTE).toISOString());
+  expect(h.fake.runs).toHaveLength(late ? 0 : 1);
+  expect(h.logs.map((line) => JSON.parse(line))).toContainEqual(expect.objectContaining({ msg: "Skipped missed occurrences", count: late ? 52 : 51, recorded: 50 }));
+});
+
+test("a repeated manual trigger at the same instant conflicts without another dispatch", async () => {
+  h = await harness();
+  const schedule = await h.createSchedule();
+  const trigger = () => h.call("POST", `/api/schedules/${schedule.id}/trigger`);
+  expect((await trigger()).status).toBe(201);
+  expect((await trigger()).status).toBe(409);
+  expect(h.fake.dispatchRequests).toHaveLength(1);
+});
+
+test("an unknown attempt stops automatic reconciliation after ten checks", async () => {
+  h = await harness();
+  const schedule = await h.createSchedule();
+  h.fake.faults.dispatch.push({ kind: "status", status: 500 });
+  const trigger = await h.call("POST", `/api/schedules/${schedule.id}/trigger`);
+  expect(trigger.body.occurrence.latestAttempt.dispatch.state).toBe("unknown");
+  const checks = () => h.fake.requests.filter((r) => r.endsWith("/actions/workflows/nightly.yml/runs")).length;
+  for (let i = 1; i <= 11; i++) {
+    h.clock.advance(MINUTE);
+    await h.tick();
+    expect(checks()).toBe(Math.min(i, 10));
+  }
+  expect(h.fake.dispatchRequests).toHaveLength(1);
 });
