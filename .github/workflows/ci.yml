@@ -70,13 +70,18 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
-      - name: Require a render signal after a browser response
+      - name: Require signals instead of sleeps in browser checks
         run: |
-          awk '
-            /[.]waitForTimeout[(]/ && response { print FILENAME ":" FNR " Await the page update instead of sleeping after a response"; failed = 1 }
-            { response = /[.]waitForResponse[(]/ }
-            END { exit failed }
-          ' scripts/check-*.mjs
+          bun -e '
+            for (const path of Bun.argv.slice(1)) {
+              const source = await Bun.file(path).text();
+              for (const match of source.matchAll(/\b(?:waitForTimeout|Bun\s*\.\s*sleep|setTimeout)\s*\(/g)) {
+                const line = source.slice(0, match.index).split("\n").length;
+                console.error(path + ":" + line + " Await a request, a page update or a controlled clock tick instead of sleeping");
+                process.exitCode = 1;
+              }
+            }
+          ' scripts/check-*.mjs test/*.mjs
       # Under a minute as a rule. --with-deps downloads some 140 system packages for WebKit from the runner's Ubuntu
       # mirror, and a slow mirror once kept this going until the job's limit cancelled it, so it fails here instead.
       - name: Install the browsers the pinned Playwright drives

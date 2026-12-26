@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DEMO_REPOSITORIES, tagList } from "../src/fake-github";
-import { deliver, harness, OPERATOR_TOKEN } from "./harness";
+import { deliver, harness, OPERATOR_TOKEN, within } from "./harness";
 
 const MINUTE = 60_000;
 const UNREADABLE = tagList(/** @type {string} */ (DEMO_REPOSITORIES.at(-1)));
@@ -45,8 +45,6 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
 
     // Idle pages. Their clock stands still, so what they ask for is what a timer had them ask.
     h.fake.refusedReads.delete(UNREADABLE);
-    let held = /** @type {(import("playwright-core").Route)[] | null} */ (null);
-    await context.route("**/api/events*", (route) => (held ? void held.push(route) : route.continue()));
     /** @param {string} path @param {string} read @param {(tab: import("playwright-core").Page, asked: (ms: number) => Promise<number>) => Promise<void>} check */
     const idle = async (path, read, check) => {
       const tab = await context.newPage();
@@ -73,14 +71,13 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
     for (const [path, read] of /** @type {const} */ ([["/releases?repository=example-org/api", "/api/releases"], ["/runs?repository=acme-labs/docs", "/api/runs"]])) {
       await idle(path, read, async (tab, asked) => {
         assert.equal(await asked(10 * MINUTE), 0, `${path}: an idle page that is told of every change asks nothing`);
-        held = [];
+        const retry = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
+        await tab.route("**/api/events*", (route) => retry.resolve(route), { times: 1 });
         h.app.endStreams();
         await tab.locator("#live-status", { hasText: "Reconnecting" }).waitFor({ state: "attached" });
         assert(await asked(MINUTE) > 0, `${path}: without its stream it asks within a minute`);
-        while (!held.length) await tab.waitForTimeout(50); // the browser's own retry
-        const waiting = held;
-        held = null;
-        for (const route of waiting) await route.continue().catch(() => {}); // one may be of a page since closed
+        const route = await within(retry.promise, `${path} to retry its event stream`, 30_000);
+        await route.continue();
         await tab.locator("#live-status").waitFor({ state: "detached" });
         await tab.waitForLoadState("networkidle");
         assert.equal(await asked(10 * MINUTE), 0, `${path}: it stops asking once the stream is back`);

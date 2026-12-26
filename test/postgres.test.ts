@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import type { Socket } from "bun";
+import { SQL, type Socket } from "bun";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { TAG_LAST_RELEASE } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, TEST_ORIGIN, within, type Harness } from "./harness";
 
 let h: Harness | undefined;
 const after: (() => unknown)[] = [];
@@ -45,6 +45,7 @@ async function between(url: string) {
   let silent = false;
   let deaf = false;
   const kept = Promise.withResolvers<void>();
+  const unanswered = Promise.withResolvers<void>();
   /** A NotificationResponse. One sent to an idle connection comes by itself. */
   const unasked = (bytes: Buffer) => deaf && bytes[0] === "A".charCodeAt(0);
   const listen = (port: number) => Bun.listen<Link>({
@@ -58,7 +59,7 @@ async function between(url: string) {
         down.data.up = up;
       },
       data(down, bytes) {
-        if (silent) return;
+        if (silent) return unanswered.resolve();
         if (down.data.up) down.data.up.write(bytes);
         else down.data.early.push(Buffer.from(bytes));
       },
@@ -78,7 +79,10 @@ async function between(url: string) {
       for (const link of links) link.terminate();
     },
     start: () => void (listener = listen(port)),
-    silence: (on: boolean) => void (silent = on),
+    silence: (on: boolean) => {
+      silent = on;
+      return unanswered.promise;
+    },
     /** Keep from the app what the server sends unasked, as a pooler in transaction mode does. Resolves once something was. */
     deafen() {
       deaf = true;
@@ -149,14 +153,21 @@ describe.if(Boolean(POSTGRES))("on Postgres", () => {
   test("a query that finds every connection taken gets 503, and there are never more than four", async () => {
     h = await harness();
     const { store } = h.app;
-    const taken = Array.from({ length: 4 }, () => store.query("SELECT pg_sleep(1)", []));
-    jest.useFakeTimers();
-    const refused = h.call("GET", "/readyz");
-    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
-    jest.advanceTimersByTime(5_000);
-    expect((await refused).status).toBe(503);
-    jest.useRealTimers();
-    await Promise.all(taken);
+    // Hold the pool's queries behind a separate session's lock until the readiness check times out.
+    const blocker = new SQL(h.env.DATABASE_URL!, { adapter: "postgres", max: 1 });
+    await blocker.unsafe("SELECT pg_advisory_lock(1)");
+    const taken = Array.from({ length: 3 }, () => store.query("SELECT pg_advisory_xact_lock_shared(1)", []));
+    try {
+      jest.useFakeTimers();
+      const refused = h.call("GET", "/readyz");
+      expect(jest.getTimerCount()).toBe(1); // waiting for a free connection
+      jest.advanceTimersByTime(5_000);
+      expect((await refused).status).toBe(503);
+    } finally {
+      jest.useRealTimers();
+      await blocker.close();
+      await Promise.all(taken);
+    }
     await Promise.all(Array.from({ length: 20 }, () => store.leads()));
     expect([...(await store.query("SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname = current_database()", []))]).toEqual([{ n: 4 }]);
   });
@@ -165,10 +176,10 @@ describe.if(Boolean(POSTGRES))("on Postgres", () => {
     h = await harness();
     const server = await between(h.env.DATABASE_URL!);
     await h.restart({ DATABASE_URL: server.url });
-    server.silence(true);
+    const received = server.silence(true);
     jest.useFakeTimers();
     const unanswered = h.call("GET", "/api/schedules");
-    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+    await within(received, "the proxy to receive the unanswered query");
     jest.advanceTimersByTime(15_000);
     expect((await unanswered).status).toBe(503);
     jest.useRealTimers();
@@ -213,7 +224,7 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
     after.push(() => reader.cancel());
     const waiting: any[] = [];
     let buffer = "";
-    async function next(): Promise<any> {
+    async function read(): Promise<any> {
       while (!waiting.length) {
         const { done, value } = await reader.read();
         if (done) return null;
@@ -224,14 +235,25 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
       }
       return waiting.shift();
     }
-    /** Every event up to the one that tells of `resource`, which something the test does last changes. */
-    async function upTo(resource: string) {
+    const next = () => within(read(), "a change on the other copy's event stream");
+    /** Collect through the named change, or through closure for a revoked token. */
+    async function collect(resource?: string) {
       const events = [];
-      do events.push(await next());
-      while (!events.at(-1).changes.some((c: { resource: string }) => c.resource === resource));
-      return events;
+      for (;;) {
+        const event = await read();
+        if (!event) {
+          if (resource) throw new Error(`Stream closed before ${resource} changed`);
+          return events;
+        }
+        events.push(event);
+        if (resource && event.changes.some((c: { resource: string }) => c.resource === resource)) return events;
+      }
     }
-    return { next, upTo };
+    return {
+      next,
+      upTo: (resource: string) => within(collect(resource), `the ${resource} change`),
+      closed: () => within(collect(), "the revoked token's stream to close"),
+    };
   }
   const told = (events: any[], resource: string) => events.flatMap((e) => e.changes).filter((c) => c.resource === resource);
   /** A change through a copy that nothing else in a test makes. */
@@ -365,7 +387,7 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
     const { token, secret } = (await a.call("POST", "/api/tokens", { name: "agent", repositories: null, permissions: { read: "all" } })).body;
     const stream = await open(b, "", secret);
     await a.call("DELETE", `/api/tokens/${token.id}`);
-    while ((await stream.next()) !== null);
+    await stream.closed();
   });
 
   test("a rate limit one meets stops the other's requests for that installation until it ends, and no others", async () => {
