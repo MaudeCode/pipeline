@@ -44,16 +44,18 @@ jobs:
       sha: ${{ steps.check.outputs.sha }}
       prerelease: ${{ steps.check.outputs.prerelease }}
       checks: ${{ steps.check.outputs.checks }}
+      ios_passed: "${{ fromJSON(steps.check.outputs.checks)['ios.yml: build'] }}"
       ios_changed: ${{ steps.client.outputs.changed }}
     steps:
       - id: check
-        uses: MaudeCode/.github/actions/release-preflight@7142f8bc63e5e63cdc7d0c4605f3a283de59624c # main
+        uses: MaudeCode/.github/actions/release-preflight@fb2e3002b0921785a463c2ceb1e20b6d176f731d # main
         with:
           tag: ${{ inputs.tag }}
           sha: ${{ inputs.sha }}
           checks: |
             ci.yml: Typecheck and tests
             ci.yml: Browser checks
+            ios.yml: build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.check.outputs.sha }}
@@ -102,10 +104,21 @@ jobs:
       sha: ${{ needs.preflight.outputs.sha }}
       passed: ${{ needs.preflight.outputs.checks }}
 
+  verify-ios:
+    needs: preflight
+    if: needs.preflight.outputs.ios_changed == 'true' && needs.preflight.outputs.ios_passed != 'true'
+    uses: ./.github/workflows/ios.yml
+    with:
+      sha: ${{ needs.preflight.outputs.sha }}
+
   publish-ios:
     name: Publish changed iOS client
-    needs: [preflight, freeze, validate]
-    if: needs.preflight.outputs.ios_changed == 'true'
+    needs: [preflight, freeze, validate, verify-ios]
+    # Allow a skipped simulator run only when preflight found a pass on this commit.
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.ios_changed == 'true' &&
+      needs.freeze.result == 'success' && needs.validate.result == 'success' &&
+      (needs.verify-ios.result == 'success' || (needs.verify-ios.result == 'skipped' && needs.preflight.outputs.ios_passed == 'true'))
     runs-on: xcode-27
     environment: testflight
     timeout-minutes: 60
