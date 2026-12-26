@@ -43,8 +43,10 @@ export class FakeOidc {
   /** Every credential the provider handed out or received, for leak checks. */
   readonly issued: string[] = [];
 
-  static async start(): Promise<FakeOidc> {
-    const fake = new FakeOidc();
+  private constructor(private now: () => number) {}
+
+  static async start(now: () => number = Date.now): Promise<FakeOidc> {
+    const fake = new FakeOidc(now);
     const [own, other] = await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]);
     fake.signing = own.privateKey;
     fake.foreign = other.privateKey;
@@ -164,7 +166,7 @@ export class FakeOidc {
     if (createHash("sha256").update(verifier).digest("base64url") !== grant.challenge) {
       return Response.json({ error: "invalid_grant", error_description: "PKCE verification failed" }, { status: 400 });
     }
-    const now = Math.floor(Date.now() / 1000);
+    const now = Math.floor(this.now() / 1000);
     const { user, fault } = grant;
     const idToken = await new SignJWT({
       nonce: fault.nonce ?? grant.nonce,

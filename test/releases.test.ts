@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
@@ -86,11 +86,25 @@ test("a release is refused, and nothing is tagged, for a malformed or older vers
   expect(h.fake.taggedCommit(repository, "v1.1.0")).toBeNull();
 });
 
-test("with a signing key, the tag names the signer and carries an SSH signature over git's tag payload", async () => {
+const signingEnv = { FAKE_GITHUB: "1", OPERATOR_TOKEN: "x".repeat(16) };
+
+function signingKey(type = "ed25519", passphrase = "") {
   const dir = mkdtempSync(join(tmpdir(), "tag-signing-"));
   const keyFile = join(dir, "key");
-  expect(Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", keyFile]).exitCode).toBe(0);
-  const signer = { TAG_SIGNING_KEY_FILE: keyFile, TAG_SIGNER_NAME: "Release Bot", TAG_SIGNER_EMAIL: "release-bot@example.com" };
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    expect(Bun.spawnSync(["ssh-keygen", "-q", "-t", type, "-N", passphrase, "-f", keyFile]).exitCode).toBe(0);
+    const signer = { TAG_SIGNING_KEY_FILE: keyFile, TAG_SIGNER_NAME: "Release Bot", TAG_SIGNER_EMAIL: "release-bot@example.com" };
+    return { dir, signer, [Symbol.dispose]: cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+test("with a signing key, the tag names the signer and carries an SSH signature over git's tag payload", async () => {
+  using key = signingKey();
+  const { dir, signer } = key;
   h = await harness({ env: signer });
   const head = (await state()).body.head.sha;
   expect((await cut("v1.0.0", head)).status).toBe(201);
@@ -103,12 +117,24 @@ test("with a signing key, the tag names the signer and carries an SSH signature 
   writeFileSync(join(dir, "sig"), signature!);
   const check = Bun.spawnSync(["ssh-keygen", "-Y", "check-novalidate", "-n", "git", "-s", join(dir, "sig")], { stdin: Buffer.from(tagPayload("v1.0.0", head, "api 1.0.0", tagger!)) });
   expect([check.exitCode, check.stdout.toString()]).toEqual([0, expect.stringContaining("Good \"git\" signature")]);
+});
 
-  // Half a setup would cut unsigned tags without saying so; it does not start.
-  const base = { FAKE_GITHUB: "1", OPERATOR_TOKEN: "x".repeat(16) };
-  expect(() => loadConfig({ ...base, TAG_SIGNER_NAME: "Release Bot" })).toThrow("Tag signing is partially configured");
-  writeFileSync(keyFile, "not a key");
-  expect(() => loadConfig({ ...base, ...signer })).toThrow("must be an OpenSSH ed25519 private key without a passphrase");
+test("an incomplete signer or malformed key fails startup", () => {
+  expect(() => loadConfig({ ...signingEnv, TAG_SIGNER_NAME: "Release Bot" })).toThrow("Tag signing is partially configured");
+  expect(() => loadConfig({ ...signingEnv, TAG_SIGNER_NAME: "Bot", TAG_SIGNER_EMAIL: "bot@example.com", TAG_SIGNING_KEY: "not a key" })).toThrow("must be an OpenSSH ed25519 private key without a passphrase");
+});
+
+test.each([["ed25519", "passphrase"], ["ecdsa", ""]])("startup refuses an unsupported %s signing key", (type, passphrase) => {
+  using key = signingKey(type, passphrase);
+  expect(() => loadConfig({ ...signingEnv, ...key.signer })).toThrow("must be an OpenSSH ed25519 private key without a passphrase");
+});
+
+test.each([
+  ["TAG_SIGNER_NAME", "Bot<"], ["TAG_SIGNER_NAME", "Bot>"], ["TAG_SIGNER_NAME", "Release\nBot"],
+  ["TAG_SIGNER_EMAIL", "bot"], ["TAG_SIGNER_EMAIL", "release bot@example.org"],
+])("startup refuses invalid %s %p", (setting, value) => {
+  using key = signingKey();
+  expect(() => loadConfig({ ...signingEnv, ...key.signer, [setting!]: value })).toThrow(`${setting} must`);
 });
 
 test("a tag-last repository releases by dispatching its release workflow, which tags only when it succeeds", async () => {
@@ -139,6 +165,7 @@ test("a tag-last repository releases by dispatching its release workflow, which 
   // so a page following it does not settle on the release before.
   h.fake.tagListLagMs = 10_000;
   h.fake.completeRun(retried.body.release.run.id);
+  expect(h.fake.tagObject(repository, "v1.1.0")).toMatchObject({ tag: "v1.1.0", commit: head, at: h.clock.now() });
   const settling = (await state()).body;
   expect([settling.latest.tag, settling.attempt]).toEqual(["v1.1.0-rc.1", expect.objectContaining({ tag: "v1.1.0", state: "running" })]);
   h.clock.advance(11_000);
@@ -359,6 +386,20 @@ test("a rebuild advances the public candidate only after success and leaves the 
   expect(h.fake.dispatchRequests).toHaveLength(2);
   h.fake.commit(repository, "Another correction");
   expect((await rebuild()).status).toBe(409);
+});
+
+test.each([
+  { tag: "v1.2.0-rc.1", status: 422 },
+  { tag: "v1.0.0", status: 422 },
+  { tag: "v1.1.0", status: 409 },
+])("a rebuild refuses $tag with $status before dispatch", async ({ tag, status }) => {
+  h = await harness();
+  h.fake.setWorkflows(repository, [REBUILD_RELEASE]);
+  h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.0.0", "v1.1.0", "v1.2.0-rc.1"] });
+  const sha = status === 409 ? h.fake.head(repository).sha : h.fake.commit(repository, "Newer head");
+  const result = await h.call("POST", "/api/releases/rebuild", { repository, tag, sha });
+  expect(result.status).toBe(status);
+  expect(h.fake.dispatchRequests).toHaveLength(0);
 });
 
 test("a rebuild requires release permission and an opted-in workflow", async () => {

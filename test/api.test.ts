@@ -1,3 +1,4 @@
+import { clientAssets, pages } from "./assets";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Logger } from "../src/log";
 import { MINUTE, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
@@ -108,7 +109,11 @@ describe("schedule management", () => {
 describe("secret handling", () => {
   test("configured and minted secrets never appear in API responses, logs or client assets", async () => {
     h = await harness();
-    const bodies: string[] = [];
+    const webhook = (await h.call("POST", "/api/webhook")).body.secret;
+    const token = (await h.call("POST", "/api/tokens", { name: "agent", permissions: { read: "own" }, repositories: null })).body.secret;
+    expect(webhook).toBeTruthy();
+    expect(token).toBeTruthy();
+    const bodies = await clientAssets(h);
     const s = await h.createSchedule();
     for (const [method, path] of [
       ["POST", `/api/schedules/${s.id}/trigger`],
@@ -116,20 +121,22 @@ describe("secret handling", () => {
       ["GET", `/api/schedules/${s.id}`],
       ["GET", "/api/occurrences"],
       ["GET", "/api/meta"],
-      ["GET", "/"],
-      ["GET", "/history"],
-      ["GET", "/app.js"],
-      ["GET", "/common.js"],
-      ["GET", "/history.js"],
-      ["GET", "/style.css"],
+      // The operator can copy the current secret from Webhook settings.
+      ...pages.filter((path) => path !== "/webhook").map((path) => ["GET", path] as const),
     ] as const) {
-      bodies.push((await h.call(method, path)).text);
+      const response = await h.call(method, path);
+      expect(response.status, path).toBe(method === "POST" ? 201 : 200);
+      bodies.push(response.text);
     }
+    h.clock.advance(MINUTE);
     h.fake.faults.dispatch.push({ kind: "status", status: 422, body: { message: "rejected" } });
-    await h.call("POST", `/api/schedules/${s.id}/trigger`);
-    bodies.push((await h.call("GET", "/api/occurrences")).text);
+    const rejected = await h.call("POST", `/api/schedules/${s.id}/trigger`);
+    expect(rejected.body.occurrence.latestAttempt.dispatch.state).toBe("rejected");
+    const history = await h.call("GET", "/api/occurrences");
+    expect(history.status).toBe(200);
+    bodies.push(rejected.text, history.text);
 
-    const secrets = [OPERATOR_TOKEN, h.fake.privateKeyPem.split("\n")[1]!, ...h.fake.issuedTokens];
+    const secrets = [OPERATOR_TOKEN, webhook, token, h.fake.privateKeyPem.split("\n")[1]!, ...h.fake.issuedTokens];
     expect(h.fake.issuedTokens.length).toBeGreaterThan(0);
     const exposed = [...bodies, ...h.logs].join("\n");
     for (const secret of secrets) expect(exposed).not.toContain(secret);

@@ -1,4 +1,5 @@
 import { createHash, generateKeyPairSync, randomBytes, verify, type KeyObject } from "node:crypto";
+import { readWorkflow } from "./github";
 
 /** Injected response for the next dispatch (or token) request. */
 export type Fault =
@@ -47,10 +48,12 @@ export const DEMO_REPOSITORIES = ["example-org/api", "example-org/web", "example
 export const tagList = (repository: string) => `/repos/${repository}/git/matching-refs/tags/v`;
 /** A workflow as the Actions API lists it. `content` is the file in `.github/workflows`; absent for dynamic workflows. */
 export type FakeWorkflow = { name: string; path: string; state?: string; content?: string };
+type Tagger = { name: string; email: string; date: string };
 export type FakeRefs = { defaultBranch: string; branches: string[]; tags: string[] };
 
+const NIGHTLY: FakeWorkflow = { name: "Nightly", path: ".github/workflows/nightly.yml", content: "on:\n  workflow_dispatch:\n  schedule:\n    - cron: '0 3 * * *'\n" };
 const DEMO_WORKFLOWS: FakeWorkflow[] = [
-  { name: "Nightly", path: ".github/workflows/nightly.yml", content: "on:\n  workflow_dispatch:\n  schedule:\n    - cron: '0 3 * * *'\n" },
+  NIGHTLY,
   { name: "Release", path: ".github/workflows/release.yml", content: "on: [push, workflow_dispatch]\n" },
   { name: "CI", path: ".github/workflows/ci.yml", content: "on: push\n" },
 ];
@@ -145,7 +148,7 @@ export class FakeGitHub {
   /** Tag refs per repository: tag name to the object it points at, a commit or an annotated tag. */
   private tagRefs = new Map<string, Map<string, { sha: string; type: "commit" | "tag" }>>();
   /** Annotated tag objects by SHA. */
-  private tagObjects = new Map<string, { tag: string; commit: string; message: string; at: number; tagger?: { name: string; email: string; date: string } }>();
+  private tagObjects = new Map<string, { tag: string; commit: string; message: string; at: number; tagger?: Tagger }>();
   /** A job's log text by job ID, in place of the generated one. */
   readonly jobLogs = new Map<number, string>();
   /** Every request received, as "METHOD /path", in order. */
@@ -282,7 +285,7 @@ export class FakeGitHub {
     // A branch name longer than a list row, as dependency bots make them.
     done(site, "ci.yml", "pull_request", "fast-update/ghcr.io-example-org-pipeline-1.x", "success", 25);
 
-    this.setWorkflows(cli, [DEMO_WORKFLOWS[0]!, REBUILD_RELEASE, DEMO_WORKFLOWS[2]!, TESTFLIGHT_PUBLIC, RECORD_STAGING, PROMOTE_PRODUCTION]);
+    this.setWorkflows(cli, [NIGHTLY, REBUILD_RELEASE, DEMO_WORKFLOWS[2]!, TESTFLIGHT_PUBLIC, RECORD_STAGING, PROMOTE_PRODUCTION]);
     headAt(cli, 3 * 24 * 60);
     this.setRefs(cli, { defaultBranch: "main", branches: ["main"], tags: ["v0.4.0"] });
     const release = (tag: string, conclusion: string, minutes: number) =>
@@ -358,14 +361,16 @@ export class FakeGitHub {
     return this.tagObjects.get(this.tagRefs.get(repository)?.get(tag)?.sha ?? "") ?? null;
   }
 
+  private annotate(tag: string, commit: string, message: string, tagger?: Tagger): string {
+    const sha = createHash("sha1").update(`tag ${tag} ${commit} ${this.tagObjects.size}`).digest("hex");
+    this.tagObjects.set(sha, { tag, commit, message, at: this.now(), tagger });
+    return sha;
+  }
+
   /** Move a tag to a tag object that leads to its commit through `depth` of them, as `git tag` makes of a tag of a tag. */
   nestTag(repository: string, tag: string, depth: number): void {
     let target = this.taggedCommit(repository, tag)!;
-    for (let i = 0; i < depth; i++) {
-      const sha = createHash("sha1").update(`nested ${i} ${target}`).digest("hex");
-      this.tagObjects.set(sha, { tag, commit: target, message: tag, at: this.now() });
-      target = sha;
-    }
+    for (let i = 0; i < depth; i++) target = this.annotate(tag, target, tag);
     this.tagRefs.get(repository)!.set(tag, { sha: target, type: "tag" });
   }
 
@@ -381,6 +386,7 @@ export class FakeGitHub {
     const owner = repository.split("/")[0]!.toLowerCase();
     if (!this.installationIds.has(owner)) this.installationIds.set(owner, 1000 + this.installationIds.size);
     if (!this.installed.includes(repository)) this.installed.push(repository);
+    if (!this.workflows.has(repository)) this.setWorkflows(repository, [NIGHTLY]);
   }
 
   /** Suspend the installation of `owner`: GitHub refuses its tokens until unsuspended. */
@@ -461,13 +467,13 @@ export class FakeGitHub {
     if (conclusion !== "success" || typeof tag !== "string" || typeof sha !== "string" || this.runName(run) !== `Release ${tag}`) return;
     const tags = this.tagRefs.get(run.repository) ?? new Map();
     if (!tags.has(tag)) {
-      tags.set(tag, { sha, type: "commit" });
+      tags.set(tag, { sha: this.annotate(tag, sha, tag), type: "tag" });
       if (this.tagListLagMs) this.tagListedAt.set(`${run.repository}/${tag}`, this.now() + this.tagListLagMs);
     }
     this.tagRefs.set(run.repository, tags);
   }
 
-  private workflowOf(run: FakeRun) {
+  private workflowOf(run: Pick<FakeRun, "repository" | "workflow">) {
     return this.workflows.get(run.repository)?.find((w) => w.path.endsWith(`/${run.workflow}`) || String(w.id) === run.workflow);
   }
 
@@ -796,10 +802,9 @@ export class FakeGitHub {
         return o ? Response.json({ sha: m[1], tag: o.tag, message: o.message, tagger, object: { sha: o.commit, type: this.tagObjects.has(o.commit) ? "tag" : "commit" } }) : notFound();
       }
       if (rest === "git/tags" && req.method === "POST") {
-        const body = (await req.json()) as { tag: string; message: string; object: string; type: string; tagger?: { name: string; email: string; date: string } };
+        const body = (await req.json()) as { tag: string; message: string; object: string; type: string; tagger?: Tagger };
         if (body.type !== "commit" || !this.history.get(repository)!.some((c) => c.sha === body.object)) return Response.json({ message: "Object does not exist" }, { status: 422 });
-        const sha = createHash("sha1").update(`tag ${body.tag} ${body.object} ${this.tagObjects.size}`).digest("hex");
-        this.tagObjects.set(sha, { tag: body.tag, commit: body.object, message: body.message, at: this.now(), tagger: body.tagger });
+        const sha = this.annotate(body.tag, body.object, body.message, body.tagger);
         return Response.json({ sha, tag: body.tag, message: body.message, object: { sha: body.object, type: "commit" } }, { status: 201 });
       }
       if (rest === "git/refs" && req.method === "POST") {
@@ -840,6 +845,9 @@ export class FakeGitHub {
       const fault = this.faults.dispatch.shift();
       if (fault?.kind === "status") return this.respond(fault);
       if (fault?.kind === "hang") return this.hang();
+      const file = this.workflowOf({ repository, workflow });
+      if (!file) return Response.json({ message: "Not Found" }, { status: 404 });
+      if (!file.content || !readWorkflow(file.content).dispatch) return Response.json({ message: "Workflow does not have 'workflow_dispatch' trigger" }, { status: 422 });
       // A dispatch runs on the branch's head at that moment.
       const run: FakeRun = { id: this.nextRunId++, repository, workflow, ref: body.ref, sha: this.head(repository).sha, inputs: body.inputs ?? {}, status: "queued", conclusion: null, createdAt: this.now() };
       this.runs.push(run);
@@ -859,9 +867,8 @@ export class FakeGitHub {
       const runs = this.runs
         .filter((r) => r.repository === repository && (!workflow || r.workflow === workflow) && r.createdAt >= since && this.now() >= (this.runListedAt.get(r.id) ?? 0))
         .filter((r) => (!branch || r.ref === branch) && (!event || (r.event ?? "workflow_dispatch") === event) && (!sha || r.sha === sha))
-        .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id)
-        .slice(0, Number(url.searchParams.get("per_page") ?? 30));
-      return Response.json({ total_count: runs.length, workflow_runs: runs.map((r) => this.view(r)) });
+        .sort((a, b) => b.createdAt - a.createdAt || b.id - a.id);
+      return this.page(url, runs, (page) => ({ total_count: runs.length, workflow_runs: page.map((r) => this.view(r)) }));
     }
 
     if ((m = rest.match(/^actions\/runs\/(\d+)\/jobs$/)) && req.method === "GET") {

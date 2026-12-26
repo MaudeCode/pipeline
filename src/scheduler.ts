@@ -162,6 +162,8 @@ export class Scheduler {
         const occurrence = await this.store.insertOccurrence(id, "scheduled", latest, "claimed", now);
         if (occurrence !== null) claim = await this.store.beginAttempt(occurrence, now);
       }
+      // If the newest occurrence was too late to claim, it also counts toward the skip limit.
+      if (due.length > SKIP_RECORD_LIMIT) due.shift();
       await this.store.skipOccurrences(id, due, total, now);
       if (total > 0) {
         this.log.warn("Skipped missed occurrences", {

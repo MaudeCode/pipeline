@@ -42,6 +42,12 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
+      - name: Reject missing client assets in response tests
+        run: |
+          for asset in $(grep -hoE '"/[[:alnum:]_./-]+\.(js|css)"' test/*.test.ts | tr -d '"' | sort -u); do
+            file=$(echo "$asset" | sed -E 's|^/v/[^/]+/|/|')
+            test -f "public$file" || { echo "Test names a missing client asset $asset"; exit 1; }
+          done
       - run: bun run typecheck
       - run: bun test
       - name: The same tests on Postgres

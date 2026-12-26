@@ -1,3 +1,4 @@
+import { pages } from "./assets";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { CHANGES_KEPT } from "../src/store";
 import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, type Harness } from "./harness";
@@ -278,9 +279,9 @@ test("/tokens arrives with tokens embedded, without secrets or hashes, and store
 test("every entry page advertises the same installable app, whose launch URL and icons work without a session", async () => {
   h = await harness();
   const signedOut = await h.app.fetch(new Request("http://scheduler.test/"));
-  const pages = [await signedOut.text()];
-  for (const path of ["/", "/history", "/tokens"]) pages.push((await h.call("GET", path)).text);
-  for (const html of pages) {
+  const entries = [await signedOut.text()];
+  for (const path of pages) entries.push((await h.call("GET", path)).text);
+  for (const html of entries) {
     expect(html).toContain('content="width=device-width, initial-scale=1, viewport-fit=contain"');
     expect(html).toContain('name="apple-mobile-web-app-capable" content="yes"');
     expect(html).toContain('rel="manifest" href="/manifest.webmanifest"');
@@ -318,7 +319,7 @@ test("every page has the same sidebar, marking itself or its section as the curr
   expect(schedules).toContain(link("/tokens", "Settings"));
   expect(schedules).not.toContain('href="/webhook"');
   expect(schedules).toContain('action="/logout"');
-  for (const [path, current, label] of [["/history", "/history", "History"], ["/tokens", "/tokens", "Settings"], ["/webhook", "/tokens", "Settings"]]) {
+  for (const [path, current, label] of [["/history", "/history", "History"], ["/runs", "/runs", "Runs"], ["/releases", "/releases", "Releases"], ["/tokens", "/tokens", "Settings"], ["/webhook", "/tokens", "Settings"]]) {
     const page = await sidebar(path!);
     expect(page).toContain(link(current!, label!, true));
     expect(page.replace(' aria-current="page"', "")).toBe(schedules.replace(' aria-current="page"', ""));
@@ -330,7 +331,7 @@ test("every page has the same sidebar, marking itself or its section as the curr
   expect((await h.call("GET", "/")).text).not.toContain('class="subnav"');
 });
 
-test.each(["/", "/history", "/runs", "/releases", "/tokens", "/webhook"])("the icons %s uses are in the page itself, so they need no request", async (path) => {
+test.each(pages)("the icons %s uses are in the page itself, so they need no request", async (path) => {
   h = await harness();
   const { text } = await h.call("GET", path);
   const icons = [...text.matchAll(/<use href="([^"]+)"/g)].map((m) => m[1]!);
@@ -338,14 +339,26 @@ test.each(["/", "/history", "/runs", "/releases", "/tokens", "/webhook"])("the i
   for (const icon of icons) expect([icon, text.includes(`<symbol id="${icon.replace(/^#/, "")}"`)]).toEqual([icon, true]);
 });
 
-test.each(["/", "/history", "/tokens"])("the scripts %s loads are served, including what they import", async (path) => {
+test.each(pages)("the scripts %s loads are served, including what they import", async (path) => {
   h = await harness();
-  const [, entry] = (await h.call("GET", path)).text.match(/<script type="module" src="([^"]+)"/) ?? [];
-  const script = await h.call("GET", entry ?? "/missing");
-  expect(script.status).toBe(200);
-  const imported = await h.call("GET", script.text.match(/from "\.(\/[^"]+)"/)?.[1] ?? "/missing");
-  expect(imported.status).toBe(200);
-  expect(imported.headers.get("content-type")).toBe("text/javascript");
+  const page = await h.call("GET", path);
+  expect(page.status).toBe(200);
+  const entries = [...page.text.matchAll(/<script type="module" src="([^"]+)"/g)].map((match) => match[1]!);
+  expect(entries.length, path).toBeGreaterThan(0);
+  const parser = new Bun.Transpiler({ loader: "js" });
+  const scripts = new Set(entries);
+  for (const script of scripts) {
+    const response = await h.call("GET", script);
+    expect(response.status, script).toBe(200);
+    expect(response.headers.get("content-type"), script).toBe("text/javascript");
+    for (const dependency of parser.scanImports(response.text)) {
+      if (dependency.kind !== "import-statement") continue;
+      const url = new URL(dependency.path, `http://scheduler.test${script}`);
+      expect(url.origin).toBe("http://scheduler.test");
+      scripts.add(url.pathname + url.search);
+    }
+  }
+  expect(scripts.size).toBeGreaterThan(entries.length);
 });
 
 test("operator streams carry scoped changes, token streams stay opaque", async () => {
