@@ -57,6 +57,12 @@ final class RailNavigationTests: XCTestCase {
     }
 
     @MainActor
+    private func tap(_ element: XCUIElement, _ stage: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await waitFor(stage, file: file, line: line) { element.exists && element.isHittable }
+        element.tap()
+    }
+
+    @MainActor
     private func fixture(_ action: String) async throws {
         let origin = try XCTUnwrap(ProcessInfo.processInfo.environment["SCHEDULER_FIXTURE"])
         let url = try XCTUnwrap(URL(string: origin + "/fixture/" + action))
@@ -76,12 +82,12 @@ final class RailNavigationTests: XCTestCase {
         app.launch()
         if retry {
             let button = app.buttons["Retry connection"].firstMatch
-            try await waitFor("connection retry") { button.exists }
+            try await waitFor("connection retry") { button.exists && button.isHittable }
+            try await fixture("recover")
             button.tap()
         }
         let signIn = app.webViews.links["Sign in with Pocket ID"]
-        try await waitFor("Pocket ID sign-in link") { signIn.exists }
-        signIn.tap()
+        try await tap(signIn, "Pocket ID sign-in link")
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let rail = app.buttons["Schedules"]
         let consent = system.alerts.buttons["Continue"]
@@ -125,21 +131,21 @@ final class RailNavigationTests: XCTestCase {
     func testRetryAndSystemSignInReturnToTheSchedulingTools() async throws {
         let app = try await signIn(retry: true)
         let rail = app.buttons["Schedules"]
-        let filter = app.buttons["Filter schedules"].firstMatch
-        filter.tap()
+        let nightly = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "API nightly")).firstMatch
+        try await waitFor("unfiltered schedule list") { nightly.exists }
+        try await tap(app.buttons["Filter schedules"].firstMatch, "schedule filters")
         let state = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "State")).firstMatch
-        try await waitFor("State picker") { state.exists }
-        state.tap()
-        app.buttons["Paused"].firstMatch.tap()
-        app.buttons["Done"].firstMatch.tap()
+        try await tap(state, "State picker")
+        try await tap(app.buttons["Paused"].firstMatch, "Paused option")
+        try await tap(app.buttons["Done"].firstMatch, "filter sheet Done button")
         let paused = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "Site link check")).firstMatch
-        try await waitFor("paused schedule") { paused.exists }
-        XCTAssertFalse(app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "API nightly")).firstMatch.exists)
+        // The paused row is also present before the page applies the filter.
+        let filtered = { paused.exists && paused.isHittable && !nightly.exists }
+        try await waitFor("paused schedules only", until: filtered)
         paused.tap()
         let back = app.buttons["Back"].firstMatch
-        try await waitFor("paused schedule Back button") { back.exists }
-        back.tap()
-        try await waitFor("filtered list after Back") { paused.exists }
+        try await tap(back, "paused schedule Back button")
+        try await waitFor("filtered list after Back", until: filtered)
         XCTAssertTrue(rail.isSelected)
         let updated = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "Updated link check")).firstMatch
         XCTAssertFalse(updated.exists)
@@ -147,6 +153,6 @@ final class RailNavigationTests: XCTestCase {
         app.webViews.firstMatch.swipeDown()
         try await waitFor("pull-to-refresh result") { updated.exists }
         XCTAssertFalse(paused.exists)
-        XCTAssertFalse(app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "API nightly")).firstMatch.exists)
+        XCTAssertFalse(nightly.exists)
     }
 }

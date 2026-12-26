@@ -17,6 +17,9 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT 
       });
       unavailable = path === "/fixture/retry";
       await site;
+    } else if (path === "/fixture/recover") {
+      // Activation can retry the page before the test sees the connection screen.
+      unavailable = false;
     } else {
       // The next read must see the new name on the same schedule.
       const change = path === "/fixture/pull" ? ["Site link check", "Updated link check"]
@@ -28,10 +31,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT 
     }
     return new Response(null, { status: 204 });
   }
-  if (unavailable && path === "/") {
-    unavailable = false;
-    return new Response("Unavailable", { status: 503 });
-  }
+  if (unavailable && path === "/") return new Response("Unavailable", { status: 503 });
   return (await site).app.fetch(req);
 } });
 const origin = `http://localhost:${server.port}`;
@@ -62,7 +62,7 @@ if (testing) {
   try {
     const device = process.env.SCHEDULER_TEST_DEVICE;
     if (!device) throw new Error("Set SCHEDULER_TEST_DEVICE to a fresh Duo simulator ID");
-    const result = Bun.spawn(["xcodebuild", "-quiet", "test", "-project", "ios/Scheduler.xcodeproj", "-scheme", "Scheduler",
+    const result = Bun.spawn(["xcodebuild", "test", "-project", "ios/Scheduler.xcodeproj", "-scheme", "Scheduler",
       "-destination", `id=${device}`, "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO",
       `SCHEDULER_HOST=localhost:${server.port}`], {
       env: { ...process.env, TEST_RUNNER_SCHEDULER_FIXTURE: origin },

@@ -28,6 +28,10 @@ jobs:
       - name: Check native test fixtures and main-actor waits
         run: |
           awk '
+            /"xcodebuild".*"-quiet"/ {
+              print FILENAME ":" FNR " Preserve XCTest failure messages and wait stages in CI"
+              failed = 1
+            }
             /class[[:space:]]+[[:alnum:]_]+[[:space:]]*:[[:space:]]*WKNavigationResponse/ {
               print FILENAME ":" FNR " Pass an HTTPURLResponse to navigationPolicy instead of subclassing WKNavigationResponse"
               failed = 1
@@ -37,7 +41,7 @@ jobs:
               failed = 1
             }
             END { exit failed }
-          ' ios/SchedulerTests/*.swift ios/SchedulerUITests/*.swift
+          ' ios/simulator-site.ts ios/SchedulerTests/*.swift ios/SchedulerUITests/*.swift
       - name: Recover, sign in and navigate on a fresh Duo
         env:
           DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
