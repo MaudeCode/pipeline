@@ -41,13 +41,13 @@ final class RailNavigationTests: XCTestCase {
         XCTAssertEqual(rail.viewControllers?.count, 1)
     }
 
-    private static let waitLimit: Duration = .seconds(30)
+    private static let waitLimit: TimeInterval = 30
 
     @MainActor
     private func waitFor(_ stage: String, file: StaticString = #filePath, line: UInt = #line,
-                         until ready: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + Self.waitLimit
-        while !ready() {
+                         until ready: @MainActor () async throws -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(Self.waitLimit)
+        while try await !ready() {
             guard ContinuousClock.now < deadline else {
                 XCTFail("Timed out waiting for \(stage)", file: file, line: line)
                 return
@@ -63,20 +63,25 @@ final class RailNavigationTests: XCTestCase {
     }
 
     @MainActor
-    private func fixture(_ action: String) async throws {
+    @discardableResult
+    private func fixture(_ action: String) async throws -> Bool {
         let origin = try XCTUnwrap(ProcessInfo.processInfo.environment["SCHEDULER_FIXTURE"])
         let url = try XCTUnwrap(URL(string: origin + "/fixture/" + action))
         XCTAssertEqual(url.host, "localhost")
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: Self.waitLimit)
         request.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: request)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let status = try XCTUnwrap(response as? HTTPURLResponse).statusCode
+        if action == "signed-in" && status == 202 { return false }
+        XCTAssertEqual(status, 204, "Fixture \(action)")
+        return status == 204
     }
 
     @MainActor
     private func signIn(retry: Bool) async throws -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
+        app.launchEnvironment["OS_ACTIVITY_DT_MODE"] = "NO"
         app.terminate()
         try await fixture(retry ? "retry" : "background")
         app.launch()
@@ -92,11 +97,17 @@ final class RailNavigationTests: XCTestCase {
         let rail = app.buttons["Schedules"]
         let consent = system.alerts.buttons["Continue"]
         let localConsent = app.alerts.buttons["Continue"]
-        try await waitFor("system consent or signed-in rail") {
-            consent.exists || localConsent.exists || rail.exists
+        // Avoid querying the tab hierarchy while the system sign-in window is going away.
+        var prompt: XCUIElement?
+        try await waitFor("system consent or signed-in page") {
+            if try await self.fixture("signed-in") { return true }
+            prompt = [consent, localConsent].first { $0.exists && $0.isHittable }
+            return prompt != nil
         }
-        if consent.exists { consent.tap() }
-        else if localConsent.exists { localConsent.tap() }
+        if let prompt {
+            prompt.tap()
+            try await waitFor("signed-in Schedules response") { try await self.fixture("signed-in") }
+        }
         try await waitFor("selected Schedules tab") { rail.exists && rail.isSelected }
         return app
     }

@@ -32,6 +32,10 @@ jobs:
               print FILENAME ":" FNR " Preserve XCTest failure messages and wait stages in CI"
               failed = 1
             }
+            /[Cc]onsent[.]exists.*[|][|].*rail[.]exists/ {
+              print FILENAME ":" FNR " Wait for the signed-in response before querying the rail"
+              failed = 1
+            }
             /class[[:space:]]+[[:alnum:]_]+[[:space:]]*:[[:space:]]*WKNavigationResponse/ {
               print FILENAME ":" FNR " Pass an HTTPURLResponse to navigationPolicy instead of subclassing WKNavigationResponse"
               failed = 1
