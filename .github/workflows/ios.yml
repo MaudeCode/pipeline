@@ -1,19 +1,38 @@
 name: Pipeline iOS
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: false
   pull_request:
-    paths:
+    paths: &ios-paths
       - 'ios/**'
       - 'public/lib/duo.js'
+      - 'public/lib/api.js'
       - 'public/ui/filters.js'
+      - 'public/ui/split.js'
+      - 'public/ui/elements.js'
+      - 'public/style.css'
+      - 'src/app.ts'
+      - 'src/oidc.ts'
+      - 'src/demo.ts'
+      - 'test/harness.ts'
+      - 'test/fake-oidc.ts'
+      - 'package.json'
+      - 'bun.lock'
       - 'design/Scheduler.icon/**'
       - '.github/workflows/ios.yml'
+  push:
+    branches: [main]
+    paths: *ios-paths
 
 permissions:
   contents: read
 
 concurrency:
-  group: scheduler-ios-${{ github.ref }}
+  group: pipeline-ios-${{ inputs.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,6 +41,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.4 }
       - run: bun install --frozen-lockfile
