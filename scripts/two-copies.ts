@@ -276,17 +276,10 @@ async function finishRun(id: number, secret: string): Promise<void> {
   check(res.status === 204, `a delivery is taken (${res.status})`);
 }
 
-/** The image to update from, and the version it is taken to be. */
+/** The image to update from and the version it reports. */
 async function previous(): Promise<[string, string]> {
   const from = given ?? PUBLISHED;
   if (!given) await $`docker pull -q ${from}`.quiet();
-  // 2.1.0 was the last without Postgres and without the wait on SIGTERM, so nothing can be updated from it like this.
-  // Until a later one is published, the image under test stands in for it under another version.
-  const { exitCode } = await $`docker run --rm ${from} grep -q STOP_DELAY_SECONDS src/config.ts`.quiet().nothrow();
-  if (exitCode && !given) {
-    say(`${from} is from before two copies could be updated in turn; updating from ${image} as another version instead`);
-    return [image!, "998.0.0"];
-  }
   const version = (await $`docker run --rm ${from} printenv PIPELINE_VERSION`.text()).trim();
   say(`Updating from ${from} (${version})`);
   return [from, version];
