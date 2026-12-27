@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { appleKey, type AppleApp, type BuildApp } from "./config";
 
 /** What the operator connected on the Connections page. One sealed row holds it all. */
@@ -16,22 +16,30 @@ export class ConnectionError extends Error {
 }
 
 // The database and its backups hold only this. A new operator token makes it unreadable, and both are connected again.
-const sealingKey = (operatorToken: string) => new Uint8Array(hkdfSync("sha256", operatorToken, "", "pipeline connections", 32));
+// Its key is slow to make, since an operator token may be short enough to guess. The last one is kept, as every read needs it.
+let last: { operatorToken: string; salt: Buffer; key: Uint8Array } | undefined;
+function sealingKey(operatorToken: string, salt: Buffer) {
+  if (last?.operatorToken !== operatorToken || !last.salt.equals(salt)) {
+    last = { operatorToken, salt, key: new Uint8Array(scryptSync(operatorToken, salt, 32, { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 })) };
+  }
+  return last.key;
+}
 
 export function seal(connections: Connections, operatorToken: string): string {
+  const salt = randomBytes(16);
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", sealingKey(operatorToken), iv);
+  const cipher = createCipheriv("aes-256-gcm", sealingKey(operatorToken, salt), iv);
   const sealed = Buffer.concat([cipher.update(JSON.stringify(connections), "utf8"), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), sealed]).toString("base64");
+  return Buffer.concat([salt, iv, cipher.getAuthTag(), sealed]).toString("base64");
 }
 
 /** Null when it was sealed with another operator token. */
 export function unseal(contents: string, operatorToken: string): Connections | null {
   try {
     const bytes = Buffer.from(contents, "base64");
-    const decipher = createDecipheriv("aes-256-gcm", sealingKey(operatorToken), bytes.subarray(0, 12));
-    decipher.setAuthTag(bytes.subarray(12, 28));
-    return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString("utf8"));
+    const decipher = createDecipheriv("aes-256-gcm", sealingKey(operatorToken, bytes.subarray(0, 16)), bytes.subarray(16, 28));
+    decipher.setAuthTag(bytes.subarray(28, 44));
+    return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(44)), decipher.final()]).toString("utf8"));
   } catch {
     return null;
   }

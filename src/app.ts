@@ -1614,8 +1614,9 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     if (what === "apple") {
       if (method === "DELETE") change = ({ apple: _, ...rest }) => rest;
       else {
+        if (appleFixed) throw new HttpError(409, { error: "The server's settings already track every app" });
         const apple = checked(validateAppleKey(body));
-        await checkAppleKey({ ...apple, key: appleKey(apple.privateKey)! }, trustedApps, send, now, signal);
+        await checkAppleKey({ ...apple, key: appleKey(apple.privateKey)! }, trustedApps.filter(a => !serverApp(a)), send, now, signal);
         change = saved => ({ ...saved, apple });
       }
     } else if (what === "kanvil") {

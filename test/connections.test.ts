@@ -10,11 +10,11 @@ const token = "synthetic-kanvil-token";
 const projectId = "01234567-89ab-4cde-8012-0123456789ab";
 
 /** Pipeline trusting one app's builds, with Apple and Kanvil as they answer that app's key and token. */
-async function setup(env: Record<string, string> = {}) {
-  const repository = REPOS[0]!;
-  const apple = app(repository, "123", "us");
+async function setup(env: Record<string, string> = {}, apple = app(REPOS[0]!, "123", "us")) {
+  const { repository } = apple.config;
   const { fetchApple } = applePeer([apple], () => h.clock.now());
-  const trust = { audience: "builds", apps: [{ repository, repositoryId: "1", branch: "main", appId: "123", bundleId: apple.config.bundleId, platform: "IOS", workflows: { "ci.yml": "distribution" } }] };
+  const trust = { audience: "builds", apps: (repository === REPOS[0] ? [apple] : [app(REPOS[0]!, "123", "us"), apple]).map(({ config: c }, i) => (
+    { repository: c.repository, repositoryId: String(i + 1), branch: "main", appId: c.appId, bundleId: c.bundleId, platform: "IOS", workflows: { "ci.yml": "distribution" } })) };
   h = await harness({ env: { BUILD_WORKFLOWS: JSON.stringify(trust), ...env }, fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
     const to = new URL(input instanceof Request ? input.url : input);
     if (to.origin !== url) return fetchApple(to, init);
@@ -83,14 +83,21 @@ test("a server whose own Kanvil settings cannot open tickets says so instead of 
   expect((await h.call("GET", "/api/connections")).body.apps).toMatchObject([{ project: null }]);
 });
 
-test("an app the server's own settings track is shown as fixed, next to what the page has connected", async () => {
-  const { env } = applePeer([app(REPOS[0]!, "123", "us")], () => 0);
-  const { apple, repository, change } = await setup(env);
-  const fixed = { apple: { fixed: true }, apps: [{ repository, fixed: true, project: null }] };
-  expect((await h.call("GET", "/api/connections")).body).toMatchObject(fixed);
-  expect((await change("apple", apple.key)).body).toMatchObject(fixed);
+test("the page connects only the apps the server's own settings do not track", async () => {
+  const managed = app(REPOS[0]!, "123", "us");
+  const { env } = applePeer([managed], () => 0);
+  const { apple, repository, change } = await setup(env, app(REPOS[1]!, "456", "us"));
+  const fixed = { repository: REPOS[0], fixed: true, project: null };
+  expect((await h.call("GET", "/api/connections")).body).toMatchObject({ apple: null, apps: [fixed] });
+  // This team's key can't read the app the server tracks, and need not.
+  expect((await change("apple", apple.key)).body).toMatchObject({ apple: { fixed: false }, apps: [fixed, { repository, fixed: false }] });
   expect((await change("kanvil", { url, token })).status).toBe(200);
-  expect((await change("tickets", { repository, projectId })).status).toBe(409);
+  expect((await change("tickets", { repository: REPOS[0], projectId })).status).toBe(409);
+  expect((await change("tickets", { repository, projectId })).status).toBe(200);
+  await h.cleanup();
+  const all = await setup(env);
+  expect((await h.call("GET", "/api/connections")).body).toMatchObject({ apple: { fixed: true }, apps: [fixed] });
+  expect((await all.change("apple", all.apple.key)).status).toBe(409);
 });
 
 test("connections sealed with an earlier operator token are asked for again", async () => {
