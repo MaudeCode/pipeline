@@ -45,7 +45,7 @@ test("the operator can discover flags outside Releases and trace a retired featu
   expect(retired.activity.map((a: any) => a.at)).toEqual([new Date(h.clock.t).toISOString(), first]);
   const token = await h.call("POST", "/api/tokens", { name: "release", permissions: { release: true }, repositories: [web] });
   const headers = { authorization: "Bearer " + token.body.secret };
-  expect((await h.call("GET", path + "/repositories", undefined, headers)).status).toBe(403);
+  expect((await h.call("GET", path + "/repositories", undefined, headers)).body).toEqual({ repositories: [] });
 });
 
 test("the catalog distinguishes unenrolled, missing and inconsistent Git declarations and preserves retired identities", async () => {
@@ -68,7 +68,7 @@ test("the catalog distinguishes unenrolled, missing and inconsistent Git declara
 
 test("an import preview names what the import will do, refuses what it refuses and writes nothing", async () => {
   h = await harness();
-  const preview = async (headers?: Record<string, string>) => h.call("GET", `${path}/import?repository=${api}`, undefined, headers);
+  const preview = async () => h.call("GET", `${path}/import?repository=${api}`);
   expect(await preview()).toMatchObject({ status: 422, body: { error: "No .github/feature-flags.json on the default branch" } });
   const second = { ...feature, id: "notes", name: "Notes" };
   const declare = (features: object[]) => {
@@ -89,8 +89,6 @@ test("an import preview names what the import will do, refuses what it refuses a
   ] });
   await decide("hold", 1, "notes");
   expect(await preview()).toMatchObject({ status: 409, body: { error: expect.stringContaining("notes") } });
-  const token = await h.call("POST", "/api/tokens", { name: "owner", permissions: { flagOwner: true }, repositories: [api] });
-  expect((await preview({ authorization: "Bearer " + token.body.secret })).status).toBe(403);
 });
 
 test("a repository decision changes only future build audiences and never changes another app", async () => {
@@ -100,21 +98,28 @@ test("a repository decision changes only future build audiences and never change
   expect((await enroll(web)).status).toBe(200);
   expect((await decide("internal", 1)).status).toBe(200);
   expect((await decide("distribution", 2, second.id)).status).toBe(200);
-  expect(await read()).toMatchObject({ flags: [{ state: "enabled" }, { state: "enabled" }],
+  expect(await read()).toMatchObject({ flags: [{ state: "internal" }, { state: "public" }],
     builds: { dev: ["reader", "notes"], internalOnly: ["reader", "notes"], distribution: ["notes"] } });
   expect((await decide("shipped", 3, second.id)).status).toBe(200);
-  expect((await read()).flags[1].state).toBe("shipped");
+  expect((await read()).flags[1]).toMatchObject({ state: "public", shipped: true });
   expect((await read(web)).builds).toEqual({ dev: ["reader"], internalOnly: [], distribution: [] });
 });
 
-test("a hold refuses every audience and lifting it leaves the feature Dev only", async () => {
+test("a hold stops a delegated token until it is lifted, and the operator chooses builds directly without a reason", async () => {
   await setup();
   await enroll();
-  expect((await decide("hold", 1)).status).toBe(200);
-  expect((await decide("internal", 2)).status).toBe(409);
-  expect((await decide("release_hold", 2)).status).toBe(200);
-  expect(await read()).toMatchObject({ flags: [{ state: "development", availability: "dev" }], builds: { internalOnly: [], distribution: [] } });
-  expect((await decide("distribution", 3)).status).toBe(200);
+  const { body } = await h.call("POST", "/api/tokens", { name: "owner", permissions: { flagOwner: true }, repositories: [api] });
+  const send = (action: string, revision: number, headers?: Record<string, string>) => {
+    const { reason: _, ...write } = change(action, revision);
+    return h.call("POST", path + "/decision", write, headers);
+  };
+  const delegated = { authorization: `Bearer ${body.secret}` };
+  expect((await send("hold", 1)).status).toBe(400);
+  await decide("hold", 1);
+  expect((await send("internal", 2, delegated)).status).toBe(409);
+  expect((await send("internal", 2)).status).toBe(200);
+  expect(await read()).toMatchObject({ flags: [{ state: "internal", hold: null }], builds: { internalOnly: ["reader"], distribution: [] } });
+  expect((await send("distribution", 3, delegated)).status).toBe(200);
 });
 
 test("one of two copies wins a revision and a lost response replays only for the identical write", async () => {
@@ -161,9 +166,9 @@ const release = (sha: string) => ({ repository: api, tag: "v1.0.0", sha });
 test("build preflight blocks stale declarations but leaves unreleased and held features out", async () => {
   const { sha } = await candidate();
   const preview = async () => (await h.call("GET", "/api/releases?repository=" + api)).body.build;
-  expect(await preview()).toMatchObject({ blocked: [], included: [], flags: [{ state: "development" }] });
+  expect(await preview()).toMatchObject({ blocked: [], included: [], flags: [{ state: "dev" }] });
   expect((await decide("hold", 1)).status).toBe(200);
-  expect(await preview()).toMatchObject({ blocked: [], included: [], flags: [{ state: "held" }] });
+  expect(await preview()).toMatchObject({ blocked: [], included: [], flags: [{ state: "dev", decision: "Held" }] });
   const changed = h.fake.commit(api, "Change declarations");
   h.fake.flagManifests.set(changed, JSON.stringify({ version: 1, features: [] }));
   expect((await h.call("POST", "/api/releases", release(sha))).body.error).toContain("declaration");

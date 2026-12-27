@@ -254,11 +254,11 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `POST /api/builds/v1/reserve` | Workflow only. Freeze one numbered build for the authenticated run. |
 | `GET /api/builds/v1/snapshot` | Workflow only. Read this run’s reservation and receipt. |
 | `POST /api/builds/v1/receipt` | Workflow only. Record the inspected product for this snapshot. |
-| `GET /api/feature-flags/repositories` | Enrolled repositories, including those outside the Releases list. Operator only. |
+| `GET /api/feature-flags/repositories` | Enrolled repositories, including those outside the Releases list. A token with `release` or `flagOwner` sees its own. |
 | `GET /api/feature-flags` | [Build flags](#build-feature-flags) for `repository`, optionally `featureId` or `revision`. Requires `release` or `flagOwner`. |
-| `GET /api/feature-flags/import` | What an import of `repository` would do now, writing nothing. Operator only. |
-| `POST /api/feature-flags/import` | Import declarations from the default branch. Operator only. |
-| `POST /api/feature-flags/decision` | Record an owner decision with an expected revision. Requires `flagOwner` or the operator. |
+| `GET /api/feature-flags/import` | What an import of `repository` would do now, writing nothing. Requires `flagOwner` or the operator. |
+| `POST /api/feature-flags/import` | Import declarations from the default branch. Requires `flagOwner` or the operator. |
+| `POST /api/feature-flags/decision` | Choose where a flag ships. Requires `flagOwner` or the operator. |
 | `GET /api/release-repositories` | The repositories on the Releases page. An API token needs `release` and gets only those in its repositories. |
 | `POST /api/release-repositories` | Add one. Body `{repository, patchAfterDays?}`: `repository` must be installed (and, for a token, one of its repositories); `patchAfterDays` sets its [automatic patch release](#automatic-patch-releases) as `PUT` does, and left out keeps the current setting. Adding one already there changes nothing else, so a retry is safe. `201` with the list as the caller sees it. An API token needs `release`. |
 | `PUT /api/release-repositories?repository=` | Set its [automatic patch release](#automatic-patch-releases). Body `{patchAfterDays}`: whole days from 1 to 3650, or `null` for off. Returns `{repository, patchAfterDays}`; `404` when it is not on the list. Operator only. |
@@ -314,7 +314,7 @@ The secret appears only in the response to `POST /api/tokens` and `POST /api/tok
 | `delete` | `none`, `own`, `all` | Deleting a schedule and its history. |
 | `attempts` | `none`, `own`, `all` | Reconciling and resolving attempts. |
 | `runs` | `true`, `false` | Reading workflow runs, their jobs and logs, in its repositories. |
-| `flagOwner` | `true`, `false` | Read and decide build flags and edit release notes for explicitly listed repositories. |
+| `flagOwner` | `true`, `false` | Read, import and change feature flags and edit release notes for explicitly listed repositories. |
 | `release` | `true`, `false` | Reading and comparing Apple observations, reading release notes, build flags and a repository's release state, including the latest tag's runs, cutting releases, making them public on TestFlight, and [deploying to staging and production](#staging-and-production), in its repositories; reading the [Releases page's list](#cutting-releases) and adding its repositories to it, with their automatic patch release. |
 
 `own` means schedules this token created; `createdByToken` on a schedule names its creator and is `null` when the operator created it. The workflow and ref lists need `create` or `edit` to be granted. `GET /api/meta` and `GET /api/cron-preview` work for any token.
@@ -380,9 +380,12 @@ Lowering a limit doesn't change existing schedules, which keep running. It appli
 | `preview_release_notes(repository, runId)` | `GET /api/release-notes` |
 | `edit_release_notes(repository, runId, snapshotId, entries, expectedRevision, reason, requestId)` | `POST /api/release-notes` |
 | `release_note_history(repository)` | `GET /api/release-notes/history` |
+| `list_flag_repositories()` | `GET /api/feature-flags/repositories` |
 | `list_feature_flags(repository, revision?)` | `GET /api/feature-flags` |
 | `get_feature_flag(repository, featureId)` | `GET /api/feature-flags` with `featureId` |
-| `decide_feature_flag(repository, featureId, action, expectedRevision, reason, requestId)` | `POST /api/feature-flags/decision` |
+| `decide_feature_flag(repository, featureId, action, reason?, expectedRevision?, requestId?)` | `POST /api/feature-flags/decision` |
+| `preview_flag_import(repository)` | `GET /api/feature-flags/import` |
+| `import_feature_flags(repository, sha, reason?, expectedRevision?, requestId?)` | `POST /api/feature-flags/import` |
 | `get_build_history(repository, build?)` | `GET /api/releases/builds` |
 | `get_release(repository, sha?, variant?, fresh?, build?)` | `GET /api/releases` |
 | `cut_release(repository, tag, sha, expectedRevision?)` | `POST /api/releases` |
@@ -494,9 +497,9 @@ A version tag is a `vX.Y.Z` tag, with or without a prerelease. A delivery that l
 
 ## Build feature flags
 
-Open **Flags** at `/feature-flags`. Filter by repository, availability, state and search. The default list excludes retired records. Select **Retired** to see them. A link such as `/feature-flags?flag=example-org/mobile/offline` opens one record. The counts cover features not yet released to Distribution and cleanup of shipped, enabled features. A rollback leaves the shipment on record.
+Open **Flags** at `/feature-flags`. Filter by repository, where a flag ships and search. The default list excludes retired records. Select **Retired** to see them. A link such as `/feature-flags?flag=example-org/mobile/offline` opens one record. The counts cover features that are not public and shipped ones waiting for cleanup.
 
-Choose the audience for future builds, enter a reason and confirm the effect on Dev, internal-only and distribution builds. A hold and its release each require confirmation. Recording a decision changes neither Git nor any existing build and never dispatches a workflow. On a lost reply the page repeats the same request ID once. A conflict reloads the current state for a new review.
+Each flag has one toggle with three states. **Dev** ships in Dev builds only. **Internal** adds internal TestFlight. **Public** adds public TestFlight and the App Store. A touch saves it for the next build. It changes neither Git nor any existing build and never dispatches a workflow. On a lost reply the page repeats the same request ID once. On a conflict the toggle returns to the current state.
 
 Each verified inclusion links to the exact build on Releases, even for a repository outside the saved list. Open an archive with an Apple observer to review internal, public beta and Store copy. The pencil edits a feature’s launch in that edition. Testing instructions stay internal. Check the public summary and enter only approved highlight IDs. Saving preserves the other entries and can publish eligible notes automatically on Apple confirmation. Published public editions are read-only. Build decisions link back to the current flag.
 
@@ -524,9 +527,9 @@ Commit `.github/feature-flags.json` to the default branch of a repository the Gi
 
 Use exactly those fields. IDs start with a lower-case ASCII letter and contain up to 100 lower-case letters, digits, dots, underscores or hyphens. Use ticket keys such as `APP-17`, unique prerequisites and a separate activation ticket. Tickets are references for people. Pipeline never reads them, and their status changes no decision or build. Each file holds at most 100 features and 256,000 characters, each feature up to 50 prerequisites. An empty features array is valid.
 
-Then choose **Import feature flags** (the plus icon) on the Flags page and pick the repository. The page names the commit and what the import adds, changes and retires, and asks for a reason before it records anything. When the file changes later, a flag whose **Declarations** read `inconsistent` offers the same import. Enrolling holds back releases of the repository from Pipeline until its [build workflow is trusted](#frozen-builds-v1).
+Then choose **Import feature flags** (the plus icon) on the Flags page and pick the repository. The page names the commit and what the import adds, changes and retires before it records anything. When the file changes later, a flag whose **Declarations** read `inconsistent` offers the same import. Enrolling holds back releases of the repository from Pipeline until its [build workflow is trusted](#frozen-builds-v1).
 
-Over the API, `GET /api/feature-flags/import?repository=owner/repo` returns the `sha`, `revision` and `changes` to review, or the refusal the import would give. The operator then calls `POST /api/feature-flags/import` with `{repository, sha, expectedRevision, requestId, reason}`. Use the full current default-branch SHA and revision zero for the first import. Pipeline resolves the head and reads that exact commit. The first successful import enrolls the repository. Reimport after changing the file. Existing IDs retain their decisions. A new ID starts Dev only. An ID stays bound to its activation ticket. Omitting an ID on import retires it permanently. Repositories configured for [cleanup](#retiring-shipped-flags) also require a verified shipment, linked ticket and current Distribution decision. A held ID cannot be removed. A missing or malformed file never retires anything.
+Over the API, `GET /api/feature-flags/import?repository=owner/repo` returns the `sha`, `revision` and `changes` to review, or the refusal the import would give. The operator or a `flagOwner` token then calls `POST /api/feature-flags/import` with `{repository, sha}`, the `sha` being the full current default-branch SHA the review named. `reason`, `expectedRevision` (zero for the first import) and `requestId` are optional. Pipeline resolves the head and reads that exact commit. The first successful import enrolls the repository. Reimport after changing the file. Existing IDs retain their decisions. A new ID starts Dev only. An ID stays bound to its activation ticket. Omitting an ID on import retires it permanently. Repositories configured for [cleanup](#retiring-shipped-flags) also require a verified shipment, linked ticket and current Distribution decision. A held ID cannot be removed. A missing or malformed file never retires anything.
 
 `GET /api/feature-flags?repository=owner/repo` returns the repository revision and status. An `unregistered` repository has revision zero. An enrolled repository has an imported `sha` and the current `head`. Even when those differ, an identical declaration blob is `current`. A `missing` file or an `inconsistent` blob leaves the saved flags visible with `builds: null`. A GitHub read failure returns 502. Only an unregistered repository can follow an unenrolled build path.
 
@@ -542,7 +545,7 @@ Add `featureId=offline` for one flag and its decision history, newest first. Its
 
 The three lists in `builds` are `dev`, `internalOnly` and `distribution`. Retired IDs appear in none. Use the internal preview only for a verified internal-only build that cannot be promoted. There is no separate App Store switch.
 
-The operator may delegate decisions by issuing an API token with `permissions: {"flagOwner":true}` and an explicit repository list. In the token editor, choose **Approve build flags and holds** and select the repositories. Replacing permissions without it removes the grant. A release token can read flags in its repositories. It cannot import declarations, grant itself authority or approve a change.
+The operator may delegate decisions by issuing an API token with `permissions: {"flagOwner":true}` and an explicit repository list. In the token editor, choose **Change feature flags** and select the repositories. Replacing permissions without it removes the grant. A release token can read flags in its repositories. It cannot import declarations, grant itself authority or change a flag.
 
 Call `POST /api/feature-flags/decision` with a body such as
 
@@ -550,13 +553,13 @@ Call `POST /api/feature-flags/decision` with a body such as
 {"repository":"example-org/mobile","featureId":"offline","action":"hold","reason":"Wait for owner review","expectedRevision":1,"requestId":"offline-hold-1"}
 ```
 
-- `dev`, `internal` and `distribution` set availability. Only an owner widens availability, and it requires current declarations.
-- `hold` records the reason and limits builds to Dev. It persists across imports, time, versions and completion. Only `release_hold` lifts it, leaving the feature Dev only for a separate decision.
+- `dev`, `internal` and `public` choose where it ships. `public` is stored as the availability `distribution`, which is accepted too. Only an owner widens availability, and it requires current declarations.
+- `hold` records the reason and limits builds to Dev. It persists across imports, time, versions and completion. A delegated token must send `release_hold` first, which leaves the feature Dev only. The operator's next choice of builds lifts it.
 - `shipped` records the owner's report of shipment for a Distribution feature. It does not verify Apple history. Shipment remains recorded after a rollback.
 
-Each flag reports a `state` of `development`, `held`, `enabled`, `shipped` or `retired`, apart from its availability.
+Each flag reports one `state`: `dev`, `internal`, `public` or `retired`. `hold` and `shipped` are separate fields.
 
-Both writes require a nonempty reason (up to 2,000 characters) and a repository-unique request ID (1–100 ASCII letters, digits, underscores or hyphens). An identical retry by the same actor returns the original receipt even after later changes. A competing revision or changed request under the same ID returns 409. Read again before making a new decision. The audit records actor, authority, time, reason, expected revision and prior and resulting decisions or import SHAs.
+A hold requires a reason, and every other write may carry one (up to 2,000 characters). Send `expectedRevision` to refuse a change when the repository's flags moved since you read them. Without it the write applies to the current revision. Send a repository-unique `requestId` (1–100 ASCII letters, digits, underscores or hyphens) to make a retry safe. An identical retry by the same actor returns the original receipt even after later changes. A competing revision or changed request under the same ID returns 409. Read again before making a new decision. The audit records actor, authority, time, reason, expected revision and prior and resulting decisions or import SHAs.
 
 ### Frozen builds v1
 

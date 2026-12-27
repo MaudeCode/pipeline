@@ -54,12 +54,13 @@ export function promotes(flag: Flag, action: FlagWrite["action"]) {
   return (action === "distribution" && flag.availability !== "distribution") || (action === "internal" && flag.availability === "dev");
 }
 
-export function decideFlag(flag: Flag, write: Exclude<FlagWrite, { action: "import" }>) {
+export function decideFlag(flag: Flag, write: Exclude<FlagWrite, { action: "import" }>, authority: FlagAudit["authority"]) {
   const { action, reason } = write;
   const { availability, hold, shipped, retired } = flag;
   const before = { availability, hold, shipped, retired };
   if (retired) return { error: "Retired features cannot be changed" };
-  if (hold && action !== "release_hold") return { error: "Release the owner hold first" };
+  // A hold guards against a delegated token. The operator chooses builds without lifting it first.
+  if (hold && action !== "release_hold" && (authority !== "operator" || action === "hold" || action === "shipped")) return { error: "Release the owner hold first" };
   if (!hold && action === "release_hold") return { error: "No hold to release" };
   if (action === "shipped" && availability !== "distribution") return { error: "Only Distribution features can be marked shipped" };
   const after = { ...before };
@@ -67,7 +68,7 @@ export function decideFlag(flag: Flag, write: Exclude<FlagWrite, { action: "impo
   else if (action === "hold" || action === "release_hold") {
     after.hold = action === "hold" ? reason : null;
     after.availability = "dev";
-  } else after.availability = action;
+  } else Object.assign(after, { availability: action, hold: null });
   return { before, after };
 }
 

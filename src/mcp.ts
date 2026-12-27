@@ -5,7 +5,7 @@ import { FLAG_ACTIONS, PATCH_AFTER_MAX_DAYS } from "./validation";
 type Args = Record<string, unknown>;
 
 const INSTRUCTIONS =
-  "Manages cron schedules that dispatch GitHub Actions workflows. To add a schedule: call list_repositories, then list_workflows and list_refs for the repository, then preview_cron to check the timing, then create_schedule. To follow workflow runs, including ones Pipeline did not start: list_runs, then get_run for its jobs and steps, and get_job_log for a finished job. To cut a release: get_release, then cut_release with a tag and the SHA of the commit to release (the head it returned, or in dispatch mode any commit since the latest release), then get_release again to follow its runs. A release puts its repository on the operator's Releases page; to set a repository up for releases before its first, or to give it an automatic patch release, call add_release_repository, and list_release_repositories shows the page's list. A repository with mode \"tag\" is released by creating the tag; one with mode \"dispatch\" by starting its release workflow, which creates the tag when it succeeds, and a failed attempt's version can be cut again. When get_release shows rebuild.available, call rebuild_release with the repository, rebuild.tag and head.sha to publish another TestFlight build without moving the tag. When get_release returns public, the repository can make a shipped version's TestFlight build public: call make_release_public with that version's tag, then get_release to follow the run. When get_release returns deployment, the repository deploys commits to staging and promotes them to production, apart from its releases: call deploy_staging, then promote_release once canPromote is true, and get_release to follow either. A refused call returns the API's JSON error, which names any permission this token lacks; the operator grants permissions.";
+  "Manages cron schedules that dispatch GitHub Actions workflows. To add a schedule: call list_repositories, then list_workflows and list_refs for the repository, then preview_cron to check the timing, then create_schedule. To follow workflow runs, including ones Pipeline did not start: list_runs, then get_run for its jobs and steps, and get_job_log for a finished job. To cut a release: get_release, then cut_release with a tag and the SHA of the commit to release (the head it returned, or in dispatch mode any commit since the latest release), then get_release again to follow its runs. A release puts its repository on the operator's Releases page; to set a repository up for releases before its first, or to give it an automatic patch release, call add_release_repository, and list_release_repositories shows the page's list. A repository with mode \"tag\" is released by creating the tag; one with mode \"dispatch\" by starting its release workflow, which creates the tag when it succeeds, and a failed attempt's version can be cut again. When get_release shows rebuild.available, call rebuild_release with the repository, rebuild.tag and head.sha to publish another TestFlight build without moving the tag. When get_release returns public, the repository can make a shipped version's TestFlight build public: call make_release_public with that version's tag, then get_release to follow the run. When get_release returns deployment, the repository deploys commits to staging and promotes them to production, apart from its releases: call deploy_staging, then promote_release once canPromote is true, and get_release to follow either. Feature flags decide which builds a feature ships in: dev, internal or public. list_flag_repositories and list_feature_flags show them, and decide_feature_flag moves one for the next build. A repository declares its flags in .github/feature-flags.json; once a change to that file is on the default branch, call preview_flag_import, then import_feature_flags with its sha. A refused call returns the API's JSON error, which names any permission this token lacks; the operator grants permissions.";
 
 const ID = { type: "integer", minimum: 1 };
 const REPOSITORY = { type: "string", description: "owner/repo, as list_repositories returns it" };
@@ -136,27 +136,52 @@ const TOOLS: Record<string, Tool> = {
     },
     required: ["repository", "runId", "snapshotId", "entries", "expectedRevision", "reason", "requestId"],
   },
+  list_flag_repositories: {
+    route: "GET /api/feature-flags/repositories",
+    description: "Repositories with feature flags in Pipeline that this token can reach. One that is missing has never been imported. Needs release or flagOwner.",
+    readOnly: true,
+  },
   list_feature_flags: {
     route: "GET /api/feature-flags",
-    description: "Build audiences, feature availability, holds and cleanup status. Pass revision for a historical snapshot. Needs release or flagOwner.",
+    description: "A repository's feature flags. Each flag's state is where it ships: dev (Dev builds only), internal (adds internal TestFlight), public (adds public TestFlight and the App Store) or retired. builds lists the flags in each kind of build. status is current, unregistered (never imported), inconsistent (the file changed in Git since the import) or missing (no file). For unregistered and inconsistent, use preview_flag_import. Pass revision for a past catalog. Needs release or flagOwner.",
     ...repositoryOnly,
     properties: { repository: REPOSITORY, revision: ID },
   },
   get_feature_flag: {
     route: "GET /api/feature-flags",
-    description: "One feature with its decision history, repository revision and cleanup (Store evidence, status, ticket link and failure). Stop removal on rollback or hold. Needs release or flagOwner.",
+    description: "One feature flag: where it ships, the builds verified to include it (included), its history and its cleanup after an App Store release. Before removing a flag from the code, check that it is still public and has no hold. Needs release or flagOwner.",
     properties: { repository: REPOSITORY, featureId: { type: "string" } },
     required: ["repository", "featureId"],
     readOnly: true,
   },
   decide_feature_flag: {
     route: "POST /api/feature-flags/decision",
-    description: "Record an owner decision. Needs flagOwner. Reuse requestId only for an identical retry. Releasing a hold leaves the feature Dev only.",
+    description: "Choose where a feature ships, from the next build on. Nothing is built or committed. Only move a flag to internal or public when the user asked for it. Needs flagOwner.",
     properties: {
-      repository: REPOSITORY, featureId: { type: "string" }, action: { type: "string", enum: FLAG_ACTIONS },
-      expectedRevision: ID, reason: { type: "string" }, requestId: { type: "string" },
+      repository: REPOSITORY, featureId: { type: "string" },
+      action: { type: "string", enum: FLAG_ACTIONS.map(a => a === "distribution" ? "public" : a),
+        description: "dev, internal or public. hold keeps the flag in Dev, with a reason, until the owner chooses again or release_hold lifts it. shipped records an App Store release that Pipeline cannot see." },
+      reason: { type: "string", description: "Shown in the flag's history. Required for hold." },
+      expectedRevision: { ...ID, description: "The revision you read, to refuse the change if anything moved since. The current one by default." },
+      requestId: { type: "string", description: "Send the same ID to repeat a call whose answer was lost." },
     },
-    required: ["repository", "featureId", "action", "expectedRevision", "reason", "requestId"],
+    required: ["repository", "featureId", "action"],
+  },
+  preview_flag_import: {
+    route: "GET /api/feature-flags/import",
+    description: "What importing .github/feature-flags.json from the default branch would add, change and retire, or why it would be refused. Writes nothing. Needs flagOwner.",
+    ...repositoryOnly,
+  },
+  import_feature_flags: {
+    route: "POST /api/feature-flags/import",
+    description: "Import the flags a repository's default branch declares, after merging a change to .github/feature-flags.json. New flags start in Dev and existing ones keep where they ship. A flag no longer in the file is retired for good, and its ID can't be used again. After a repository's first import, its releases need a trusted build workflow. Needs flagOwner.",
+    properties: {
+      repository: REPOSITORY, sha: { type: "string", description: "sha from preview_flag_import" },
+      reason: { type: "string" }, expectedRevision: { type: "integer", minimum: 0, description: "revision from preview_flag_import" },
+      requestId: { type: "string", description: "Send the same ID to repeat a call whose answer was lost." },
+    },
+    required: ["repository", "sha"],
+    destructive: true,
   },
   get_build_history: {
     route: "GET /api/releases/builds",

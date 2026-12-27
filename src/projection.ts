@@ -393,11 +393,11 @@ function flagDecision(included: boolean, hold: string | null) {
   return included ? "Included" : hold ? "Held" : "Excluded";
 }
 
+/** Where a feature ships, in one word. */
 export const FLAG_STATES = {
-  development: { label: "In development", tone: "neutral" },
-  held: { label: "On hold", tone: "warn" },
-  enabled: { label: "Enabled", tone: "ok" },
-  shipped: { label: "Shipped", tone: "ok" },
+  dev: { label: "Dev", tone: "neutral" },
+  internal: { label: "Internal", tone: "pending" },
+  public: { label: "Public", tone: "ok" },
   retired: { label: "Retired", tone: "neutral" },
 } satisfies Record<string, { label: string; tone: Tone }>;
 
@@ -410,8 +410,7 @@ export function cleanupView(flag: Flag, cleanup: Cleanup | undefined) {
 }
 
 export function flagView(flag: Flag) {
-  const state = flag.retired ? "retired" : flag.hold ? "held" : flag.shipped ? "shipped" :
-    flag.availability !== "dev" ? "enabled" : "development";
+  const state = flag.retired ? "retired" : flag.availability === "distribution" ? "public" : flag.availability;
   return { ...flag, state, ...FLAG_STATES[state] };
 }
 

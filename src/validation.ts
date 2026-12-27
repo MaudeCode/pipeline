@@ -337,21 +337,25 @@ export function declarations(contents: string): Declaration[] | null {
   return flags;
 }
 
-function editorialChange(body: Record<string, unknown>) {
+function editorialChange(body: Record<string, unknown>, optional = false) {
   const { expectedRevision, requestId } = body;
   const reason = text(body.reason);
   if (typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
-      typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) || !reason || reason.length > 2000) return null;
+      typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) ||
+      (reason ? reason.length > 2000 : !optional || body.reason !== undefined)) return null;
   return { expectedRevision, requestId, reason };
 }
 
 export function flagWrite(body: Record<string, unknown>, importing: boolean): FlagWrite | null {
   const { sha, featureId, action } = body;
-  const common = editorialChange(body);
+  // A hold is its reason. Every other change may go without one.
+  const common = editorialChange(body, action !== "hold");
   if (!common) return null;
-  if (importing) return typeof sha === "string" && FULL_SHA.test(sha) && Object.keys(body).length === 5 ? { ...common, action: "import", sha } : null;
-  const choice = FLAG_ACTIONS.find(a => a === action);
-  return choice && typeof featureId === "string" && FLAG_ID.test(featureId) && Object.keys(body).length === 6 ? { ...common, action: choice, featureId } : null;
+  const fields = Object.keys({ ...body, reason: "" }).length;
+  if (importing) return typeof sha === "string" && FULL_SHA.test(sha) && fields === 5 ? { ...common, action: "import", sha } : null;
+  // The page and `state` say public. Distribution is the same audience under the name builds use.
+  const choice = action === "public" ? "distribution" : FLAG_ACTIONS.find(a => a === action);
+  return choice && typeof featureId === "string" && FLAG_ID.test(featureId) && fields === 6 ? { ...common, action: choice, featureId } : null;
 }
 
 function flagSet(value: unknown): string[] | null {

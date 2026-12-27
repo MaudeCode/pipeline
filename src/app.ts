@@ -211,6 +211,9 @@ export const TOKEN_ROUTES = new Set([
   "GET release-notes/history",
   "POST release-notes",
   "GET feature-flags",
+  "GET feature-flags/repositories",
+  "GET feature-flags/import",
+  "POST feature-flags/import",
   "POST feature-flags/decision",
   "GET releases",
   "GET releases/builds",
@@ -1953,11 +1956,16 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   }
 
   async function writeFlags(req: Request, principal: Principal, importing: boolean) {
-    if (importing) operatorOnly(principal);
-    else authorize(principal, "flagOwner");
+    authorize(principal, "flagOwner");
     const body = await readJson(req);
     const repository = await bodyRepository(principal, body);
     if (!repository) throw new HttpError(404, { error: "GitHub App is not installed on that repository" });
+    // A caller that reviewed nothing in particular changes the flag as it is now.
+    if (body.requestId === undefined) body.requestId = crypto.randomUUID();
+    // The same request sent again means the revision it was first applied to.
+    if (body.expectedRevision === undefined) {
+      body.expectedRevision = (await store.flagReceipt(repository, String(body.requestId)))?.expectedRevision ?? (await store.flagRevision(repository))?.revision ?? 0;
+    }
     const write = flagWrite(body, importing);
     if (!write) throw new HttpError(400, { error: "Invalid feature flag request" });
     const actor = await ownerActor(req, principal);
@@ -1997,7 +2005,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       if (promotes(flag, write.action) && manifestStatus(catalog, await manifestFor(repository)) !== "current") {
         throw new HttpError(409, { error: "Import the current declarations first" });
       }
-      const result = decideFlag(flag, write);
+      const result = decideFlag(flag, write, authority);
       if (!result.after) throw new HttpError(409, { error: result.error });
       Object.assign(flag, result.after);
       values = result;
@@ -2118,13 +2126,11 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
 
     if (resource === "feature-flags") {
       if (method === "GET" && parts.length === 2 && rawId === "repositories") {
-        operatorOnly(principal);
-        return json({ repositories: await store.flagRepositories() });
+        authorize(principal, ["release", "flagOwner"]);
+        const repositories = await store.flagRepositories();
+        return json({ repositories: principal.kind === "token" ? repositories.filter(r => inRepositories(principal.token, r)) : repositories });
       }
-      if (method === "GET" && parts.length === 2 && rawId === "import") {
-        operatorOnly(principal);
-        return previewImport(await repositoryFor(principal, "flagOwner", url));
-      }
+      if (method === "GET" && parts.length === 2 && rawId === "import") return previewImport(await repositoryFor(principal, "flagOwner", url));
       if (method === "GET" && parts.length === 1) return flagsFor(await repositoryFor(principal, ["release", "flagOwner"], url), url.searchParams);
       if (method === "POST" && parts.length === 2 && (rawId === "import" || rawId === "decision")) return writeFlags(req, principal, rawId === "import");
     }
