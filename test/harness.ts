@@ -42,7 +42,7 @@ async function migrateTemplate(): Promise<string> {
 /** Give each test its own database, including its own change-log identity. */
 export async function emptyDatabase({ migrated = false } = {}) {
   const name = `pipeline_test_${randomBytes(6).toString("hex")}`;
-  const url = new URL(`/${name}`, POSTGRES!).href;
+  const url = Object.assign(new URL(POSTGRES!), { pathname: `/${name}` }).href;
   const drop = () => onServer(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
   if (migrated && process.env.POSTGRES_CONTAINER) {
     const schema = await (template ??= migrateTemplate());

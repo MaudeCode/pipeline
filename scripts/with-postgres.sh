@@ -17,7 +17,8 @@ trap 'docker rm -f -v "$id" >/dev/null' EXIT
 ready() { docker exec -e PGPASSWORD="$password" "$id" psql -h 127.0.0.1 -U postgres -c 'SELECT 1' >/dev/null 2>&1; }
 for _ in $(seq 60); do ready && break; sleep 0.5; done
 ready || { docker logs "$id" >&2; exit 1; }
-TEST_DATABASE_URL="postgres://postgres:$password@$(docker port "$id" 5432/tcp | head -1)/postgres"
+# Give the pool a visible name so the connection test catches dropped URL options.
+TEST_DATABASE_URL="postgres://postgres:$password@$(docker port "$id" 5432/tcp | head -1)/postgres?application_name=pipeline-tests"
 CONTAINER_DATABASE_URL="postgres://postgres:$password@$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$id"):5432/postgres"
 export TEST_DATABASE_URL CONTAINER_DATABASE_URL
 export POSTGRES_CONTAINER="$id"

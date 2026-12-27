@@ -153,6 +153,8 @@ describe.if(Boolean(POSTGRES))("on Postgres", () => {
   test("a query that finds every connection taken gets 503, and there are never more than four", async () => {
     h = await harness();
     const { store } = h.app;
+    const application = new URL(POSTGRES!).searchParams.get("application_name");
+    if (application) expect(await h.sql("SHOW application_name")).toEqual([{ application_name: application }]);
     // Hold the pool's queries behind a separate session's lock until the readiness check times out.
     const blocker = new SQL(h.env.DATABASE_URL!, { adapter: "postgres", max: 1 });
     await blocker.unsafe("SELECT pg_advisory_lock(1)");

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { pathToFileURL } from "node:url";
-import { deliver, harness, OPERATOR_TOKEN } from "../test/harness";
+import { deliver, harness, OPERATOR_TOKEN, within } from "../test/harness";
 import { FakeOidc } from "../test/fake-oidc";
 
 // The project's own playwright-core; PLAYWRIGHT_CORE points at another install, for a machine whose browsers match that one.
@@ -339,11 +339,20 @@ async function live({ engine, origin, context, h, schedule }) {
     // Abort a pending refresh, then deliver both return signals for the same restored page.
     await live.getByRole("link").filter({ hasText: schedule.name }).waitFor();
     const held = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
-    await live.route("**/api/schedules", route => held.resolve(route), { times: 1 });
+    // A one-shot route disables Chromium interception asynchronously just as
+    // the restored page asks for the same URL. Keep routing stable across both.
+    let interrupt = true;
+    await live.route("**/api/schedules", route => {
+      if (!interrupt) return route.continue();
+      interrupt = false;
+      held.resolve(route);
+    });
     await live.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    const interrupted = await held.promise;
+    const interrupted = await within(held.promise, "the schedule refresh before pagehide", 30_000);
+    const cancelled = live.waitForEvent("requestfailed", request => request === interrupted.request());
     await live.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
     await interrupted.abort().catch(() => {});
+    await cancelled;
     reads.length = 0;
     const restored = live.waitForResponse(origin + "/api/schedules");
     await live.evaluate(() => {
