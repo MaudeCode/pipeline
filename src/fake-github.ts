@@ -710,12 +710,6 @@ export class FakeGitHub {
     this.requests.push(`${req.method} ${path}`);
     let m: RegExpMatchArray | null;
 
-    // The demo tracker shares this loopback server and its latency. Offline reading has unknown evidence.
-    const ticket = /^\/api\/v1\/projects\/APP\/tickets\/(APP-[3-7])(\/relations)?$/.exec(path);
-    if (ticket && req.headers.get("authorization") === "Bearer demo-tracker") {
-      if (ticket[2]) return Response.json(ticket[1] === "APP-5" ? [{ sourceKey: "APP-6", targetKey: "APP-5", type: "blocks", restricted: false }] : []);
-      return Response.json({ ticket: { key: ticket[1], archived: false, status: ticket[1] === "APP-6" ? "todo" : "done" } });
-    }
     if (path === "/app" && req.method === "GET") {
       if (!this.validJwt(req)) return Response.json({ message: "Bad credentials" }, { status: 401 });
       const fault = this.faults.app.shift();

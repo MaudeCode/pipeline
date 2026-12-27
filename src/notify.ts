@@ -9,8 +9,6 @@ type Item = { kind: "failure" | "question" | "fyi"; urgency: "today" | "whenever
 /** What Cowtail shows for each outcome. */
 function item(o: Outcome): Item {
   switch (o.type) {
-    case "flag_ready":
-      return { kind: "question", urgency: "today", title: `${o.name} is ready for a decision`, body: o.repository };
     case "dispatch_failed":
       return { kind: "failure", urgency: "today", title: `${o.schedule} did not start`, body: o.error ?? `The dispatch was ${o.state === "rejected" ? "rejected" : "not sent"}.` };
     case "needs_review":
@@ -43,9 +41,7 @@ export class CowtailNotifier {
     if ((o.type === "run_failed" || o.type === "deployment_failed") && o.htmlUrl) links.push({ label: "Run on GitHub", url: o.htmlUrl });
     if (publicUrl) {
       links.push(
-        o.type === "flag_ready"
-          ? { label: "Feature Flags", url: `${publicUrl}/feature-flags?${new URLSearchParams({ flag: o.repository + "/" + o.featureId })}` }
-          : o.type === "deployment_failed"
+        o.type === "deployment_failed"
           ? { label: "Releases", url: `${publicUrl}/releases?${new URLSearchParams({ repository: o.repository })}` }
           : o.type === "needs_review"
           ? { label: "History", url: `${publicUrl}/history?schedule=${o.scheduleId}` }
@@ -53,12 +49,12 @@ export class CowtailNotifier {
       );
     }
     // Retries of one occurrence collapse into one item; the other outcomes happen once per attempt or occurrence.
-    const key = o.type === "flag_ready" ? o.transition : o.type === "dispatch_failed" || o.type === "missed" ? o.occurrenceId : o.type === "deployment_failed" ? o.runId : o.attemptId;
+    const key = o.type === "dispatch_failed" || o.type === "missed" ? o.occurrenceId : o.type === "deployment_failed" ? o.runId : o.attemptId;
     const body = {
       ...item(o),
       links,
       dedupeKey: `pipeline:${o.type}:${key}`,
-      context: { repository: o.repository, ...("workflow" in o ? { workflow: o.workflow } : { featureId: o.featureId }), ...("schedule" in o && { schedule: o.schedule }) },
+      context: { repository: o.repository, workflow: o.workflow, ...("schedule" in o && { schedule: o.schedule }) },
     };
     return {
       url: `${this.config.url}/api/items`,
@@ -73,7 +69,7 @@ export class CowtailNotifier {
   }
 
   notify = (o: Outcome): void => {
-    const fields = { type: o.type, ...("scheduleId" in o ? { scheduleId: o.scheduleId } : "runId" in o ? { runId: o.runId } : { featureId: o.featureId }) };
+    const fields = { type: o.type, ...("scheduleId" in o ? { scheduleId: o.scheduleId } : { runId: o.runId }) };
     let sent: Promise<Response>;
     try {
       const { url, init } = this.request(o);

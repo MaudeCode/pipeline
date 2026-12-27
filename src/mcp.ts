@@ -138,7 +138,7 @@ const TOOLS: Record<string, Tool> = {
   },
   list_feature_flags: {
     route: "GET /api/feature-flags",
-    description: "Build audiences, feature availability, holds, live prerequisites and cleanup status. Pass revision for a historical snapshot. Needs release or flagOwner.",
+    description: "Build audiences, feature availability, holds and cleanup status. Pass revision for a historical snapshot. Needs release or flagOwner.",
     ...repositoryOnly,
     properties: { repository: REPOSITORY, revision: ID },
   },

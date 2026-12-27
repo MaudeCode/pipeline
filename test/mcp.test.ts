@@ -230,7 +230,7 @@ describe("the current protocol", () => {
     const repository = "example-org/mobile";
     const client = await connect((await issue({ release: true }, [repository])).secret);
     const { head, build } = (await tool(client, "get_release", { repository })).json();
-    expect(build).toMatchObject({ revision: 1, blocked: expect.arrayContaining([expect.stringContaining("unknown")]) });
+    expect(build).toMatchObject({ revision: 1, blocked: expect.arrayContaining([expect.stringContaining("trusted distribution workflow")]) });
     const result = await tool(client, "cut_release", { repository, sha: head.sha, tag: "v0.9.0" });
     expect(result.isError).toBe(true);
     expect(result.json().build).toEqual(build);

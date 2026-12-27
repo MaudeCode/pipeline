@@ -72,8 +72,7 @@ export async function seedDemo({ store, source }: Pick<App, "store" | "source">,
   ] as const;
   for (const { number, workflow, variant, note } of samples) {
     const runId = String(fake.runs.find(r => r.repository === mobile && r.workflow === workflow)!.id);
-    const frozen = buildView(catalog.flags.map(f => flagView(f, f.retired ? null :
-      { ready: false, outstanding: [f.activationTicket], unknown: [], added: [], missing: [] })), variant, [], new Map(), now);
+    const frozen = buildView(catalog.flags.map(flagView), variant, new Map(), now);
     const identity = { appId, platform, bundleId, version: "0.8.1", number, sha, variant, included: frozen.included };
     const snapshotId = "00000000-0000-4000-8000-0000000000" + number;
     const snapshot = { ...identity, id: snapshotId, repository: mobile, repositoryId: "123", dispatchSha: sha, runId, workflow,

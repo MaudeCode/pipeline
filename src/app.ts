@@ -1,7 +1,7 @@
 import { prepareEdition, notesFor, refreshNotes, type Edition, type Publication } from "./release-notes";
 import { deliverCleanups } from "./cleanup";
 import { matches, workflowAuth, type BuildRun } from "./builds";
-import { buildFlags, decideFlag, enabledForDistribution, flagReadiness, importChanges, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
+import { buildFlags, decideFlag, enabledForDistribution, importChanges, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -1054,26 +1054,6 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   let maintenance: Promise<void> | undefined;
   const ticks = new Set<Promise<void>>();
 
-  let nextFlagReview = 0;
-  let reviewing = false;
-  async function reviewFlags() {
-    if (!config.cowtail || !config.kanvil || demoObserver || now() < nextFlagReview) return;
-    nextFlagReview = now() + MINUTE;
-    for (const repository of await store.flagRepositories()) {
-      try {
-        const row = await store.flagRevision(repository);
-        if (!row) continue;
-        const candidates = row.catalog.flags.filter(f => !f.retired && !f.shipped && !f.hold && f.availability === "dev");
-        if (!candidates.length) continue;
-        const flags = await flagViews(candidates);
-        if (flags.some(f => f.decisionRequired) && manifestStatus(row.catalog, await manifestFor(repository)) !== "current") continue;
-        await store.reviewFlags(repository, row.revision, flags);
-      } catch (error) {
-        log.warn("Could not check feature readiness", { repository, error });
-      }
-    }
-  }
-
   function tick(): Promise<void> {
     const ticking = (async () => {
       // For what was not heard of, and first, so that a rate limit another copy met holds here too.
@@ -1090,10 +1070,6 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
           await observeApple(store, config, send, now, deadline);
           await publish();
           await deliverCleanups(store, config, send, now, deadline);
-        }
-        if (leads && !reviewing) {
-          reviewing = true;
-          try { await reviewFlags(); } finally { reviewing = false; }
         }
         await saveUsage();
         await store.dropExpired(now());
@@ -1703,27 +1679,20 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   const authenticateWorkflow = workflowAuth(config.builds, send, now);
   const buildApp = (repository: string) => config.builds?.apps.find(a => a.repository.toLowerCase() === repository.toLowerCase());
 
-  const tracker = demoObserver ? { url: config.github.apiUrl, token: "demo-tracker" } : config.kanvil;
-  async function flagViews(rows: Catalog["flags"]) {
-    const readiness = flagReadiness(tracker, send);
-    return Promise.all(rows.map(async f => flagView(f, f.retired ? null : await readiness(f))));
-  }
-
   /** Compare both ends of a pinned release with the reviewed declaration, never a moving branch name. */
   async function resolveBuild(repository: string, dispatchSha: string, sha: string, variant: BuildRun["variant"], row: { revision: number; catalog: Catalog }) {
     const { revision, catalog } = row;
     const blocked: string[] = [];
-    const [compatible, flags, activity] = await Promise.all([
+    const [compatible, activity] = await Promise.all([
       fromGitHub("build declarations", async () => {
         if (!await github.isAncestor(repository, sha, dispatchSha) || !await github.isAncestor(repository, catalog.sha, dispatchSha)) return false;
         const manifests = await Promise.all([...new Set([dispatchSha, sha])].map(commit => github.flagManifest(repository, commit)));
         return manifests.every(m => manifestStatus(catalog, m) === "current");
       }),
-      flagViews(catalog.flags),
       store.flagActivity(repository, revision),
     ]);
     if (!compatible) blocked.push("Select a compatible default branch commit and review its feature declarations");
-    return { repository, dispatchSha, sha, revision, ...buildView(flags, variant, blocked, activity, now()) };
+    return { repository, dispatchSha, sha, revision, ...buildView(catalog.flags.map(flagView), variant, activity, now()), blocked };
   }
 
   async function releaseBuild(repository: string, state: Pick<ReleaseState, "head" | "workflow" | "defaultBranch"> & { buildIntent?: boolean }, sha: string, variant: BuildRun["variant"] = "distribution") {
@@ -1868,11 +1837,11 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     const selected = catalog.flags.filter(f => featureId === null || f.id === featureId);
     if (featureId !== null && !selected.length) throw new HttpError(404, { error: "Feature not found" });
     const base = { repository, revision: row.revision, sha: catalog.sha };
-    // A past decision is immutable. Don't present today's tracker state as historical evidence.
     if (revision) return json({ ...base, status: "historical", flags: selected, audit: row.audit });
     const manifest = await manifestFor(repository);
     const status = manifestStatus(catalog, manifest);
-    const [flags, { records }] = await Promise.all([flagViews(selected), cleanupHistory(repository)]);
+    const flags = selected.map(flagView);
+    const { records } = await cleanupHistory(repository);
     const cleanup = (flag: Catalog["flags"][number]) => cleanupView(flag, records.get(flag.id));
     const current = { ...base, status, head: manifest.sha };
     if (featureId !== null) {
@@ -2025,12 +1994,10 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       const flag = row?.catalog.flags.find(f => f.id === write.featureId);
       if (!row || !flag) throw new HttpError(404, { error: "Feature not found" });
       catalog = row.catalog;
-      let readiness;
-      if (promotes(flag, write.action)) {
-        if (manifestStatus(catalog, await manifestFor(repository)) !== "current") throw new HttpError(409, { error: "Import the current declarations first" });
-        readiness = await flagReadiness(tracker, send)(flag);
+      if (promotes(flag, write.action) && manifestStatus(catalog, await manifestFor(repository)) !== "current") {
+        throw new HttpError(409, { error: "Import the current declarations first" });
       }
-      const result = decideFlag(flag, write, readiness);
+      const result = decideFlag(flag, write);
       if (!result.after) throw new HttpError(409, { error: result.error });
       Object.assign(flag, result.after);
       values = result;

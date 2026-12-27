@@ -113,8 +113,8 @@ Every secret can be given directly or as `<NAME>_FILE` pointing at a file.
 | `OIDC_ALLOWED_GROUPS` | — | Comma-separated groups. Only users whose `groups` claim contains one of them can sign in. |
 | `PUBLIC_URL` | — | External base URL, e.g. `https://pipeline.example.com`. The redirect URI is `PUBLIC_URL/auth/oidc/callback`, and Cowtail notifications link back to it. |
 | `BUILD_WORKFLOWS` / `_FILE` | unset | JSON trust settings for [frozen builds](#frozen-builds-v1). |
-| `KANVIL_URL` | unset | Kanvil base URL for [flag readiness](#readiness), HTTPS or loopback HTTP. Set both Kanvil settings or neither. |
-| `KANVIL_TOKEN` / `_FILE` | — | Read-only bearer credential limited to activation tickets, prerequisites and any configured cleanup projects. |
+| `KANVIL_URL` | unset | Kanvil base URL for [cleanup tickets](#retiring-shipped-flags), HTTPS or loopback HTTP. Set both Kanvil settings or neither. |
+| `KANVIL_TOKEN` / `_FILE` | — | Read-only bearer credential limited to the configured cleanup projects. |
 | `KANVIL_CLEANUP_TOKEN` / `_FILE` | unset | Separate ticket creation credential for [live cleanup](#retiring-shipped-flags). Limit it to the configured projects. |
 | `COWTAIL_URL` | unset | Cowtail's base URL, e.g. `https://cowtail.example.com`. With `COWTAIL_TOKEN`, it turns on [notifications](#notifications). Set both or neither. |
 | `COWTAIL_TOKEN` / `_FILE` | — | The Cowtail source token Pipeline posts with (`cowtail sources add pipeline`). Required with `COWTAIL_URL`. |
@@ -132,8 +132,6 @@ With `COWTAIL_URL` and `COWTAIL_TOKEN` set, Pipeline posts an item to Cowtail (`
 | An occurrence passes its 30-minute catch-up window without a dispatch, including runs due while the service was down | `fyi` | `whenever` | `<schedule> missed a run`, or `missed N runs` for several at once |
 | A dispatched run completes with a conclusion other than `success`, `skipped` or `neutral` | `failure` | `today` | `<schedule> <conclusion>` |
 | A [staging deployment or promotion](#staging-and-production) started through Pipeline completes the same way | `failure` | `today` | `<repo>: Deploy Staging <short sha> <conclusion>`, or `Promote Production` |
-
-With both Kanvil and Cowtail configured, the leader also checks active Dev flags every minute without an open page. A ready feature with current declarations sends a question linking to its record when `PUBLIC_URL` is configured. Copies share the reminder in the database. Repeated checks, unreadable tickets and unchanged imports do not repeat it. An observed blocker, hold or promotion rearms the reminder for a later return to ready. Like other notifications, delivery is best effort.
 
 Each item links to the GitHub run when there is one, and to the schedule (or, for a review, its History, and for a deployment, its repository on Releases) when `PUBLIC_URL` is set. Its context names the repository, workflow and, for a scheduled one, the schedule, and its `dedupeKey` (`pipeline:<type>:<id>`) folds the retries of one occurrence into one item. Successful runs, rate-limited dispatches and the runs a paused schedule skips post nothing. Posting never holds up or fails the scheduler: a request that Cowtail refuses or that takes over 10 seconds is logged, without the token, and dropped.
 
@@ -496,7 +494,7 @@ A version tag is a `vX.Y.Z` tag, with or without a prerelease. A delivery that l
 
 ## Build feature flags
 
-Open **Flags** at `/feature-flags`. Filter by repository, availability, state and search. The default list excludes retired records. Select **Retired** to see them. A link such as `/feature-flags?flag=example-org/mobile/offline` opens one record. The counts cover decisions with current declarations and cleanup of shipped, enabled features. A rollback leaves the shipment on record.
+Open **Flags** at `/feature-flags`. Filter by repository, availability, state and search. The default list excludes retired records. Select **Retired** to see them. A link such as `/feature-flags?flag=example-org/mobile/offline` opens one record. The counts cover features not yet released to Distribution and cleanup of shipped, enabled features. A rollback leaves the shipment on record.
 
 Choose the audience for future builds, enter a reason and confirm the effect on Dev, internal-only and distribution builds. A hold and its release each require confirmation. Recording a decision changes neither Git nor any existing build and never dispatches a workflow. On a lost reply the page repeats the same request ID once. A conflict reloads the current state for a new review.
 
@@ -524,7 +522,7 @@ Commit `.github/feature-flags.json` to the default branch of a repository the Gi
 }
 ```
 
-Use exactly those fields. IDs start with a lower-case ASCII letter and contain up to 100 lower-case letters, digits, dots, underscores or hyphens. Use current Kanvil ticket keys, unique prerequisites and a separate activation ticket. Each file holds at most 100 features and 256,000 characters, each feature up to 50 prerequisites. An empty features array is valid.
+Use exactly those fields. IDs start with a lower-case ASCII letter and contain up to 100 lower-case letters, digits, dots, underscores or hyphens. Use ticket keys such as `APP-17`, unique prerequisites and a separate activation ticket. Tickets are references for people. Pipeline never reads them, and their status changes no decision or build. Each file holds at most 100 features and 256,000 characters, each feature up to 50 prerequisites. An empty features array is valid.
 
 Then choose **Import feature flags** (the plus icon) on the Flags page and pick the repository. The page names the commit and what the import adds, changes and retires, and asks for a reason before it records anything. When the file changes later, a flag whose **Declarations** read `inconsistent` offers the same import. Enrolling holds back releases of the repository from Pipeline until its [build workflow is trusted](#frozen-builds-v1).
 
@@ -532,7 +530,7 @@ Over the API, `GET /api/feature-flags/import?repository=owner/repo` returns the 
 
 `GET /api/feature-flags?repository=owner/repo` returns the repository revision and status. An `unregistered` repository has revision zero. An enrolled repository has an imported `sha` and the current `head`. Even when those differ, an identical declaration blob is `current`. A `missing` file or an `inconsistent` blob leaves the saved flags visible with `builds: null`. A GitHub read failure returns 502. Only an unregistered repository can follow an unenrolled build path.
 
-Add `featureId=offline` for one flag and its decision history, newest first. Its `activity` also includes imports from first appearance through retirement. Its `included` array lists verified receipts by run, version, build number, variant and verification date. Add `revision=N` to retrieve the immutable catalog and audit record at a positive revision, without live readiness. Every import or decision advances the repository revision by one. Changes publish a `feature-flags` event for the repository.
+Add `featureId=offline` for one flag and its decision history, newest first. Its `activity` also includes imports from first appearance through retirement. Its `included` array lists verified receipts by run, version, build number, variant and verification date. Add `revision=N` to retrieve the immutable catalog and audit record at a positive revision. Every import or decision advances the repository revision by one. Changes publish a `feature-flags` event for the repository.
 
 ### Audiences and decisions
 
@@ -552,17 +550,13 @@ Call `POST /api/feature-flags/decision` with a body such as
 {"repository":"example-org/mobile","featureId":"offline","action":"hold","reason":"Wait for owner review","expectedRevision":1,"requestId":"offline-hold-1"}
 ```
 
-- `dev`, `internal` and `distribution` set availability. Widening availability requires current declarations and a fresh, successful readiness check.
+- `dev`, `internal` and `distribution` set availability. Only an owner widens availability, and it requires current declarations.
 - `hold` records the reason and limits builds to Dev. It persists across imports, time, versions and completion. Only `release_hold` lifts it, leaving the feature Dev only for a separate decision.
 - `shipped` records the owner's report of shipment for a Distribution feature. It does not verify Apple history. Shipment remains recorded after a rollback.
 
+Each flag reports a `state` of `development`, `held`, `enabled`, `shipped` or `retired`, apart from its availability.
+
 Both writes require a nonempty reason (up to 2,000 characters) and a repository-unique request ID (1–100 ASCII letters, digits, underscores or hyphens). An identical retry by the same actor returns the original receipt even after later changes. A competing revision or changed request under the same ID returns 409. Read again before making a new decision. The audit records actor, authority, time, reason, expected revision and prior and resulting decisions or import SHAs.
-
-### Readiness
-
-Live reads and promotions consult Kanvil's read-only ticket and relation endpoints. Pipeline checks the union of declared prerequisites and incoming blockers of the activation ticket. `added` and `missing` show disagreement with Git. Removing an edge cannot erase a declared prerequisite. Incomplete or held tickets are `outstanding`. Restricted, cancelled, archived, missing and unreadable data is `unknown`. Either list blocks promotion. Without configured Kanvil access, readiness stays unknown.
-
-A feature with prerequisites becomes ready when all are done and the activation ticket is accessible and free of holds. The activation ticket can remain open for the decision. With no prerequisites the activation ticket itself must be done. An unheld Dev feature then reports `decisionRequired: true`. Completion never changes availability. The projected states are `development`, `ready`, `held`, `enabled`, `shipped` and `retired`. Readiness and availability remain separate fields.
 
 ### Frozen builds v1
 
@@ -572,7 +566,7 @@ A feature with prerequisites becomes ready when all are done and the activation 
 
 **Review.** Add an optional string `build_intent` input to the tag-last workflow alongside `tag`, `sha` and optional `rebuild`. In `get_release` or `GET /api/releases`, pass an optional full `sha` to review a selected commit. The default is the reported head. For enrolled repositories, `build` contains the dispatch and selected SHAs, revision, app identity, variant, declared and included IDs, individual decisions with reasons, and a `blocked` list. Use `fresh=1` for a fresh GitHub view. The confirmation shows exclusions and owner holds. Send `expectedRevision` on a cut or rebuild to reject a changed review. Both paths recheck at dispatch, including automatic cuts. A new dispatch returns its preflight under `release.build`. Reusing an active or successful run reports its frozen decision when available.
 
-The selected commit must belong to the dispatch history. Both commits must carry the reviewed declaration. An unknown status, an outstanding decision on completed Dev work or an unmet prerequisite for an included release feature blocks the build. Unfinished Dev work and explicit holds stay out of internal and distribution builds. A hold needs no live tracker answer. Only a changed set of included distribution IDs compared with a verified product permits replacing the same source. A new reservation needs a higher number. Never move the release tag or reinterpret a previous archive.
+The selected commit must belong to the dispatch history. Both commits must carry the reviewed declaration. Dev only features and explicit holds stay out of internal and distribution builds without blocking them. Only a changed set of included distribution IDs compared with a verified product permits replacing the same source. A new reservation needs a higher number. Never move the release tag or reinterpret a previous archive.
 
 **Workflow sequence.** Stop before publishing on an unavailable service, a non-success response, a mismatch or missing proof. Never fall back to a fresh resolution for an already uploaded build.
 
@@ -678,7 +672,7 @@ A full allowance returns `429` with `Cache-Control: no-store` and `Retry-After: 
 - `observer` carries the app, platform, storefront, verification time, freshness, read problems and Store selections. `channels` shows the newest active internal, public beta and Store build separately. A stale read can retain a last verified link with an Unverified badge and `available: false`. Only confirmed Apple availability counts. The GitHub submission outcome remains under `public.runs`.
 - `builds` lists exact version and number, variant, source and verification status. Open a row’s `href` on Releases or pass its `key` as `build` to read `detail`. A missing key gets 404 on the history route. The page can filter by variant and search versions, build numbers, commits and workflow names.
 - `detail.apple` and `milestones` distinguish Apple confirmations from imported evidence, including manual builds. `detail.archive.snapshot` freezes the selected source, workflow run, flag decisions and approved notes. Only `archive.receipt` proves observed inclusion. A reservation can exist without a product. Linking Apple to a verified product requires matching repository, app, bundle, platform, version, number and a source mapping with the same commit. Unmapped or conflicting evidence stays separate.
-- For preflight, pass `sha` and `variant` to `get_release` or the release GET. The default is `distribution`. The other previews are `internalOnly` and `dev`. Cuts and rebuilds always use distribution. The page requests `fresh=1` with the selected commit before confirmation and sends the reviewed revision on dispatch. This refreshes GitHub and readiness, without forcing an Apple read. Each flag has its decision and reason. Excluded work unchanged since a declaration review or flag decision at least a day ago shows `unchangedSince`. Age never blocks a build or sets a deadline.
+- For preflight, pass `sha` and `variant` to `get_release` or the release GET. The default is `distribution`. The other previews are `internalOnly` and `dev`. Cuts and rebuilds always use distribution. The page requests `fresh=1` with the selected commit before confirmation and sends the reviewed revision on dispatch. This refreshes GitHub without forcing an Apple read. Each flag has its decision and reason. Excluded work unchanged since a declaration review or flag decision at least a day ago shows `unchangedSince`. Age never blocks a build or sets a deadline.
 
 ### Observing Apple distribution
 
