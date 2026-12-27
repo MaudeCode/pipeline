@@ -549,7 +549,14 @@ export class Store {
   private async logChanges(entries: string[]): Promise<void> {
     if (!entries.length) return;
     const { revision } = (await this.get("UPDATE change_counter SET revision = revision + ? RETURNING revision", entries.length)) as { revision: number };
-    for (const [i, entry] of entries.entries()) await this.run("INSERT INTO changes (revision, change) VALUES (?, ?)", revision - entries.length + 1 + i, entry);
+    // Bound parameters on both databases without holding the writer for a round trip per change.
+    const batchSize = 250;
+    for (let offset = 0; offset < entries.length; offset += batchSize) {
+      const batch = entries.slice(offset, offset + batchSize);
+      const first = revision - entries.length + 1 + offset;
+      await this.run(`INSERT INTO changes (revision, change) VALUES ${batch.map(() => "(?, ?)").join(", ")}`,
+        ...batch.flatMap((entry, i) => [first + i, entry]));
+    }
     await this.run("DELETE FROM changes WHERE revision <= ?", revision - CHANGES_KEPT);
     await this.on.ring(this.transaction.getStore()!.sql, `${revision} ${this.copy}`);
   }
