@@ -699,11 +699,12 @@ export class Store {
   }
 
   async cleanups(repository: string, due?: number): Promise<Cleanup[]> {
-    const rows = await this.all(`SELECT shipment, quarantine, ticket, problem FROM flag_cleanups WHERE repository = ?
+    const rows = await this.all(`SELECT shipment, quarantine, ticket, problem, attempt FROM flag_cleanups WHERE repository = ?
       ${due === undefined ? "" : "AND ticket IS NULL AND shadow_snapshots IS NULL AND quarantine IS NULL AND due_at <= ?"}`, repository, ...(due === undefined ? [] : [due]));
     return rows.map(r => ({
       shipment: JSON.parse(String(r.shipment)), quarantine: r.quarantine as string | null,
       ticket: r.ticket ? JSON.parse(String(r.ticket)) : null, problem: r.problem as string | null,
+      interrupted: r.attempt !== null,
     }));
   }
 

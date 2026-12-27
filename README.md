@@ -695,7 +695,7 @@ A full allowance returns `429` with `Cache-Control: no-store` and `Retry-After: 
 2. **Kanvil** takes its address and one token with the read and write scopes, limited to the projects that should get tickets.
 3. **Cleanup tickets** picks the Kanvil project for each app, or Off. When `KANVIL_URL` is set on the server, it needs `KANVIL_CLEANUP_TOKEN` too. [Tickets](#retiring-shipped-flags) open live, with the scope `app`.
 
-The credentials are kept in the database, encrypted with a key made from the operator token. After the operator token changes they cannot be read, and the page asks for them again. Every copy uses a change at once. `APPLE_APPS` and `KANVIL_*` still work and win over the page, for another storefront, one particular beta group, Apple's webhook or a separate reader token.
+The credentials are kept in the database, encrypted with a key made from the operator token. After the operator token changes they cannot be read, and the page asks for them again. Every copy uses a change at once. A ticket that has not opened yet follows a changed project, unless Kanvil was already asked for it and never answered. That one is settled in its first project. `APPLE_APPS` and `KANVIL_*` still work and win over the page, for another storefront, one particular beta group, Apple's webhook or a separate reader token. The page lists what they set and offers no change to it.
 
 ### Observing Apple distribution
 

@@ -83,6 +83,16 @@ test("a server whose own Kanvil settings cannot open tickets says so instead of 
   expect((await h.call("GET", "/api/connections")).body.apps).toMatchObject([{ project: null }]);
 });
 
+test("an app the server's own settings track is shown as fixed, next to what the page has connected", async () => {
+  const { env } = applePeer([app(REPOS[0]!, "123", "us")], () => 0);
+  const { apple, repository, change } = await setup(env);
+  const fixed = { apple: { fixed: true }, apps: [{ repository, fixed: true, project: null }] };
+  expect((await h.call("GET", "/api/connections")).body).toMatchObject(fixed);
+  expect((await change("apple", apple.key)).body).toMatchObject(fixed);
+  expect((await change("kanvil", { url, token })).status).toBe(200);
+  expect((await change("tickets", { repository, projectId })).status).toBe(409);
+});
+
 test("connections sealed with an earlier operator token are asked for again", async () => {
   const { apple, change } = await setup();
   expect((await change("apple", apple.key)).status).toBe(200);

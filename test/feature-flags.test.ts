@@ -620,6 +620,24 @@ test("connected from the page alone, public TestFlight opens the one cleanup bef
   expect(tracker.writes).toBe(1);
 });
 
+test("a ticket Kanvil may have opened is settled where it was asked for, whatever project is chosen since", async () => {
+  const { tracker, report, apple, created } = await shipment({ page: true });
+  await report();
+  apple.group = ["old"];
+  tracker.loseReply = true;
+  await h.tick();
+  expect((await h.call("PUT", "/api/connections/tickets", { repository: api, projectId: otherProject })).status).toBe(200);
+  // Neither an outage nor a search that lags says it was not opened.
+  tracker.unavailable = true;
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  Object.assign(tracker, { unavailable: false, loseReply: false, hide: true });
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "outstanding", ticket: { url: expect.stringContaining(projectId) }, problem: null });
+  expect(created.size).toBe(1);
+});
+
 test("a source mapping with another commit stops the cleanup its receipt allows", async () => {
   const { tracker, report, apple } = await shipment();
   expect((await report()).status).toBe(200);

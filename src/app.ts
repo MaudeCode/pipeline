@@ -280,6 +280,10 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     store.onOutcome = new CowtailNotifier(config.cowtail, log, send).notify;
   }
   const trustedApps = config.builds?.apps.filter(a => a.platform === "IOS") ?? [];
+  /** The server's settings decide what is tracked of an app they name, whatever the page has saved. */
+  const serverApp = ({ appId, repository }: Pick<AppleObserver, "appId" | "repository">) =>
+    given.apple.find(a => a.appId === appId || a.repository.toLowerCase() === repository.toLowerCase());
+  const appleFixed = given.apple.length > 0 && trustedApps.every(serverApp);
   const readConnections = async (): Promise<Connections | null> => {
     const contents = await store.getConnections();
     return contents === null ? {} : unseal(contents, config.operatorToken);
@@ -295,7 +299,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     config.cleanupToken = given.kanvil ? given.cleanupToken : kanvil?.token;
     // Without a token that may create tickets, no shipment waits for one.
     config.apple = demoObserver ? [] : [...given.apple, ...connectedApps({ ...saved, ...(!config.cleanupToken && { tickets: {} }) }, trustedApps)
-      .filter(app => !given.apple.some(a => a.appId === app.appId || a.repository.toLowerCase() === app.repository.toLowerCase()))];
+      .filter(app => !serverApp(app))];
   }
   await applyConnections();
   const webhookSecret = (await store.getWebhook())?.secret;
@@ -1577,14 +1581,17 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   async function connectionsView() {
     const saved = await readConnections();
     const { apple, kanvil, tickets } = saved ?? {};
-    const tracked = apple && saved ? demoObserver ? [demoObserver] : connectedApps(saved, trustedApps) : [];
+    const tracked = !demoObserver ? config.apple : apple ? [demoObserver] : [];
     return {
       unreadable: !saved,
-      apple: apple ? { keyId: apple.keyId } : null,
+      apple: appleFixed ? { keyId: given.apple[0]!.keyId, fixed: true } : apple ? { keyId: apple.keyId, fixed: false } : null,
       kanvil: given.kanvil ? { url: given.kanvil.url, fixed: true } : kanvil ? { url: kanvil.url, fixed: false } : null,
-      apps: await Promise.all(tracked.map(async app => ({
-        ...trackingView(app, await store.appleObservation(app.scope)), project: tickets?.[app.repository.toLowerCase()] ?? null,
-      }))),
+      apps: await Promise.all(tracked.map(async app => {
+        const fixed = serverApp(app);
+        const project = !fixed ? tickets?.[app.repository.toLowerCase()] :
+          fixed.cleanup?.mode === "live" && config.kanvil && config.cleanupToken ? { id: fixed.cleanup.projectId, name: "Set on the server" } : null;
+        return { ...trackingView(app, await store.appleObservation(app.scope)), fixed: !!fixed, project: project ?? null };
+      })),
     };
   }
 
@@ -1623,6 +1630,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       const { repository, projectId } = checked(validateTicketProject(body));
       const app = (demoObserver ? [demoObserver] : trustedApps).find(a => a.repository === repository);
       if (!app) throw new HttpError(404, { error: "Unknown app" });
+      if (serverApp(app)) throw new HttpError(409, { error: "The server's settings decide where this app's tickets go" });
       const project = projectId === null ? undefined : (await ticketProjects(signal)).find(p => p.id === projectId);
       if (projectId !== null && !project) throw new HttpError(422, { error: "Choose a project this Kanvil token can add tickets to" });
       change = saved => {

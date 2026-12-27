@@ -9,7 +9,7 @@ import { notify } from "./ui/notify.js";
 import { repositoryLink } from "./ui/repositories.js";
 
 const path = "/api/connections";
-/** @type {{ unreadable: boolean, apple: { keyId: string } | null, kanvil: { url: string, fixed: boolean } | null, apps: { repository: string, badge: { label: string, tone: string }, checkedAt: string | null, project: { id: string, name: string } | null }[] }} */
+/** @type {{ unreadable: boolean, apple: { keyId: string, fixed: boolean } | null, kanvil: { url: string, fixed: boolean } | null, apps: { repository: string, badge: { label: string, tone: string }, checkedAt: string | null, fixed: boolean, project: { id: string, name: string } | null }[] }} */
 let connections;
 /** The projects Kanvil offers, or why it could not be asked. Null until it has answered. @type {{ id: string, name: string }[] | string | null} */
 let projects = null;
@@ -79,19 +79,19 @@ function render() {
   const { unreadable, apple, kanvil, apps } = connections;
   $("c-unreadable").hidden = !unreadable;
   show($("c-apple"), [apple, apps.map(a => [a.repository, a.badge, a.checkedAt])], () => [block("App Store Connect",
-    actions("apple", "App Store Connect", !!apple, "Pipeline stops seeing which builds are in TestFlight and on the App Store, and opens no cleanup tickets."),
-    !apple ? el("p", "Not connected", "muted small") :
+    apple?.fixed ? undefined : actions("apple", "App Store Connect", !!apple, "Pipeline stops seeing which builds are in TestFlight and on the App Store, and opens no cleanup tickets."),
+    !apple && !apps.length ? el("p", "Not connected", "muted small") :
       apps.length ? rows(apps.map(a => [[repositoryLink(a.repository), ...(a.checkedAt ? [sub("Checked ", relativeEl(a.checkedAt))] : [])], badge(a.badge)])) :
         el("p", "No app's builds are trusted yet", "muted small"))]);
   show($("c-kanvil"), [kanvil], () => [block("Kanvil",
     kanvil?.fixed ? undefined : actions("kanvil", "Kanvil", !!kanvil, "Pipeline opens no more cleanup tickets. The ones it opened stay."),
     el("p", kanvil ? new URL(kanvil.url).host : "Not connected", kanvil ? "" : "muted small"))]);
-  const ready = !!apple && !!kanvil && apps.length > 0;
+  const ready = !!kanvil && apps.length > 0;
   $("c-tickets").hidden = !ready;
-  show($("c-tickets"), ready && [apps.map(a => [a.repository, a.project]), projects], () => !ready ? [] : [block("Cleanup tickets", undefined,
+  show($("c-tickets"), ready && [apps.map(a => [a.repository, a.fixed, a.project]), projects], () => !ready ? [] : [block("Cleanup tickets", undefined,
     el("p", "Opened once a flag's feature is in public TestFlight.", "field-hint"),
     ...(typeof projects === "string" ? [el("p", projects, "field-error")] : []),
-    rows(apps.map(a => [[repositoryLink(a.repository)], projectSelect(a)])))]);
+    rows(apps.map(a => [[repositoryLink(a.repository)], a.fixed ? el("span", a.project?.name ?? "Off") : projectSelect(a)])))]);
 }
 
 /** A muted second line. @param {...(Node | string)} parts */
