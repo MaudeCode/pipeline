@@ -23,62 +23,14 @@ async function enroll(repository = api, features = [feature], expectedRevision =
 
 const keys = generateKeyPair("RS256");
 const issuer = "https://token.actions.githubusercontent.com";
-/** The HTTP ticket and relation resources change independently of the Git manifest. */
 async function setup(extra?: { env: Record<string, string>; fetch: (req: Request) => Promise<Response> }) {
-  const done = new Set(["APP-1", "APP-2"]);
-  const blockers = new Set(["APP-2"]);
-  const tickets = new Set(["APP-1", "APP-2", "APP-3"]);
   const peer: typeof fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
     if (req.url === issuer + "/.well-known/jwks") return Response.json({ keys: [{ ...await exportJWK((await keys).publicKey), kid: "test" }] });
-    if (extra && !req.url.startsWith("https://tracker.example/api/v1/projects/APP/")) return extra.fetch(req);
-    const match = new URL(req.url).pathname.match(/^\/api\/v1\/projects\/APP\/tickets\/(APP-\d+)(\/relations)?$/);
-    const key = match?.[1];
-    if (req.headers.get("authorization") !== "Bearer synthetic" || !key || !tickets.has(key)) return new Response(null, { status: 404 });
-    if (match[2]) return Response.json([...blockers].map((sourceKey) => ({ sourceKey, targetKey: key, type: "blocks", restricted: false })));
-    return Response.json({ ticket: { key, status: done.has(key) ? "done" : "todo", archived: false } });
+    return extra ? extra.fetch(req) : new Response(null, { status: 404 });
   }, { preconnect: fetch.preconnect });
-  h = await harness({ env: { BUILD_WORKFLOWS: JSON.stringify(fixture.trust), KANVIL_URL: "https://tracker.example", KANVIL_TOKEN: "synthetic", ...extra?.env }, fetch: peer });
-  return { done, blockers, tickets };
+  h = await harness({ env: { BUILD_WORKFLOWS: JSON.stringify(fixture.trust), ...extra?.env }, fetch: peer });
 }
-
-test("background review reminders survive failover and rearm only after a real transition", async () => {
-  const posts: { dedupeKey: string; links: { url: string }[] }[] = [];
-  const { done, tickets } = await setup({
-    env: { COWTAIL_URL: "https://inbox.example", COWTAIL_TOKEN: "synthetic", PUBLIC_URL: "https://pipeline.example" },
-    async fetch(req) {
-      if (req.url !== "https://inbox.example/api/items" || req.method !== "POST") return new Response(null, { status: 404 });
-      posts.push(await req.json());
-      return Response.json({}, { status: 201 });
-    },
-  });
-  const check = async () => {
-    h.clock.advance(120_000);
-    await h.tick();
-  };
-  await enroll();
-  await check();
-  expect(posts).toHaveLength(1);
-  expect(new URL(posts[0]!.links[0]!.url).searchParams.get("flag")).toBe(api + "/reader");
-  await h.restart();
-  await check();
-  tickets.delete("APP-2");
-  await check();
-  tickets.add("APP-2");
-  await check();
-  expect(posts).toHaveLength(1);
-  done.delete("APP-2");
-  await check();
-  done.add("APP-2");
-  await check();
-  expect(posts).toHaveLength(2);
-  await decide("hold", 1);
-  await check();
-  expect(posts).toHaveLength(2);
-  await decide("release_hold", 2);
-  await check();
-  expect(new Set(posts.map(p => p.dedupeKey)).size).toBe(3);
-});
 
 test("the operator can discover flags outside Releases and trace a retired feature to its own import", async () => {
   h = await harness();
@@ -101,7 +53,7 @@ test("the catalog distinguishes unenrolled, missing and inconsistent Git declara
   expect(await read()).toMatchObject({ status: "unregistered", revision: 0 });
   const imported = await enroll();
   expect(imported.status).toBe(200);
-  expect(await read()).toMatchObject({ status: "current", flags: [{ ...feature, availability: "dev", readiness: { unknown: ["APP-1", "APP-2"] } }] });
+  expect(await read()).toMatchObject({ status: "current", flags: [{ ...feature, availability: "dev" }] });
   const sha = h.fake.commit(api, "Remove the manifest");
   h.fake.flagManifests.delete(sha);
   expect(await read()).toMatchObject({ status: "missing", builds: null });
@@ -155,25 +107,14 @@ test("a repository decision changes only future build audiences and never change
   expect((await read(web)).builds).toEqual({ dev: ["reader"], internalOnly: [], distribution: [] });
 });
 
-test("live blockers, unknowns and completion cannot lift a hold or approve a build", async () => {
-  const { done, blockers, tickets } = await setup();
-  done.delete("APP-2");
-  expect((await enroll()).status).toBe(200);
-  expect((await read()).flags[0]).toMatchObject({ state: "development", readiness: { outstanding: ["APP-2"] } });
-  expect((await decide("distribution", 1)).status).toBe(409);
+test("a hold refuses every audience and lifting it leaves the feature Dev only", async () => {
+  await setup();
+  await enroll();
   expect((await decide("hold", 1)).status).toBe(200);
-  done.add("APP-2");
-  h.clock.advance(400 * 86400000);
-  expect((await read()).flags[0]).toMatchObject({ state: "held", hold: "Owner decision", decisionRequired: false });
   expect((await decide("internal", 2)).status).toBe(409);
   expect((await decide("release_hold", 2)).status).toBe(200);
-  expect((await read()).flags[0]).toMatchObject({ state: "ready", availability: "dev", decisionRequired: true });
-  blockers.add("APP-3");
-  blockers.delete("APP-2");
-  expect((await read()).flags[0]).toMatchObject({ state: "development", readiness: { added: ["APP-3"], missing: ["APP-2"], outstanding: ["APP-3"] } });
-  tickets.delete("APP-3");
-  expect((await read()).flags[0].readiness.unknown).toEqual(["APP-3"]);
-  expect((await decide("distribution", 3)).status).toBe(409);
+  expect(await read()).toMatchObject({ flags: [{ state: "development", availability: "dev" }], builds: { internalOnly: [], distribution: [] } });
+  expect((await decide("distribution", 3)).status).toBe(200);
 });
 
 test("one of two copies wins a revision and a lost response replays only for the identical write", async () => {
@@ -195,11 +136,11 @@ test("one of two copies wins a revision and a lost response replays only for the
 });
 
 async function candidate() {
-  const tracker = await setup();
+  await setup();
   h.fake.setWorkflows(api, [{ ...REBUILD_RELEASE, content: REBUILD_RELEASE.content + "      build_intent: { type: string }\n" }]);
   expect((await enroll()).status).toBe(200);
   const sha = h.fake.head(api).sha;
-  return { ...tracker, sha, input: { ...fixture.reserve, sha, dispatchSha: sha } };
+  return { sha, input: { ...fixture.reserve, sha, dispatchSha: sha } };
 }
 
 async function workflow(run: number, file = "nightly.yml", claims = {}, repository = api) {
@@ -217,20 +158,15 @@ const builds = "/api/builds/v1/";
 const reserve = (body: object, headers: Record<string, string>, caller = h.call) => caller("POST", builds + "reserve", body, headers);
 const release = (sha: string) => ({ repository: api, tag: "v1.0.0", sha });
 
-test("build preflight blocks completed work and stale declarations but excludes unfinished and held flags", async () => {
-  const { done, tickets, sha } = await candidate();
-  const cut = () => h.call("POST", "/api/releases", release(sha));
-  expect(await cut()).toMatchObject({ status: 409, body: { error: expect.stringContaining("reader") } });
-  done.delete("APP-2");
+test("build preflight blocks stale declarations but leaves unreleased and held features out", async () => {
+  const { sha } = await candidate();
   const preview = async () => (await h.call("GET", "/api/releases?repository=" + api)).body.build;
   expect(await preview()).toMatchObject({ blocked: [], included: [], flags: [{ state: "development" }] });
-  tickets.delete("APP-2");
-  expect((await cut()).body.error).toContain("unknown");
   expect((await decide("hold", 1)).status).toBe(200);
   expect(await preview()).toMatchObject({ blocked: [], included: [], flags: [{ state: "held" }] });
   const changed = h.fake.commit(api, "Change declarations");
   h.fake.flagManifests.set(changed, JSON.stringify({ version: 1, features: [] }));
-  expect((await cut()).body.error).toContain("declaration");
+  expect((await h.call("POST", "/api/releases", release(sha))).body.error).toContain("declaration");
   expect(h.fake.dispatchRequests).toHaveLength(0);
 });
 
@@ -240,10 +176,7 @@ test("build preflight pins the selected source and revision across a newer compa
   h.fake.setRefs(api, { defaultBranch: "main", branches: ["main"], tags: ["v0.9.0"] });
   await h.call("POST", "/api/release-repositories", { repository: api, patchAfterDays: 1 });
   h.clock.advance(2 * 86400000);
-  await h.tick();
-  expect(h.fake.dispatchRequests).toHaveLength(0);
   expect((await decide("distribution", 1)).status).toBe(200);
-  h.clock.advance(2 * 86400000);
   await h.tick();
   const inputs = h.fake.dispatchRequests[0]?.inputs;
   expect(inputs).toMatchObject({ tag: "v0.9.1", sha: head });
@@ -402,7 +335,7 @@ async function shipment({ mode = "live", second = false, mapped = true, ambiguou
   const { env, fetchApple } = applePeer(apps, () => h.clock.now());
   const created = new Map<string, Record<string, unknown>>();
   const tracker = { beforeSearch: async () => {}, unavailable: false, loseReply: false, writes: 0, searches: 0, hide: false };
-  await setup({ env: { ...env, BUILD_WORKFLOWS: JSON.stringify(trust), KANVIL_CLEANUP_TOKEN: "writer" }, async fetch(req) {
+  await setup({ env: { ...env, BUILD_WORKFLOWS: JSON.stringify(trust), KANVIL_URL: "https://tracker.example", KANVIL_TOKEN: "synthetic", KANVIL_CLEANUP_TOKEN: "writer" }, async fetch(req) {
     const url = new URL(req.url);
     if (url.origin !== "https://tracker.example") return fetchApple(url, { headers: req.headers, method: req.method });
     if (url.pathname !== "/api/v1/projects/" + projectId + "/tickets") return new Response(null, { status: 404 });

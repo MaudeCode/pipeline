@@ -785,10 +785,10 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
       assert(patcher.x >= 0 && patcher.x + patcher.width <= width, `${engine} ${width}: automatic patch dialog off screen`);
       await page.screenshot({ path: `${out}/${engine}-${width}-release-patch.png` });
       await page.keyboard.press("Escape");
-      // The demo app has a declaration and no live tracker. Stop before a confirmation could start a release.
+      // The demo app has a declaration and no trusted build workflow. Stop before a confirmation could start a release.
       await page.locator("#cut-button:not([disabled])").click();
-      await page.locator("#status", { hasText: "offline: resolve unknown ticket status" }).waitFor();
-      assert.equal(await page.locator("#ask").count(), 0, "unknown build readiness cannot offer a cut");
+      await page.locator("#status", { hasText: "Configure a trusted distribution workflow" }).waitFor();
+      assert.equal(await page.locator("#ask").count(), 0, "a blocked build cannot offer a cut");
       await page.locator("#status").click();
       // A filter inside the scrolling detail can sit at the very bottom of the short landscape viewport.
       const buildFilter = page.locator("#build-filter-button");

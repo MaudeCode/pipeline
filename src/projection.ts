@@ -3,7 +3,7 @@ import { compareBuilds, type Publication } from "./release-notes";
 import type { Cleanup } from "./cleanup";
 import { archiveProblem, type Archive } from "./builds";
 import type { AppleApp, AppleObserver } from "./config";
-import { buildFlags, enabledForDistribution, type Flag, type Readiness } from "./feature-flags";
+import { buildFlags, enabledForDistribution, type Flag } from "./feature-flags";
 import { formatLocal } from "./cron";
 import type { WorkflowJob, WorkflowRun } from "./github";
 import type { AttemptRow, AttemptState, CatchUp, OccurrenceRow, ScheduleRow, Store, TokenRow, WebhookRow } from "./store";
@@ -395,7 +395,6 @@ function flagDecision(included: boolean, hold: string | null) {
 
 export const FLAG_STATES = {
   development: { label: "In development", tone: "neutral" },
-  ready: { label: "Ready for decision", tone: "pending" },
   held: { label: "On hold", tone: "warn" },
   enabled: { label: "Enabled", tone: "ok" },
   shipped: { label: "Shipped", tone: "ok" },
@@ -410,29 +409,24 @@ export function cleanupView(flag: Flag, cleanup: Cleanup | undefined) {
   return { state, evidence: shipment.evidence, ticket, problem: quarantine ?? problem };
 }
 
-export function flagView(flag: Flag, readiness: Readiness | null) {
+export function flagView(flag: Flag) {
   const state = flag.retired ? "retired" : flag.hold ? "held" : flag.shipped ? "shipped" :
-    flag.availability !== "dev" ? "enabled" : readiness?.ready ? "ready" : "development";
-  return { ...flag, readiness, state, ...FLAG_STATES[state], decisionRequired: state === "ready" };
+    flag.availability !== "dev" ? "enabled" : "development";
+  return { ...flag, state, ...FLAG_STATES[state] };
 }
 
-/** Use the same owner decisions and live readiness projection for a preview and a reservation. */
-export function buildView(rows: ReturnType<typeof flagView>[], variant: Parameters<typeof buildFlags>[1], blocked: string[], activity: Map<string, string>, now: number) {
+/** Use the same owner decisions for a preview and a reservation. A feature without one stays out and never blocks a build. */
+export function buildView(rows: ReturnType<typeof flagView>[], variant: Parameters<typeof buildFlags>[1], activity: Map<string, string>, now: number) {
   const included = buildFlags(rows, variant).sort();
-  const flags = rows.filter(f => !f.retired).map(({ id, availability, hold, decisionRequired, state, label, tone, readiness }) => {
+  const flags = rows.filter(f => !f.retired).map(({ id, availability, hold, state, label, tone }) => {
     const compiled = included.includes(id);
-    if (!hold && variant !== "dev") {
-      if (!readiness || readiness.unknown.length) blocked.push(`${id}: resolve unknown ticket status before building`);
-      else if (decisionRequired) blocked.push(`${id}: approve an audience or place an owner hold`);
-      else if (compiled && !readiness.ready) blocked.push(`${id}: resolve outstanding prerequisites or withdraw approval`);
-    }
     const reason = hold ?? (availability === "internal" ? "Internal builds only" : label);
     const decision = flagDecision(compiled, hold);
     const since = activity.get(id) ?? activity.get("");
     const unchangedSince = !compiled && since && Date.parse(since) <= now - 86_400_000 ? since : null;
-    return { id, availability, hold, state, label, tone, readiness, decisionRequired, decision, unchangedSince, included: compiled, reason };
+    return { id, availability, hold, state, label, tone, decision, unchangedSince, included: compiled, reason };
   });
-  return { variant, declared: flags.map(f => f.id).sort(), included, flags, blocked };
+  return { variant, declared: flags.map(f => f.id).sort(), included, flags };
 }
 
 /** The only public serialization, including all nested history. Source IDs and feature decisions stay private. */

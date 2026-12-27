@@ -268,10 +268,7 @@ const buildName = row => `${row.version} (${row.number})`;
 function flagDetail(flag) {
   const value = el("span");
   value.append(flagLink(split.selected ?? "", flag.id));
-  const readiness = flag.readiness;
   const reasons = [flag.reason];
-  if (readiness?.unknown.length) reasons.push("Unknown " + readiness.unknown.join(", "));
-  if (readiness?.outstanding.length) reasons.push("Waiting for " + readiness.outstanding.join(", "));
   if (flag.unchangedSince) reasons.push("Unchanged since " + when(flag.unchangedSince));
   value.append(el("span", reasons.join(" · "), "sub"));
   return value;
@@ -767,7 +764,7 @@ function openAdder() {
   });
 }
 
-// Tracker changes and Apple expiry can occur without a GitHub delivery.
+// Flag decisions and Apple expiry can occur without a GitHub delivery.
 const first = start(following(readAll, () => Boolean(view()?.build || view()?.history?.observer) || [...read.values()].some((r) => r.error)));
 function includeLinked() {
   if (first.linked && !repositories.includes(first.linked)) repositories.push(first.linked);

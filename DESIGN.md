@@ -131,11 +131,11 @@ A split page. The list pane uses `listFilters` for repository, status and search
 
 ## Feature Flags page
 
-The split list shows the feature, repository, availability and projected state. Counts above it cover decisions and cleanup across the registry. Repository, availability, state and search live in the URL. Retired records have their own state filter. The `flag` selection includes the repository so identical IDs remain distinct.
+The split list shows the feature, repository, availability and projected state. Counts above it cover unreleased features and cleanup across the registry. Repository, availability, state and search live in the URL. Retired records have their own state filter. The `flag` selection includes the repository so identical IDs remain distinct.
 
 The primary action in the list bar, repeated in the empty state, imports a repository's declarations: `askRepository` picks the organization and then the repository, `askFor` takes the reason, and `confirmAction` lists the commit and the features it adds, changes and retires. A flag whose declarations changed in Git offers the same import beside **Declarations**.
 
-The detail starts with the owner, activation ticket, readiness and hold. The availability picker describes the next builds before a reason and confirmation. A held flag offers only release of the hold. Verified receipts link to builds on Releases. The audit follows, including imports. Retired flags retain both histories with no controls.
+The detail starts with the owner, activation ticket, prerequisites and hold. The availability picker describes the next builds before a reason and confirmation. A held flag offers only release of the hold. Verified receipts link to builds on Releases. The audit follows, including imports. Retired flags retain both histories with no controls.
 
 ## Releases page
 

@@ -1,6 +1,6 @@
 // @ts-check
 import { api, following, readGroup, refresh, saveRevision, start } from "./lib/api.js";
-import { pageTitle, plural, sameName, when } from "./lib/format.js";
+import { pageTitle, sameName, when } from "./lib/format.js";
 import { askFor, askRepository, confirmAction } from "./ui/confirm.js";
 import { block, detailHead, factList } from "./ui/detail.js";
 import { $, badge, bone, button, el, show, showCount } from "./ui/elements.js";
@@ -184,7 +184,7 @@ function controls(f) {
   for (const [value, label] of Object.entries(availability)) {
     const option = new Option(label, value);
     const widening = value === "distribution" || (value === "internal" && f.availability === "dev");
-    option.disabled = value !== f.availability && widening && (!f.readiness.ready || f.status !== "current");
+    option.disabled = value !== f.availability && widening && f.status !== "current";
     select.add(option);
   }
   select.value = f.availability;
@@ -206,12 +206,7 @@ function draw(f, data) {
   if (f.status !== "current") fact("Declarations", [f.status, f.status === "inconsistent" ? button("Import declarations", "refresh-cw", () => importFrom(f.repository), "quiet") : ""]);
   fact("Owner", [f.owner]);
   fact("Activation", [f.activationTicket]);
-  if (f.readiness) {
-    const { outstanding, unknown, ready } = f.readiness;
-    if (ready) fact("Prerequisites", ["Complete"]);
-    if (outstanding.length) fact("Waiting for", [outstanding.join(", ")]);
-    if (unknown.length) fact("Unverified", [unknown.join(", ")]);
-  }
+  if (f.prerequisites.length) fact("Prerequisites", [f.prerequisites.join(", ")]);
   const cleanup = f.cleanup;
   if (cleanup) {
     const link = el("a", cleanup.ticket?.key);
@@ -267,10 +262,10 @@ async function load() {
   if (saved && !rows.some(f => f.key === saved.key && f.revision === saved.data.revision)) lastDetail = undefined;
   $("flag-error").hidden = !failures.length;
   $("flag-error").textContent = failures.join(" · ");
-  const decisions = rows.filter(f => f.decisionRequired && f.status === "current").length;
+  const unreleased = rows.filter(f => !f.retired && !f.shipped && f.availability !== "distribution").length;
   const cleanup = rows.filter(f => !f.retired && (f.cleanup ? ["pending", "failed", "outstanding"].includes(f.cleanup.state) : f.shipped && f.availability === "distribution")).length;
   $("flag-counts").hidden = !!failures.length;
-  $("flag-counts").textContent = plural(decisions, "decision") + " · " + cleanup + " for cleanup";
+  $("flag-counts").textContent = unreleased + " unreleased · " + cleanup + " for cleanup";
   loaded = true;
   reading = ""; // A new receipt can arrive without advancing the flag revision.
   const selected = rows.find(f => f.key === split.selected);

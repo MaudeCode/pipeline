@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 /** @param {import("playwright-core").Page} page @param {string} origin */
 export async function checkFlags(page, origin) {
   await trackReads(page);
-  const response = await page.goto(origin + "/feature-flags?state=ready&flag=example-org/mobile/reader");
+  const response = await page.goto(origin + "/feature-flags?state=development&q=reader&flag=example-org/mobile/reader");
   assert.equal(response?.status(), 200, "open a filtered decision directly");
   const detail = page.locator("#detail");
   await detail.getByRole("heading", { name: "Reader mode" }).waitFor();
