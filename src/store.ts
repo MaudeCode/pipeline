@@ -1,3 +1,4 @@
+import type { Archive } from "./builds";
 import type { Catalog, FlagAudit } from "./feature-flags";
 import type { SQL } from "bun";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -125,9 +126,9 @@ export type Outcome = StoreOutcome | DeploymentOutcome;
 /** The run a release start named, as the cut's answer carries it. */
 export type ReleaseRun = { id: number; htmlUrl: string | null };
 /** A release, promotion or deployment GitHub was asked to start: what it is of, and the tag's runs listed before it. */
-export type StartFields = { workflow: string; tag: string; sha: string; known: number[] };
+export type StartFields = { workflow: string; tag: string; sha: string; known: number[]; buildIntent?: string };
 /** `run` is null while GitHub's answer is awaited, and when it was lost or named none. `at` is when that wait ended. */
-export type StartRow = { sha: string; known: number[]; run: ReleaseRun | null; at: number };
+export type StartRow = { id: string; buildIntent: string | null; sha: string; known: number[]; run: ReleaseRun | null; at: number };
 
 /** Requests made to GitHub in the hour starting at `hour`, for one cause and with one kind of answer. */
 export type UsageRow = { hour: number; cause: Cause; answer: Answer; n: number };
@@ -319,6 +320,12 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
      repository TEXT COLLATE nocase NOT NULL, revision BIGINT NOT NULL, request_id TEXT NOT NULL,
      feature_id TEXT, catalog TEXT NOT NULL, audit TEXT NOT NULL,
      PRIMARY KEY (repository, revision), UNIQUE (repository, request_id)
+   );`,
+  `ALTER TABLE starts ADD COLUMN build_intent TEXT;
+   CREATE TABLE IF NOT EXISTS build_archives (
+     repository TEXT COLLATE nocase NOT NULL, run_id TEXT NOT NULL, app_id TEXT NOT NULL, platform TEXT NOT NULL,
+     version TEXT NOT NULL, build_number BIGINT NOT NULL, variant TEXT NOT NULL, snapshot TEXT NOT NULL, receipt TEXT,
+     PRIMARY KEY (repository, run_id), UNIQUE (app_id, platform, version, build_number)
    );`,
 ];
 
@@ -559,6 +566,34 @@ export class Store {
       repository, audit.expectedRevision + 1, audit.requestId, audit.action === "import" ? null : audit.featureId, JSON.stringify(catalog), JSON.stringify(audit));
   }
 
+  private archive(row: Raw | null | undefined): Archive | null {
+    return row ? { snapshot: JSON.parse(String(row.snapshot)), receipt: row.receipt ? JSON.parse(String(row.receipt)) : null } : null;
+  }
+
+  async buildForRun(repository: string, runId: string) {
+    return this.archive(await this.get("SELECT snapshot, receipt FROM build_archives WHERE repository = ? AND run_id = ?", repository, runId));
+  }
+
+  async lastBuild(appId: string, platform: string, version: string, distributionOnly = false) {
+    return this.archive(await this.get(
+      `SELECT snapshot, receipt FROM build_archives WHERE app_id = ? AND platform = ? AND version = ?
+       ${distributionOnly ? "AND variant = 'distribution'" : ""} ORDER BY build_number DESC LIMIT 1`, appId, platform, version));
+  }
+
+  async reserveBuild(snapshot: Archive["snapshot"]) {
+    const { repository, runId, appId, platform, version, number, variant } = snapshot;
+    return this.write([{ resource: "feature-flags", repository }],
+      `INSERT INTO build_archives (repository, run_id, app_id, platform, version, build_number, variant, snapshot)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+      repository, runId, appId, platform, version, Number(number), variant, JSON.stringify(snapshot));
+  }
+
+  async recordProduct(repository: string, runId: string, receipt: NonNullable<Archive["receipt"]>) {
+    return this.write([{ resource: "feature-flags", repository }],
+      "UPDATE build_archives SET receipt = ? WHERE repository = ? AND run_id = ? AND receipt IS NULL",
+      JSON.stringify(receipt), repository, runId);
+  }
+
   // The change log
 
   /** Enter these in the log when the transaction commits. */
@@ -720,15 +755,24 @@ export class Store {
   }
 
   /** Save what GitHub is about to be asked to start. False when the turn is over, as this copy was taken for dead: then it is not to be asked. */
-  async saveStart(id: string, { workflow, tag, sha, known }: StartFields, now: number): Promise<boolean> {
+  async saveStart(id: string, { workflow, tag, sha, known, buildIntent }: StartFields, now: number): Promise<boolean> {
     return this.locked(async () => {
       await this.run("DELETE FROM starts WHERE copy_id IS NULL AND started_at < ?", now - START_KEPT_MS);
       return (await this.run(
         `UPDATE starts SET number = (SELECT COALESCE(MAX(s.number), 0) + 1 FROM starts s WHERE s.repository = starts.repository),
-           workflow = ?, tag = ?, sha = ?, known = ?, started_at = ? WHERE id = ? AND copy_id IS NOT NULL`,
-        workflow, tag, sha, JSON.stringify(known), now, id,
+           workflow = ?, tag = ?, sha = ?, known = ?, build_intent = ?, started_at = ? WHERE id = ? AND copy_id IS NOT NULL`,
+        workflow, tag, sha, JSON.stringify(known), buildIntent ?? null, now, id,
       )) > 0;
     });
+  }
+
+  async pendingBuild(repository: string, workflow: string) {
+    return !!await this.get("SELECT 1 FROM starts WHERE repository = ? AND workflow = ? AND build_intent IS NOT NULL AND run_id IS NULL LIMIT 1", repository, workflow);
+  }
+
+  async dispatchedBuild(repository: string, runId: string) {
+    const row = await this.get("SELECT build_intent FROM starts WHERE repository = ? AND run_id = ? AND build_intent IS NOT NULL", repository, Number(runId));
+    return row && JSON.parse(String(row.build_intent)) as Record<string, unknown>;
   }
 
   /** The run GitHub named for it. Kept from a copy taken for dead too, whose start it still is. */
@@ -755,8 +799,19 @@ export class Store {
 
   /** What was started for a tag of a workflow, newest first. */
   async startsOf(repository: string, workflow: string, tag: string): Promise<StartRow[]> {
-    const rows = await this.all(`SELECT sha, known, run_id AS "runId", html_url AS "htmlUrl", started_at AS at FROM starts WHERE repository = ? AND workflow = ? AND tag = ? ORDER BY number DESC`, repository, workflow, tag);
-    return rows.map(({ sha, known, runId, htmlUrl, at }) => ({ sha, known: JSON.parse(known as string), run: runId === null ? null : { id: runId, htmlUrl }, at }) as StartRow);
+    const rows = await this.all(`SELECT id, build_intent AS "buildIntent", sha, known, run_id AS "runId", html_url AS "htmlUrl", started_at AS at FROM starts WHERE repository = ? AND workflow = ? AND tag = ? ORDER BY number DESC`, repository, workflow, tag);
+    return rows.map(({ id, buildIntent, sha, known, runId, htmlUrl, at }) => ({ id, buildIntent, sha, known: JSON.parse(known as string), run: runId === null ? null : { id: runId, htmlUrl }, at }) as StartRow);
+  }
+
+  /** A dispatch response can be lost. Only a previously unseen run can belong to the newest unanswered start. */
+  async matchStart(starts: StartRow[], run: ReleaseRun) {
+    const named = starts.find(s => s.run?.id === run.id);
+    if (named) return named;
+    const pending = starts[0];
+    if (!pending || pending.run || pending.known.includes(run.id)) return;
+    if (!pending.buildIntent) return pending;
+    const bound = await this.run("UPDATE starts SET run_id = ?, html_url = ? WHERE id = ? AND run_id IS NULL", run.id, run.htmlUrl, pending.id);
+    if (bound || await this.get("SELECT 1 FROM starts WHERE id = ? AND run_id = ?", pending.id, run.id)) return pending;
   }
 
   // GitHub usage

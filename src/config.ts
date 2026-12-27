@@ -30,6 +30,7 @@ export type Config = {
   /** Pocket ID (or any OIDC provider) sign-in; null when OIDC_ISSUER_URL is unset. */
   oidc: OidcConfig | null;
   apple: AppleApp[];
+  builds: { audience: string; apps: BuildApp[] } | null;
   github: {
     apiUrl: string;
     appId: string;
@@ -217,6 +218,7 @@ export function loadConfig(env: Env = process.env): Config {
     fakeGitHub,
     fakeGitHubLatencyMs: Math.max(Number(env.FAKE_GITHUB_LATENCY_MS) || 0, 0),
     cowtail: loadCowtail(env, errors),
+    builds: loadBuilds(env, errors),
     apple: fakeGitHub ? [] : loadApple(env, errors),
     kanvil: service(env, errors, "KANVIL"),
     oidc: loadOidc(env, errors),
@@ -227,6 +229,11 @@ export function loadConfig(env: Env = process.env): Config {
       tagSigner: loadTagSigner(env, errors),
     },
   };
+  for (const app of config.apple) {
+    const build = config.builds?.apps.find(b => b.repository.toLowerCase() === app.repository.toLowerCase() || b.appId === app.appId);
+    if (build && (build.repository.toLowerCase() !== app.repository.toLowerCase() || build.appId !== app.appId ||
+        build.bundleId !== app.bundleId || build.platform !== app.platform)) errors.push("BUILD_WORKFLOWS must agree with APPLE_APPS");
+  }
   if (errors.length) throw new ConfigError(`Invalid configuration:\n- ${errors.join("\n- ")}`);
   return config;
 }
@@ -266,5 +273,35 @@ function loadApple(env: Env, errors: string[]): AppleApp[] {
   } catch {
     errors.push("Invalid APPLE_APPS or APPLE_ACCOUNTS. Check app identities, unique repositories and secrets, storefronts, groups and P-256 account keys");
     return [];
+  }
+}
+
+export type BuildApp = Pick<AppleApp, "repository" | "appId" | "bundleId"> & {
+  repositoryId: string; platform: string; branch: string;
+  workflows: Record<string, "dev" | "internalOnly" | "distribution">;
+};
+
+/** Build trust is independent of Apple credentials and of operator sign-in. */
+function loadBuilds(env: Env, errors: string[]): Config["builds"] {
+  const raw = secret(env, "BUILD_WORKFLOWS");
+  if (raw === undefined) return null;
+  try {
+    const { audience, apps } = JSON.parse(raw);
+    if (typeof audience !== "string" || !audience.trim() || !Array.isArray(apps) || !apps.length) throw new Error();
+    const unique = new Set<string>();
+    for (const { repository, repositoryId, branch, appId, bundleId, platform, workflows } of apps) {
+      if (![repository, repositoryId, branch, appId, bundleId, platform].every(s => typeof s === "string" && s.trim() && !s.includes("\0")) ||
+          !/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[1-9]\d*$/.test(repositoryId) ||
+          !Object.keys(workflows).length || !Object.entries(workflows).every(([file, variant]) =>
+            /^[\w.-]+\.ya?ml$/.test(file) && (variant === "dev" || variant === "internalOnly" || variant === "distribution"))) throw new Error();
+      for (const key of [repository.toLowerCase(), "id:" + repositoryId, JSON.stringify([appId, platform])]) {
+        if (unique.has(key)) throw new Error();
+        unique.add(key);
+      }
+    }
+    return { audience, apps };
+  } catch {
+    errors.push("Invalid BUILD_WORKFLOWS. Check audience, unique repositories, apps and workflow variants");
+    return null;
   }
 }

@@ -1,0 +1,25 @@
+{
+  "trust": {
+    "audience": "https://pipeline.example/builds",
+    "apps": [{
+      "repository": "example-org/api", "repositoryId": "12345",
+      "branch": "main", "appId": "123", "bundleId": "org.example.books", "platform": "IOS",
+      "workflows": { "release.yml": "distribution", "nightly.yml": "internalOnly" }
+    }]
+  },
+  "reserve": {
+    "repository": "example-org/api", "appId": "123", "bundleId": "org.example.books", "platform": "IOS",
+    "dispatchSha": "09a2fe78dee3d4992a599f23f924208ddf1f07fa",
+    "sha": "09a2fe78dee3d4992a599f23f924208ddf1f07fa",
+    "declared": ["reader"], "revision": 2, "variant": "internalOnly", "included": ["reader"],
+    "version": "1.0.0", "number": "41", "approvedNotes": "notes-revision-7"
+  },
+  "receipt": {
+    "snapshotId": "b39cbab9-814a-4991-90ac-3022e8f6e070",
+    "appId": "123", "bundleId": "org.example.books", "platform": "IOS",
+    "sha": "09a2fe78dee3d4992a599f23f924208ddf1f07fa",
+    "version": "1.0.0", "number": "41", "variant": "internalOnly",
+    "included": ["reader"], "exportMethod": "app-store-connect-internal",
+    "archiveSha256": "aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdd"
+  }
+}

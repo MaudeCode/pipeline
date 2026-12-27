@@ -621,9 +621,9 @@ describe("retrying a create", () => {
     const first = (await t.send("POST", "/api/schedules", { ...FIELDS, name: "Mine" })).body.schedule;
     const second = (await t.send("POST", "/api/schedules", { ...FIELDS, name: "Other" })).body.schedule;
     const occupying = (await t.send("POST", "/api/schedules", { ...FIELDS, name: `Mine (${second.id})` })).body.schedule;
-    await h.sql("DROP INDEX schedules_token_name; ALTER TABLE api_tokens DROP COLUMN limits; DROP TABLE release_repositories; DROP TABLE webhook; DROP TABLE page_snapshots; ALTER TABLE attempts DROP COLUMN copy_id; ALTER TABLE sessions DROP COLUMN renewing_until;");
+    await h.sql("DROP INDEX schedules_token_name; ALTER TABLE api_tokens DROP COLUMN limits; DROP TABLE release_repositories; DROP TABLE webhook; DROP TABLE page_snapshots;");
     await h.sql("UPDATE schedules SET name = 'Mine' WHERE id = ?", second.id);
-    await h.sql("PRAGMA user_version = 3");
+    await h.rewindSqlite(3);
 
     await h.restart();
     const named = async (id: number) => (await h.call("GET", `/api/schedules/${id}`)).body.schedule;
@@ -654,10 +654,8 @@ describe("the operator", () => {
       DROP TABLE release_repositories;
       DROP TABLE webhook;
       DROP TABLE page_snapshots;
-      ALTER TABLE attempts DROP COLUMN copy_id;
-      ALTER TABLE sessions DROP COLUMN renewing_until;
-      PRAGMA user_version = 2;
     `);
+    await h.rewindSqlite(2);
 
     await h.restart();
     expect((await h.call("GET", `/api/schedules/${s.id}`)).body.schedule).toMatchObject({ name: "Old", createdByToken: null, nextRunAt: s.nextRunAt });

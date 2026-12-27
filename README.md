@@ -110,6 +110,7 @@ Every secret can be given directly or as `<NAME>_FILE` pointing at a file.
 | `OIDC_CLIENT_SECRET` / `_FILE` | — | Client secret (confidential client). |
 | `OIDC_ALLOWED_GROUPS` | — | Comma-separated groups. Only users whose `groups` claim contains one of them can sign in. |
 | `PUBLIC_URL` | — | External base URL, e.g. `https://pipeline.example.com`. The redirect URI is `PUBLIC_URL/auth/oidc/callback`, and Cowtail notifications link back to it. |
+| `BUILD_WORKFLOWS` / `_FILE` | unset | JSON trust settings for [frozen builds](#frozen-builds-v1). |
 | `KANVIL_URL` | unset | Kanvil base URL for [flag readiness](#readiness), HTTPS or loopback HTTP. Set both Kanvil settings or neither. |
 | `KANVIL_TOKEN` / `_FILE` | — | Read-only bearer credential limited to the projects needed for activation tickets and prerequisites. |
 | `COWTAIL_URL` | unset | Cowtail's base URL, e.g. `https://cowtail.example.com`. With `COWTAIL_TOKEN`, it turns on [notifications](#notifications). Set both or neither. |
@@ -242,6 +243,10 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `POST /api/distribution/compare?repository=` | Compare historical evidence without importing it. Requires release permission. |
 | `POST /api/distribution/import?repository=` | Import historical build evidence atomically. Operator only. |
 | `GET /api/releases?repository=` | What a [release](#cutting-releases) would start from: `checkedAt` (when its read of GitHub started), `defaultBranch`, `head` (`sha`, first line of `message`, `committedAt`, `url`), `latest` release (`tag`, `url`, and `releasedAt`, its tag's date), `unreleased` commit count with the newest 20 `commits` (`sha`, `message`, `author`, `committedAt`, `url`) and `compareUrl`, the `next` `patch`, `minor` and `major` tags, `suggested` as `{bump, reason}` (`bump` null when the commits could not all be read) naming [the one the commits call for](#suggested-version), and the latest release's `runs`. `patch` is the repository's [automatic patch release](#automatic-patch-releases) as `{afterDays, dueAt}` (`dueAt` null until there is a release), or `null` when off. `mode` is `"tag"` or `"dispatch"` (see [tag-last releases](#tag-last-releases)), and `workflow` the file of the workflow a dispatch repository releases with, else `null`; for a dispatch repository, `runs` includes `Release <latest tag>` and `Rebuild <latest tag>`, and `attempt` is the newest release run for a later version as `{tag, state: "running" \| "failed", badge, run}`, or `null`. `rebuild` is `null` unless the workflow supports [new TestFlight builds](#publish-new-build) and a stable release exists. Otherwise it gives the stable `tag`, the version for public testing (`publicTag`), whether a build can start (`available`) and the latest rebuild `run` or `null`. `public` is `null` unless the repository can [make a release public on TestFlight](#making-a-release-public-on-testflight); then it is `{workflow, runs}`, `runs` holding the newest TestFlight Public run for `rebuild.publicTag` (otherwise the latest release) as `{tag, state: "queued" \| "running" \| "succeeded" \| "failed", run}`, or empty when it has none. `deployment` is `null` unless the repository has a [staging or production workflow](#staging-and-production); then it is `{staging, production, aheadOfProduction, canPromote, promoteBlocked}`, with each environment as `{workflow, deployedSha, latestRun, badge}`: the workflow's file (`null` without one), the commit that runs there (`null` when none was found), its newest run and how that went. `canPromote` is true when staging runs another commit than production, CI passed on it and no promotion is queued or running. `promoteBlocked` is `{ci: "running" \| "failed" \| "missing", reason}` when only CI stands in the way, else `null`. For a repository on the Releases page it may be a [saved answer](#saved-answers); `fresh=1` always reads GitHub. `progress`, which once asked for part of the view, is accepted and ignored. |
+| `GET /api/builds/v1/preview` | [Workflow only](#frozen-builds-v1). Resolve flags for the selected `sha` or retrieve the reservation. |
+| `POST /api/builds/v1/reserve` | Workflow only. Freeze one numbered build for the authenticated run. |
+| `GET /api/builds/v1/snapshot` | Workflow only. Read this run’s reservation and receipt. |
+| `POST /api/builds/v1/receipt` | Workflow only. Record the inspected product for this snapshot. |
 | `GET /api/feature-flags` | [Build flags](#build-feature-flags) for `repository`, optionally `featureId` or `revision`. Requires `release` or `flagOwner`. |
 | `POST /api/feature-flags/import` | Import declarations from the default branch. Operator only. |
 | `POST /api/feature-flags/decision` | Record an owner decision with an expected revision. Requires `flagOwner` or the operator. |
@@ -363,12 +368,16 @@ Lowering a limit doesn't change existing schedules, which keep running. It appli
 | `list_runs(repository?, workflow?, branch?, event?, limit?)` | `GET /api/runs` |
 | `get_run(id, repository)` | `GET /api/runs/:id` |
 | `get_job_log(id, repository)` | `GET /api/jobs/:id/log` |
-| `list_feature_flags(repository, revision?)` | `GET /api/feature-flags` |
+| `list_feature_flags(repository, revision?)` | `GET /api/builds/v1/preview` | [Workflow only](#frozen-builds-v1). Resolve flags for the selected `sha` or retrieve the reservation. |
+| `POST /api/builds/v1/reserve` | Workflow only. Freeze one numbered build for the authenticated run. |
+| `GET /api/builds/v1/snapshot` | Workflow only. Read this run’s reservation and receipt. |
+| `POST /api/builds/v1/receipt` | Workflow only. Record the inspected product for this snapshot. |
+| `GET /api/feature-flags` |
 | `get_feature_flag(repository, featureId)` | `GET /api/feature-flags` with `featureId` |
 | `decide_feature_flag(repository, featureId, action, expectedRevision, reason, requestId)` | `POST /api/feature-flags/decision` |
-| `get_release(repository)` | `GET /api/releases` |
-| `cut_release(repository, tag, sha)` | `POST /api/releases` |
-| `rebuild_release(repository, tag, sha)` | `POST /api/releases/rebuild` |
+| `get_release(repository, sha?)` | `GET /api/releases` |
+| `cut_release(repository, tag, sha, expectedRevision?)` | `POST /api/releases` |
+| `rebuild_release(repository, tag, sha, expectedRevision?)` | `POST /api/releases/rebuild` |
 | `make_release_public(repository, tag)` | `POST /api/releases/public` |
 | `deploy_staging(repository, sha?)` | `POST /api/releases/staging` |
 | `promote_release(repository, sha?)` | `POST /api/releases/promote` |
@@ -536,6 +545,25 @@ Live reads and promotions consult Kanvil's read-only ticket and relation endpoin
 
 A feature with prerequisites becomes ready when all are done and the activation ticket is accessible and free of holds. The activation ticket can remain open for the decision. With no prerequisites the activation ticket itself must be done. An unheld Dev feature then reports `decisionRequired: true`. Completion never changes availability. The projected states are `development`, `ready`, `held`, `enabled`, `shipped` and `retired`. Readiness and availability remain separate fields.
 
+### Frozen builds v1
+
+[Example trust settings, reservation and product](docs/build-v1.json) use a synthetic app. The contract runs in the build workflow, before archive and again before upload. Installing Pipeline alone cannot enforce a check inside a workflow. Adopt the calls below on every path, including schedules, direct dispatches, automatic patches, retries and reused CI products. An app with neither a registry nor workflow trust keeps its existing release behavior. An incomplete enrollment blocks new releases.
+
+**Trust.** Set `BUILD_WORKFLOWS` to the fixture’s `trust` object. Use one audience unique to this Pipeline installation. Each app binds the exact repository name and immutable GitHub repository ID, default branch, app ID, bundle ID and platform to a map of workflow filenames and their permitted variants. Use a dedicated trusted file for each variant. Protect changes to those workflows and grant `id-token: write` only to trusted jobs. Request a fresh [GitHub Actions identity token](https://docs.github.com/en/actions/reference/security/oidc) with that audience and send it as `Authorization: Bearer <token>`. Pipeline checks the signature against GitHub's keys, issuer, audience, expiry, repository, ref, workflow, commit, run ID and event. Only `workflow_dispatch` and `schedule` qualify. Operator sessions, API keys and release grants have no access to these four routes. A caller cannot select another run.
+
+**Review.** Add an optional string `build_intent` input to the tag-last workflow alongside `tag`, `sha` and optional `rebuild`. In `get_release` or `GET /api/releases`, pass an optional full `sha` to review a selected commit. The default is the reported head. For enrolled repositories, `build` contains the dispatch and selected SHAs, revision, app identity, variant, declared and included IDs, individual decisions with reasons, and a `blocked` list. Use `fresh=1` for a fresh GitHub view. The confirmation shows exclusions and owner holds. Send `expectedRevision` on a cut or rebuild to reject a changed review. Both paths recheck at dispatch, including automatic cuts. A new dispatch returns its preflight under `release.build`. Reusing an active or successful run reports its frozen decision when available.
+
+The selected commit must belong to the dispatch history. Both commits must carry the reviewed declaration. An unknown status, an outstanding decision on completed Dev work or an unmet prerequisite for an included release feature blocks the build. Unfinished Dev work and explicit holds stay out of internal and distribution builds. A hold needs no live tracker answer. Only a changed set of included distribution IDs compared with a verified product permits replacing the same source. A new reservation needs a higher number. Never move the release tag or reinterpret a previous archive.
+
+**Workflow sequence.** Stop before publishing on an unavailable service, a non-success response, a mismatch or missing proof. Never fall back to a fresh resolution for an already uploaded build.
+
+1. On a retry, fetch `GET /api/builds/v1/snapshot`. A 404 means this run has no reservation. Otherwise reuse the original snapshot, including its number and approved notes. A receipt of `null` means there is no verified product yet.
+2. For a Pipeline dispatch parse `build_intent` as JSON and check its version against the tag without the leading v, its `dispatchSha` against the original GitHub SHA and its `sha` against the selected checkout. For a new run outside Pipeline call `GET /api/builds/v1/preview?sha=<selected SHA>` (defaulting to the dispatch SHA). Use the same fields from `build`, adding the version. A reserved run returns its existing snapshot instead. Stop on any `blocked` entry. Compare the IDs declared by the checkout with `declared`. Keep the shared release workflow's version, ancestry and tag checks.
+3. Send exactly the fields in the fixture’s `reserve` object to `POST /api/builds/v1/reserve`. Use a positive decimal string of up to 15 digits for `number`, increasing within the app, platform and version across all variants. Supply the approved notes or their immutable revision as `approvedNotes` (string up to 32,000 characters or null). Approval and content selection belong to the trusted publisher. ID arrays are unordered and duplicate-free. Pipeline validates the candidate against the current revision, declarations and policy. A successful response includes `snapshot.id`, run identity, frozen inputs, decisions and reservation time. Compile only its `included` set.
+4. Independently inspect the built product, including resources and dependencies. Send the observed fields in the fixture’s `receipt` to `POST /api/builds/v1/receipt`, replacing the example snapshot ID and digest. Use the lowercase SHA-256 of the archive. The normalized export values are `development` for Dev, `app-store-connect-internal` for a verified internal-only export, and `app-store-connect` for Distribution. Never copy expected values in place of measurements. Pipeline compares the workflow's evidence with the reservation and returns the snapshot and timestamped receipt. A receipt records product contents only. Apple availability is tracked separately.
+
+Invalid input returns 400, missing or invalid identity 401, forbidden scope 403, and conflicting or stale evidence 409. An identical reservation or receipt returns the stored result even after later flag changes. Restart a changed build as a new run. Disabling workflow trust stops new requests and leaves stored history intact.
+
 ## Cutting releases
 
 A repository releases by tag or [tag last](#tag-last-releases). By tag, a release is a `vX.Y.Z` tag pushed on a default-branch commit, and a workflow triggered by `push: tags: v*` builds and publishes it; the Releases page (`/releases`) does that push. Tag last, the page starts the release workflow, which tags when it succeeds.
@@ -577,7 +605,7 @@ Starts are kept for 90 days, to tell which commit a run is for: GitHub shows a r
 
 A dispatch release workflow opts in with a boolean `rebuild` input defaulting to false. The Releases page offers **Publish new build** for the latest stable release with a newer default branch head. Confirm the version and commit before upload. The workflow receives the existing tag, the full head SHA and `rebuild=true`. It checks Apple still accepts builds and records the processed build without moving the tag. Public testing is separate.
 
-`get_release` reports `rebuild.tag`, `rebuild.available` and the latest `rebuild.run` for supported stable releases. Runs titled `Rebuild <tag>` appear alongside ordinary release runs. An active run or a successful rebuild of the same commit is reused. Once a replacement succeeds, the previous build's promotion no longer counts. `rebuild.publicTag` identifies the version offered for public testing, including when a newer prerelease exists.
+`get_release` reports `rebuild.tag`, `rebuild.available` and the latest `rebuild.run` for supported stable releases. Runs titled `Rebuild <tag>` appear alongside ordinary release runs. An active run or a successful rebuild of the same commit is reused, except for a verified change in [distribution flags](#frozen-builds-v1) after the run succeeds. Once a replacement succeeds, the previous build's promotion no longer counts. `rebuild.publicTag` identifies the version offered for public testing, including when a newer prerelease exists.
 
 ### Making a release public on TestFlight
 

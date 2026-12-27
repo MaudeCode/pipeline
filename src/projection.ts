@@ -1,5 +1,5 @@
 import type { AppleApp } from "./config";
-import type { Flag, Readiness } from "./feature-flags";
+import { buildFlags, type Flag, type Readiness } from "./feature-flags";
 import { formatLocal } from "./cron";
 import type { WorkflowJob, WorkflowRun } from "./github";
 import type { AttemptRow, AttemptState, CatchUp, OccurrenceRow, ScheduleRow, Store, TokenRow, WebhookRow } from "./store";
@@ -332,4 +332,20 @@ export function flagView(flag: Flag, readiness: Readiness | null) {
   const state = flag.retired ? "retired" : flag.hold ? "held" : flag.shipped ? "shipped" :
     flag.availability !== "dev" ? "enabled" : readiness?.ready ? "ready" : "development";
   return { ...flag, readiness, state, ...FLAG_STATES[state], decisionRequired: state === "ready" };
+}
+
+/** Use the same owner decisions and live readiness projection for a preview and a reservation. */
+export function buildView(rows: ReturnType<typeof flagView>[], variant: Parameters<typeof buildFlags>[1], blocked: string[]) {
+  const included = buildFlags(rows, variant).sort();
+  const flags = rows.filter(f => !f.retired).map(({ id, availability, hold, decisionRequired, state, label, tone, readiness }) => {
+    const compiled = included.includes(id);
+    if (!hold && variant !== "dev") {
+      if (!readiness || readiness.unknown.length) blocked.push(`${id}: resolve unknown ticket status before building`);
+      else if (decisionRequired) blocked.push(`${id}: approve an audience or place an owner hold`);
+      else if (compiled && !readiness.ready) blocked.push(`${id}: resolve outstanding prerequisites or withdraw approval`);
+    }
+    const reason = hold ?? (availability === "internal" ? "Internal builds only" : label);
+    return { id, availability, hold, state, label, tone, readiness, included: compiled, reason };
+  });
+  return { variant, declared: flags.map(f => f.id).sort(), included, flags, blocked };
 }

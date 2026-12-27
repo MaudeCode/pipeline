@@ -347,3 +347,39 @@ export function flagWrite(body: Record<string, unknown>, importing: boolean): Fl
   const choice = FLAG_ACTIONS.find(a => a === action);
   return choice && typeof featureId === "string" && FLAG_ID.test(featureId) && Object.keys(body).length === 6 ? { ...common, action: choice, featureId } : null;
 }
+
+function flagSet(value: unknown): string[] | null {
+  return Array.isArray(value) && value.length <= 100 && value.every(id => typeof id === "string" && FLAG_ID.test(id)) &&
+    new Set(value).size === value.length ? value.sort() : null;
+}
+
+function productIdentity(body: Record<string, unknown>) {
+  const { appId, bundleId, platform, sha, version, number, variant } = body;
+  const included = flagSet(body.included);
+  if (typeof appId !== "string" || typeof bundleId !== "string" || typeof platform !== "string" ||
+      typeof sha !== "string" || !FULL_SHA.test(sha) || typeof version !== "string" || version.length > 100 || !parseVersion("v" + version) ||
+      typeof number !== "string" || !/^[1-9]\d{0,14}$/.test(number) || !included ||
+      (variant !== "dev" && variant !== "internalOnly" && variant !== "distribution")) return null;
+  return { appId, bundleId, platform, sha, version, number, variant, included } as const;
+}
+
+export function buildInput(body: Record<string, unknown>) {
+  const { repository, dispatchSha, revision, approvedNotes } = body;
+  const identity = productIdentity(body);
+  const declared = flagSet(body.declared);
+  if (!identity || Object.keys(body).length !== 13 || typeof repository !== "string" ||
+      typeof dispatchSha !== "string" || !FULL_SHA.test(dispatchSha) || !declared ||
+      typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 ||
+      !(approvedNotes === null || (typeof approvedNotes === "string" && approvedNotes.length <= 32000))) return null;
+  return { ...identity, repository, dispatchSha, declared, revision, approvedNotes };
+}
+export type BuildInput = NonNullable<ReturnType<typeof buildInput>>;
+
+export function productReceipt(body: Record<string, unknown>) {
+  const { snapshotId, archiveSha256, exportMethod } = body;
+  const identity = productIdentity(body);
+  if (!identity || Object.keys(body).length !== 11 || typeof snapshotId !== "string" ||
+      typeof archiveSha256 !== "string" || !/^[a-f0-9]{64}$/.test(archiveSha256) || typeof exportMethod !== "string") return null;
+  return { ...identity, snapshotId, archiveSha256, exportMethod };
+}
+export type Product = NonNullable<ReturnType<typeof productReceipt>>;
