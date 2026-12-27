@@ -39,9 +39,12 @@ const TOOLS: Record<string, "read" | "destructive" | undefined> = {
   preview_release_notes: "read",
   edit_release_notes: undefined,
   release_note_history: "read",
+  list_flag_repositories: "read",
   list_feature_flags: "read",
   get_feature_flag: "read",
   decide_feature_flag: undefined,
+  preview_flag_import: "read",
+  import_feature_flags: "destructive",
   get_release: "read",
   get_build_history: "read",
   cut_release: undefined,
@@ -222,7 +225,27 @@ describe("the current protocol", () => {
     expect((await tool(release, "get_feature_flag", input)).json().flag.hold).toBe(write.reason);
     const lift = { ...write, action: "release_hold", expectedRevision: 2, requestId: crypto.randomUUID() };
     expect((await tool(release, "decide_feature_flag", lift)).json().error).toContain("flagOwner");
-    expect((await tool(release, "decide_feature_flag", { ...lift, action: "distribution" })).json().error).toContain("flagOwner");
+    expect((await tool(release, "decide_feature_flag", { ...lift, action: "public" })).json().error).toContain("flagOwner");
+  });
+
+  test("an agent imports a repository's flags and ships one without reading revisions, within its grant", async () => {
+    h = await harness({ demo: true });
+    const repository = "example-org/web";
+    const grant = async (permissions: object) =>
+      connect((await h.call("POST", "/api/tokens", { name: crypto.randomUUID(), permissions, repositories: [repository] })).body.secret);
+    const owner = await grant({ flagOwner: true });
+    const reader = await grant({ release: true });
+    expect((await tool(owner, "list_flag_repositories")).json()).toEqual({ repositories: [] });
+    expect((await tool(reader, "preview_flag_import", { repository })).json().error).toContain("flagOwner");
+    const { sha, changes } = (await tool(owner, "preview_flag_import", { repository })).json();
+    expect(changes).toEqual([{ id: "checkout", name: "One-page checkout", change: "added" }]);
+    expect((await tool(reader, "import_feature_flags", { repository, sha })).json().error).toContain("flagOwner");
+    expect((await tool(owner, "import_feature_flags", { repository, sha })).json().revision).toBe(1);
+    const ship = { repository, featureId: "checkout", action: "public", requestId: "ship" };
+    expect((await tool(owner, "decide_feature_flag", ship)).json().revision).toBe(2);
+    expect((await tool(owner, "decide_feature_flag", ship)).json().revision).toBe(2); // Its answer was lost, so it asks again.
+    expect((await tool(reader, "list_feature_flags", { repository })).json()).toMatchObject({ flags: [{ state: "public" }], builds: { distribution: ["checkout"] } });
+    expect((await tool(reader, "list_flag_repositories")).json()).toEqual({ repositories: [repository] });
   });
 
   test("build preflight reaches scoped MCP callers and prevents an unverified cut", async () => {

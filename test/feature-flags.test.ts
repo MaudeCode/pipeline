@@ -45,7 +45,7 @@ test("the operator can discover flags outside Releases and trace a retired featu
   expect(retired.activity.map((a: any) => a.at)).toEqual([new Date(h.clock.t).toISOString(), first]);
   const token = await h.call("POST", "/api/tokens", { name: "release", permissions: { release: true }, repositories: [web] });
   const headers = { authorization: "Bearer " + token.body.secret };
-  expect((await h.call("GET", path + "/repositories", undefined, headers)).status).toBe(403);
+  expect((await h.call("GET", path + "/repositories", undefined, headers)).body).toEqual({ repositories: [] });
 });
 
 test("the catalog distinguishes unenrolled, missing and inconsistent Git declarations and preserves retired identities", async () => {
@@ -68,7 +68,7 @@ test("the catalog distinguishes unenrolled, missing and inconsistent Git declara
 
 test("an import preview names what the import will do, refuses what it refuses and writes nothing", async () => {
   h = await harness();
-  const preview = async (headers?: Record<string, string>) => h.call("GET", `${path}/import?repository=${api}`, undefined, headers);
+  const preview = async () => h.call("GET", `${path}/import?repository=${api}`);
   expect(await preview()).toMatchObject({ status: 422, body: { error: "No .github/feature-flags.json on the default branch" } });
   const second = { ...feature, id: "notes", name: "Notes" };
   const declare = (features: object[]) => {
@@ -89,8 +89,6 @@ test("an import preview names what the import will do, refuses what it refuses a
   ] });
   await decide("hold", 1, "notes");
   expect(await preview()).toMatchObject({ status: 409, body: { error: expect.stringContaining("notes") } });
-  const token = await h.call("POST", "/api/tokens", { name: "owner", permissions: { flagOwner: true }, repositories: [api] });
-  expect((await preview({ authorization: "Bearer " + token.body.secret })).status).toBe(403);
 });
 
 test("a repository decision changes only future build audiences and never changes another app", async () => {

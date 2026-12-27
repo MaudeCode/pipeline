@@ -353,7 +353,8 @@ export function flagWrite(body: Record<string, unknown>, importing: boolean): Fl
   if (!common) return null;
   const fields = Object.keys({ ...body, reason: "" }).length;
   if (importing) return typeof sha === "string" && FULL_SHA.test(sha) && fields === 5 ? { ...common, action: "import", sha } : null;
-  const choice = FLAG_ACTIONS.find(a => a === action);
+  // The page and `state` say public. Distribution is the same audience under the name builds use.
+  const choice = action === "public" ? "distribution" : FLAG_ACTIONS.find(a => a === action);
   return choice && typeof featureId === "string" && FLAG_ID.test(featureId) && fields === 6 ? { ...common, action: choice, featureId } : null;
 }
 
