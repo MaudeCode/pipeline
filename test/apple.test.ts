@@ -1,8 +1,8 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { app, applePeer, appleEvent, type App } from "./apple-peer";
 import type { Archive } from "../src/builds";
 import { loadConfig } from "../src/config";
-import { harness, MINUTE, POSTGRES, REPOS, TEST_ORIGIN, tickCopies, within, type Harness } from "./harness";
+import { harness, MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, TEST_ORIGIN, tickCopies, within, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -266,12 +266,111 @@ test("note edits bind the snapshot, actor, revision and retry to one app", async
   expect([unknown.status, unknown.body]).toEqual([404, { error: "Not found" }]);
 });
 
+function publicStream(peer?: string, name = "books100", init?: RequestInit, server = h.app) {
+  const req = new Request(TEST_ORIGIN + "/changelog/v1/" + name + "/events", init);
+  return server.fetch(req, { requestIP: () => peer ? { address: peer, port: 1234, family: "IPv4" } : null });
+}
+
+function streamClock(copy?: Harness["app"]) {
+  jest.useFakeTimers();
+  return {
+    [Symbol.dispose]() {
+      copy?.endStreams();
+      h.app.endStreams();
+      jest.useRealTimers();
+    },
+  };
+}
+
+test("public streams share a peer limit across names and release each slot once", async () => {
+  await observe(true);
+  const abort = new AbortController();
+  const peer = "192.0.2.1";
+  using _clock = streamClock();
+  const first = await publicStream(peer, "books100", { signal: abort.signal });
+  const others = await Promise.all(Array.from({ length: 3 }, () => publicStream(peer)));
+  expect([first, ...others].map(r => r.status)).toEqual([200, 200, 200, 200]);
+  const timers = jest.getTimerCount();
+  const refused = await publicStream(peer, "books200", { headers: { forwarded: "for=192.0.2.2", "x-forwarded-for": "192.0.2.2" } });
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get("cache-control")).toBe("no-store");
+  expect(refused.headers.get("retry-after")).toBe("30");
+  expect(await refused.json()).toEqual({ error: "Too many connections" });
+  expect(jest.getTimerCount()).toBe(timers);
+  await first.body!.cancel();
+  expect((await publicStream(peer)).status).toBe(200);
+  abort.abort();
+  expect((await publicStream(peer)).status).toBe(429);
+  const active = new AbortController();
+  await others[0]!.body!.cancel();
+  const replacement = await publicStream(peer, "books200", { signal: active.signal });
+  expect(replacement.status).toBe(200);
+  active.abort();
+  expect((await publicStream(peer)).status).toBe(200);
+  expect((await publicStream(peer)).status).toBe(429);
+});
+
+test("public stream setup failure and shutdown leave capacity for unknown peers", async () => {
+  await observe(true);
+  using _clock = streamClock();
+  const req = new Request(TEST_ORIGIN + "/changelog/v1/books100/events");
+  const failure = spyOn(req.signal, "addEventListener").mockImplementationOnce(() => { throw new Error("setup failed"); });
+  try {
+    expect((await h.app.fetch(req)).status).toBe(503);
+  } finally {
+    failure.mockRestore();
+  }
+  expect(jest.getTimerCount()).toBe(0);
+  for (let i = 0; i < 4; i++) expect((await publicStream()).status).toBe(200);
+  expect((await publicStream(undefined, "books200", { headers: { "x-forwarded-for": "192.0.2.3" } })).status).toBe(429);
+  h.app.endStreams();
+  expect(jest.getTimerCount()).toBe(0);
+  expect((await publicStream()).status).toBe(200);
+});
+
+test("public stream expiry stops heartbeats and reconnects with a conditional refresh", async () => {
+  const { a } = await observe(true);
+  const etag = (await feed(a)).headers.get("etag")!;
+  using _clock = streamClock();
+  const response = await publicStream();
+  jest.advanceTimersByTime(5 * MINUTE - 1);
+  expect(jest.getTimerCount()).toBeGreaterThan(0);
+  jest.advanceTimersByTime(1);
+  expect(jest.getTimerCount()).toBe(0);
+  expect(await within(response.text(), "public stream expiry")).toContain(": ping");
+  const reconnect = await publicStream();
+  h.app.endStreams();
+  expect(await reconnect.text()).toBe("retry: 3000\n\nevent: refresh\ndata: {}\n\n");
+  expect((await feed(a, etag)).status).toBe(304);
+});
+
+test("public stream capacity is local to one app and never interrupts authenticated events", async () => {
+  await observe(true);
+  const copy = await h.start();
+  const token = await h.call("POST", "/api/tokens", { name: "reader", permissions: { read: "own" }, repositories: null });
+  using _clock = streamClock(copy);
+  const full = await Promise.all(Array.from({ length: 32 }, (_, i) => publicStream("192.0.2." + (i + 1))));
+  expect(full.every(r => r.status === 200)).toBe(true);
+  const peer = "192.0.2.33";
+  expect((await publicStream(peer, "books200")).status).toBe(429);
+  expect((await publicStream(peer, "books200", {}, copy)).status).toBe(200);
+  const privateStreams = await Promise.all([OPERATOR_TOKEN, token.body.secret].map(secret =>
+    h.app.fetch(new Request(TEST_ORIGIN + "/api/events", { headers: { authorization: "Bearer " + secret } }))));
+  jest.advanceTimersByTime(5 * MINUTE - 1);
+  expect((await publicStream(peer)).status).toBe(429);
+  jest.advanceTimersByTime(1);
+  expect((await publicStream(peer)).status).toBe(200);
+  await h.createSchedule();
+  h.app.endStreams();
+  for (const response of privateStreams) expect(await response.text()).toContain("event: change");
+});
+
 test("changelog refresh signals carry no private event data and a later beta cannot replace the Store selection", async () => {
   const { a } = await observe(true);
   a.live = a.version;
   await refresh(a);
   await edition(a, "1", 0, [fix]);
-  const response = await h.app.fetch(new Request(TEST_ORIGIN + "/changelog/v1/books100/events"));
+  const response = await publicStream();
   const reader = response.body!.getReader();
   const next = async () => new TextDecoder().decode((await within(reader.read(), "public refresh")).value);
   try {
