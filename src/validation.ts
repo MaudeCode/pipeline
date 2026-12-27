@@ -337,12 +337,18 @@ export function declarations(contents: string): Declaration[] | null {
   return flags;
 }
 
-export function flagWrite(body: Record<string, unknown>, importing: boolean): FlagWrite | null {
-  const { expectedRevision, requestId, sha, featureId, action } = body;
+function editorialChange(body: Record<string, unknown>) {
+  const { expectedRevision, requestId } = body;
   const reason = text(body.reason);
   if (typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
       typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) || !reason || reason.length > 2000) return null;
-  const common = { expectedRevision, requestId, reason };
+  return { expectedRevision, requestId, reason };
+}
+
+export function flagWrite(body: Record<string, unknown>, importing: boolean): FlagWrite | null {
+  const { sha, featureId, action } = body;
+  const common = editorialChange(body);
+  if (!common) return null;
   if (importing) return typeof sha === "string" && FULL_SHA.test(sha) && Object.keys(body).length === 5 ? { ...common, action: "import", sha } : null;
   const choice = FLAG_ACTIONS.find(a => a === action);
   return choice && typeof featureId === "string" && FLAG_ID.test(featureId) && Object.keys(body).length === 6 ? { ...common, action: choice, featureId } : null;
@@ -383,3 +389,37 @@ export function productReceipt(body: Record<string, unknown>) {
   return { ...identity, snapshotId, archiveSha256, exportMethod };
 }
 export type Product = NonNullable<ReturnType<typeof productReceipt>>;
+
+export type NoteEntry = {
+  sourceId: string; featureId?: string; testing?: string; summary?: string; approved: boolean; highlights: string[];
+};
+
+export function noteWrite(body: Record<string, unknown>) {
+  const change = editorialChange(body);
+  const { runId, snapshotId } = body;
+  if (!change || Object.keys(body).length !== 7 || typeof runId !== "string" || !/^[1-9]\d{0,15}$/.test(runId) ||
+      typeof snapshotId !== "string" || !/^[a-f0-9-]{36}$/.test(snapshotId) || !Array.isArray(body.entries) ||
+      body.entries.length > 200 || JSON.stringify(body).length > 128_000) return null;
+  const entries: NoteEntry[] = [];
+  const sources = new Set<string>();
+  const launches = new Set<string>();
+  for (const row of body.entries) {
+    if (!row || typeof row !== "object" || Object.keys(row).some(k => !["sourceId", "featureId", "testing", "summary", "approved", "highlights"].includes(k))) return null;
+    const { sourceId, featureId, testing, summary, approved, highlights = [] } = row;
+    if (typeof sourceId !== "string" || !/^[\w.:-]{1,160}$/.test(sourceId) || sources.has(sourceId) ||
+        (featureId !== undefined && (typeof featureId !== "string" || !FLAG_ID.test(featureId))) ||
+        [testing, summary].some(s => s !== undefined && (typeof s !== "string" || !s.trim() || s.length > 4000)) ||
+        (!testing && !summary) || typeof approved !== "boolean" || (approved && !summary) ||
+        !Array.isArray(highlights) || highlights.length > 20 || new Set(highlights).size !== highlights.length ||
+        highlights.some(id => typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(id)) ||
+        (!approved && highlights.length)) return null;
+    if (featureId && summary) {
+      if (launches.has(featureId)) return null;
+      launches.add(featureId);
+    }
+    sources.add(sourceId);
+    entries.push({ sourceId, featureId, testing, summary, approved, highlights });
+  }
+  return { ...change, runId, snapshotId, entries };
+}
+export type NoteWrite = NonNullable<ReturnType<typeof noteWrite>>;

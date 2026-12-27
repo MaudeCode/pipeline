@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { jwtVerify } from "jose";
+import type { Archive } from "../src/builds";
 import { loadConfig } from "../src/config";
-import { harness, MINUTE, POSTGRES, REPOS, tickCopies, type Harness } from "./harness";
+import { harness, MINUTE, POSTGRES, REPOS, TEST_ORIGIN, tickCopies, within, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -14,7 +15,7 @@ function app(repository: string, appId: string, storefront: string) {
     groupId: "group" + appId, publicLink: "https://testflight.apple.com/join/test" + appId, webhookSecret: "synthetic-secret-" + appId,
   };
   return {
-    config, publicKey, key: { issuerId: "issuer" + appId, keyId: "key" + appId, privateKey: privateKey.export({ format: "pem", type: "pkcs8" }) },
+    config, version: "1.0", publicKey, key: { issuerId: "issuer" + appId, keyId: "key" + appId, privateKey: privateKey.export({ format: "pem", type: "pkcs8" }) },
     group: ["old"], enabled: true, selected: "old", state: "READY_FOR_DISTRIBUTION", live: "1.0", status: 200, reads: 0, selectionNumber: "",
     builds: [
       { id: "old", number: "1", external: "IN_BETA_TESTING", expired: false },
@@ -27,12 +28,17 @@ const link = (type: string, id: string) => ({ data: { type, id } });
 type App = ReturnType<typeof app>;
 
 /** Two Apple accounts. Each accepts only its own token, app, group and storefront. */
-async function observe() {
+async function observe(notes = false) {
   const a = app(REPOS[0], "100", "us");
   const b = app(REPOS[1], "200", "gb");
   b.selected = "new";
   b.group = [];
   const apps = [a, b];
+  if (notes) for (const peer of apps) {
+    peer.version = "1.0.0";
+    peer.live = "";
+    peer.group = [];
+  }
   const fetchApple = async (input: URL | RequestInfo, init?: RequestInit) => {
     if (init?.method && init.method !== "GET") return new Response(null, { status: 405 });
     const url = new URL(String(input));
@@ -66,7 +72,7 @@ async function observe() {
         const b = builds[param("cursor") ? 0 : 1]!;
         return Response.json({
           data: [{ ...build(b), relationships: { preReleaseVersion: link("preReleaseVersions", "v"), buildBetaDetail: link("buildBetaDetails", id(b.id)) } }],
-          included: [resource("preReleaseVersions", "v", { version: "1.0", platform: "IOS" }),
+          included: [resource("preReleaseVersions", "v", { version: peer.version, platform: "IOS" }),
             resource("buildBetaDetails", id(b.id), { internalBuildState: "IN_BETA_TESTING", externalBuildState: b.external })],
           links: { next: param("cursor") ? null : url.href + "&cursor=second" },
         });
@@ -75,7 +81,7 @@ async function observe() {
         const chosen = build(builds.find(b => b.id === peer.selected)!);
         if (peer.selectionNumber) Object.assign(chosen.attributes, { version: peer.selectionNumber });
         return Response.json({
-          data: [{ ...resource("appStoreVersions", "s", { platform: "IOS", versionString: "1.0", appVersionState: peer.state }), relationships: { build: link("builds", chosen.id) } }],
+          data: [{ ...resource("appStoreVersions", "s", { platform: "IOS", versionString: peer.version, appVersionState: peer.state }), relationships: { build: link("builds", chosen.id) } }],
           included: [chosen],
         });
       }
@@ -83,7 +89,7 @@ async function observe() {
     return denied();
   };
   h = await harness({ env: {
-    APPLE_APPS: JSON.stringify(apps.map(p => p.config)),
+    APPLE_APPS: JSON.stringify(apps.map(p => notes ? { ...p.config, changelog: "books" + p.config.appId } : p.config)),
     APPLE_ACCOUNTS: JSON.stringify(Object.fromEntries(apps.map(p => [p.config.account, p.key]))),
   }, fetch: fetchApple as typeof fetch });
   await h.tick();
@@ -212,4 +218,168 @@ test("Xenon uses the US storefront even alongside other accounts and the demo st
   expect(load("us").apple?.[0]?.storefront).toBe("us");
   expect(() => load("gb")).toThrow("APPLE_APPS");
   expect(load("us", "1").apple).toEqual([]);
+});
+
+const notesPath = "/api/release-notes";
+const launch = { sourceId: "private-source", featureId: "reader", testing: "Private reader fix", summary: "Read offline", approved: true, highlights: ["offline"] };
+const fix = { sourceId: "fix", summary: "Faster search", approved: true };
+const feed = (p: App, etag = "") => h.call("GET", "/changelog/v1/books" + p.config.appId, undefined, { authorization: "", "if-none-match": etag });
+const history = async (p: App) => (await h.call("GET", notesPath + "/history?repository=" + p.config.repository)).body;
+const preview = async (p: App, runId: string) => (await h.call("GET", notesPath + "?repository=" + p.config.repository + "&runId=" + runId)).body;
+async function refresh(p: App) {
+  h.clock.advance(MINUTE);
+  await event(p, String(h.clock.now()));
+  await h.tick();
+}
+
+/** Seed at the verified archive boundary. The Apple peer independently controls availability. */
+async function edition(p: App, number: string, expectedRevision: number, entries: object[],
+  { variant = "distribution", included = ["reader"], verified = true, version = p.version }:
+  { variant?: "distribution" | "internalOnly"; included?: string[]; verified?: boolean; version?: string } = {}) {
+  const { repository, appId, bundleId, platform } = p.config;
+  const runId = appId + number;
+  const sha = "a".repeat(40);
+  const at = new Date(h.clock.now()).toISOString();
+  const product = { appId, bundleId, platform, version, number, variant, included, sha };
+  const snapshot: Archive["snapshot"] = {
+    ...product, id: crypto.randomUUID(), repository, runId, revision: 1, repositoryId: appId, reservedAt: at,
+    approvedNotes: "private raw fragment", declared: ["reader"], flags: [], dispatchSha: sha, workflow: "release.yml",
+  };
+  await h.app.store.reserveBuild(snapshot);
+  if (verified) await h.app.store.recordProduct(repository, runId, {
+    ...product, snapshotId: snapshot.id, archiveSha256: "b".repeat(64), verifiedAt: at,
+    exportMethod: variant === "distribution" ? "app-store-connect" : "app-store-connect-internal",
+  });
+  const write = { repository, runId, snapshotId: snapshot.id, entries, expectedRevision, requestId: crypto.randomUUID(), reason: "Private draft" };
+  const result = await h.call("POST", notesPath, write);
+  expect(result.status).toBe(200);
+  return write;
+}
+
+test("a private build's launch reaches beta once and the same Store build keeps its public anchor", async () => {
+  const { a, b } = await observe(true);
+  await edition(a, "1", 0, [launch], { variant: "internalOnly" });
+  const empty = await feed(a);
+  expect(empty.body).toEqual({ schema: 1, versions: [] });
+  expect((await history(a)).publications[0].delta[0].text).toBe(launch.testing);
+  const next = await edition(a, "2", 1, [fix, { sourceId: "pending", summary: "Private draft", approved: false }]);
+  expect((await preview(a, next.runId)).beta.delta.map((n: any) => n.text).sort()).toEqual(["Faster search", "Read offline"]);
+  expect((await feed(a, empty.headers.get("etag")!)).status).toBe(304);
+  a.group = ["old", "new"];
+  for (const build of a.builds) build.external = "IN_BETA_TESTING";
+  await refresh(a);
+  const beta = await feed(a, empty.headers.get("etag")!);
+  expect(beta.status).toBe(200);
+  const selected = beta.body.versions[0];
+  expect(selected).toMatchObject({ version: a.version, number: "2", channel: "beta", releasedAt: new Date(h.clock.now()).toISOString() });
+  expect(selected.history).toHaveLength(1);
+  expect(selected.notes).toContainEqual({ anchor: expect.stringMatching(/^[a-f0-9]{32}$/), text: launch.summary, highlights: ["offline"] });
+  expect(selected.notes).toHaveLength(2);
+  expect((await feed(b)).body.versions).toEqual([]);
+  a.selected = "new";
+  a.live = a.version;
+  await refresh(a);
+  const store = await feed(a, beta.headers.get("etag")!);
+  expect(store.status).toBe(200);
+  expect(store.body.versions[0]).toMatchObject({ channel: "store", number: "2", notes: selected.notes, history: [selected.history[0], expect.objectContaining({ channel: "store" })] });
+  expect(store.text).not.toMatch(/private|reader|snapshot|sourceId|repository|group|token|reason|appleBuildId|100-new/i);
+  await refresh(a);
+  expect((await feed(a, store.headers.get("etag")!)).status).toBe(304);
+  const published = (await history(a)).publications.filter((r: any) => r.channel !== "internal");
+  expect(published.map((r: any) => [r.channel, r.delta.length])).toEqual([["beta", 2], ["store", 0]]);
+});
+
+test("a filtered beta keeps ordinary fixes, later private builds never replace it and Store notes span skipped versions", async () => {
+  const { a } = await observe(true);
+  a.group = ["old"];
+  await refresh(a);
+  await edition(a, "1", 0, [launch, fix], { included: [] });
+  const old = await feed(a);
+  expect(old.body.versions[0].notes.map((n: any) => n.text)).toEqual([fix.summary]);
+  await edition(a, "2", 1, [], { verified: false });
+  a.group = ["new"];
+  a.builds[1]!.external = "IN_BETA_TESTING";
+  await refresh(a);
+  expect((await feed(a, old.headers.get("etag")!)).status).toBe(304);
+  a.version = "3.0.0";
+  a.builds = a.builds.map((b, i) => ({ ...b, id: "later" + i, number: String(i + 3) }));
+  a.selected = "later0";
+  a.live = a.version;
+  a.group = [];
+  await refresh(a);
+  await edition(a, "3", 2, []);
+  const published = (await history(a)).publications.find((r: any) => r.channel === "store");
+  expect(published.delta.map((n: any) => n.text)).toEqual([launch.summary]);
+  expect(published.storeNotes.map((n: any) => n.text)).toEqual([fix.summary, launch.summary]);
+  expect((await feed(a)).body.versions.map((v: any) => v.version)).toEqual(["3.0.0", "1.0.0"]);
+});
+
+test("note edits bind the snapshot, actor, revision and retry to one app", async () => {
+  const { a, b } = await observe(true);
+  const write = await edition(a, "1", 0, [launch], { verified: false });
+  const grant = async (name: string, permissions: object) => {
+    const issued = await h.call("POST", "/api/tokens", { name, permissions, repositories: [a.config.repository] });
+    return { authorization: "Bearer " + issued.body.secret };
+  };
+  const owner = await grant("editor", { flagOwner: true });
+  const release = await grant("publisher", { release: true });
+  const edit = (change = {}, headers = owner) => h.call("POST", notesPath, { ...write, ...change }, headers);
+  expect((await edit({}, release)).status).toBe(403);
+  expect((await edit({ repository: b.config.repository })).status).toBe(404);
+  expect((await edit()).status).toBe(409);
+  const change = { expectedRevision: 1, requestId: crypto.randomUUID(), entries: [{ ...launch, summary: "New copy" }] };
+  expect((await edit({ ...change, snapshotId: crypto.randomUUID() })).status).toBe(409);
+  const result = await edit(change);
+  expect(result.body).toMatchObject({ revision: 2, audit: { actor: expect.stringMatching(/^token:/), snapshotId: write.snapshotId } });
+  expect((await edit(change)).body).toEqual(result.body);
+  expect((await edit({ ...change, requestId: crypto.randomUUID() })).status).toBe(409);
+  expect((await history(a)).edits).toHaveLength(2);
+  expect((await history(b)).edits).toEqual([]);
+  expect((await feed(a)).body.versions).toEqual([]);
+  const unknown = await h.call("GET", "/changelog/v1/private-marker", undefined, { authorization: "" });
+  expect([unknown.status, unknown.body]).toEqual([404, { error: "Not found" }]);
+});
+
+test("changelog refresh signals carry no private event data and a later beta cannot replace the Store selection", async () => {
+  const { a } = await observe(true);
+  a.live = a.version;
+  await refresh(a);
+  await edition(a, "1", 0, [fix]);
+  const response = await h.app.fetch(new Request(TEST_ORIGIN + "/changelog/v1/books100/events"));
+  const reader = response.body!.getReader();
+  const next = async () => new TextDecoder().decode((await within(reader.read(), "public refresh")).value);
+  try {
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect(await next()).toBe("retry: 3000\n\nevent: refresh\ndata: {}\n\n");
+    await edition(a, "2", 1, [launch]);
+    a.group = ["new"];
+    a.builds[1]!.external = "IN_BETA_TESTING";
+    await refresh(a);
+    expect(await next()).toBe("event: refresh\ndata: {}\n\n");
+    const latest = await feed(a);
+    expect(latest.body.versions[0]).toMatchObject({ number: "1", channel: "store", notes: [{ text: fix.summary }],
+      history: [expect.objectContaining({ number: "1" }), expect.objectContaining({ number: "2", channel: "beta" })] });
+    a.status = 503;
+    await refresh(a);
+    expect((await feed(a, latest.headers.get("etag")!)).status).toBe(304);
+  } finally {
+    await reader.cancel();
+  }
+});
+
+test("rebuilds keep installed notes and introduce a newly included flag once per audience", async () => {
+  const { a } = await observe(true);
+  a.group = ["old", "new"];
+  a.builds[1]!.external = "IN_BETA_TESTING";
+  await refresh(a);
+  await edition(a, "1", 0, [fix, launch], { included: [] });
+  const second = await edition(a, "2", 1, []);
+  const result = await preview(a, second.runId);
+  expect(result.internal.delta.map((n: any) => n.text)).toEqual([launch.summary]);
+  expect(result.beta.delta.map((n: any) => n.text)).toEqual([launch.summary]);
+  expect(result.beta.versionNotes.map((n: any) => n.text)).toEqual([fix.summary, launch.summary]);
+  expect((await feed(a)).body.versions[0].history.map((r: any) => r.delta.length)).toEqual([1, 1]);
+  const changed = await h.call("POST", notesPath, { ...second, requestId: crypto.randomUUID(), expectedRevision: 2, entries: [fix] });
+  expect(changed.status).toBe(409);
+  expect((await h.call("POST", notesPath, second)).body.revision).toBe(2);
 });

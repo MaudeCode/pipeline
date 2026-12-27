@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { compareBuilds, type Publication } from "./release-notes";
 import type { AppleApp } from "./config";
 import { buildFlags, type Flag, type Readiness } from "./feature-flags";
 import { formatLocal } from "./cron";
@@ -348,4 +350,22 @@ export function buildView(rows: ReturnType<typeof flagView>[], variant: Paramete
     return { id, availability, hold, state, label, tone, readiness, included: compiled, reason };
   });
   return { variant, declared: flags.map(f => f.id).sort(), included, flags, blocked };
+}
+
+/** The only public serialization, including all nested history. Source IDs and feature decisions stay private. */
+export function changelogView(app: AppleApp, publications: Publication[]) {
+  const publicRows = publications.filter(p => p.channel === "beta" || p.channel === "store").sort(compareBuilds);
+  const notes = (rows: Publication["delta"]) => rows.map(({ sourceId, text, highlights }) => ({
+    anchor: createHash("sha256").update(JSON.stringify([app.appId, sourceId])).digest("hex").slice(0, 32),
+    text, highlights,
+  }));
+  const identity = ({ number, channel, releasedAt }: Publication) => ({ number, channel, releasedAt });
+  const versions = [...Map.groupBy(publicRows, p => p.version)].reverse().map(([version, rows]) => {
+    const selected = rows.findLast(p => p.channel === "store") ?? rows.at(-1)!;
+    return {
+      version, ...identity(selected), notes: notes(selected.versionNotes),
+      history: rows.map(p => ({ ...identity(p), delta: notes(p.delta) })),
+    };
+  });
+  return { schema: 1, versions };
 }

@@ -111,6 +111,30 @@ const TOOLS: Record<string, Tool> = {
     readOnly: true,
   },
   get_run: { route: "GET /api/runs/:id", description: "One workflow run with its jobs and their steps. Needs the runs permission.", ...inRepository },
+  preview_release_notes: {
+    route: "GET /api/release-notes",
+    description: "Preview internal, beta and Store notes for a frozen workflow run. Needs release or flagOwner.",
+    properties: { repository: REPOSITORY, runId: { type: "string" } },
+    required: ["repository", "runId"], readOnly: true,
+  },
+  release_note_history: {
+    route: "GET /api/release-notes/history",
+    description: "Read editorial revisions and confirmed publications. Needs release or flagOwner.",
+    ...repositoryOnly,
+  },
+  edit_release_notes: {
+    route: "POST /api/release-notes",
+    description: "Replace this snapshot's entries. Needs flagOwner. Only approved summaries and highlights can become public. Reuse requestId for an identical retry.",
+    properties: {
+      repository: REPOSITORY, runId: { type: "string" }, snapshotId: { type: "string" }, expectedRevision: { type: "integer", minimum: 0 },
+      reason: { type: "string" }, requestId: { type: "string" },
+      entries: { type: "array", items: { type: "object", additionalProperties: false, required: ["sourceId", "approved"], properties: {
+        sourceId: { type: "string" }, featureId: { type: "string" }, testing: { type: "string" }, summary: { type: "string" },
+        approved: { type: "boolean" }, highlights: { type: "array", items: { type: "string" } },
+      } } },
+    },
+    required: ["repository", "runId", "snapshotId", "entries", "expectedRevision", "reason", "requestId"],
+  },
   list_feature_flags: {
     route: "GET /api/feature-flags",
     description: "Build audiences, feature availability, holds and live prerequisites. Pass revision for a historical snapshot. Needs release or flagOwner.",

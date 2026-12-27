@@ -71,6 +71,10 @@ describe.if(Boolean(POSTGRES))("into Postgres", () => {
     await h.sql("INSERT INTO fixed_answers (repository, kind, key, source, answer) VALUES ('example-org/api', 'tag', 'a' || char(0), 's', '{}')");
     await h.sql("INSERT INTO apple_observers (scope, observation) VALUES ('mobile', '{\"history\":[]}')");
     await h.sql("INSERT INTO build_archives (repository, run_id, app_id, platform, version, build_number, variant, snapshot) VALUES ('example-org/api', '37', '123', 'IOS', '1.0.0', 41, 'internalOnly', '{}')");
+    await h.sql(`INSERT INTO note_editions (scope, revision, repository, run_id, request_id, edition)
+      VALUES ('mobile', 1, 'example-org/api', '37', 'edit-1', '{"snapshotId":"first","reason":"Testing"}')`);
+    await h.sql(`INSERT INTO note_publications (scope, sequence, snapshot_id, channel, publication)
+      VALUES ('mobile', 1, 'first', 'internal', '{"revision":1,"channel":"internal"}')`);
     await h.sql("INSERT INTO rate_limits (installation, ends_at) VALUES (1, 1)");
     await h.sql(`INSERT INTO github_usage (hour, cause, answer, n) WITH RECURSIVE h(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM h WHERE n < 250) SELECT n, 'page', '200', n FROM h`);
     const answers = () => Promise.all([
