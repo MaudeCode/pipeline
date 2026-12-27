@@ -86,11 +86,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       statuses: write
       pull-requests: read
       actions: read
     steps:
-      - uses: MaudeCode/.github/actions/release-freeze@20b180ba0237e316fcc65d83ed4e8f19ac5e16a7 # main
+      - uses: MaudeCode/.github/actions/release-freeze@fb2e3002b0921785a463c2ceb1e20b6d176f731d # main
         with:
           mode: start
 
@@ -142,7 +143,7 @@ jobs:
           echo "bundle=$bundle" >> "$GITHUB_OUTPUT"
           echo "version=${RELEASE_VERSION%%-*}" >> "$GITHUB_OUTPUT"
       - id: number
-        uses: MaudeCode/.github/actions/ios-build-number@4bbc93c8a0c4d2775fb9cbc614ad877a3c7ad3a9
+        uses: MaudeCode/.github/actions/ios-build-number@fb2e3002b0921785a463c2ceb1e20b6d176f731d # main
         with:
           bundle-id: ${{ steps.app.outputs.bundle }}
           version: ${{ steps.app.outputs.version }}
@@ -151,7 +152,7 @@ jobs:
           app-store-connect-issuer-id: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           app-store-connect-private-key: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
       - id: signing
-        uses: MaudeCode/.github/actions/ios-signing@4bbc93c8a0c4d2775fb9cbc614ad877a3c7ad3a9
+        uses: MaudeCode/.github/actions/ios-signing@fb2e3002b0921785a463c2ceb1e20b6d176f731d # main
         with:
           bundle-ids: ${{ steps.app.outputs.bundle }}
           certificate-p12-base64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
@@ -171,7 +172,7 @@ jobs:
             DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
             PROVISIONING_PROFILE_SPECIFIER="$PROFILE" SCHEDULER_HOST="$SCHEDULER_HOST" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD"
-      - uses: MaudeCode/.github/actions/ios-publish@58115f6d0e960898ac7c1c807c6cc8bd2d2279e7
+      - uses: MaudeCode/.github/actions/ios-publish@fb2e3002b0921785a463c2ceb1e20b6d176f731d # main
         with:
           archive: ${{ runner.temp }}/Scheduler.xcarchive
           export-options: ${{ steps.signing.outputs.export-options }}
@@ -295,7 +296,7 @@ jobs:
       contents: write
     steps:
       - name: Tag the released commit
-        uses: MaudeCode/.github/actions/release-tag@7142f8bc63e5e63cdc7d0c4605f3a283de59624c # main
+        uses: MaudeCode/.github/actions/release-tag@fb2e3002b0921785a463c2ceb1e20b6d176f731d # main
         with:
           tag: ${{ needs.preflight.outputs.tag }}
           sha: ${{ needs.preflight.outputs.sha }}
@@ -323,10 +324,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       statuses: write
       pull-requests: read
       actions: read
     steps:
-      - uses: MaudeCode/.github/actions/release-freeze@20b180ba0237e316fcc65d83ed4e8f19ac5e16a7 # main
+      - uses: MaudeCode/.github/actions/release-freeze@fb2e3002b0921785a463c2ceb1e20b6d176f731d # main
         with:
           mode: end

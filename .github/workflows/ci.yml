@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - name: Reject missing client assets in response tests
         run: |
@@ -52,6 +52,16 @@ jobs:
         run: |
           if grep -nE 'DISPATCH_TIMEOUT_SECONDS[[:space:]]*:' test/harness.ts; then
             echo 'Use the configured deadline and advance the test clock after the fake receives the request.'
+            exit 1
+          fi
+      - name: Keep container checks private and wait for scheduler signals
+        run: |
+          if grep -nE 'chmod[[:space:]]+(0?777|a\+rwx)' scripts/container-smoke.sh; then
+            echo 'Run the container as the mount owner.'
+            exit 1
+          fi
+          if sed -n '/^const scenarios[ :]/,$p' scripts/two-copies.ts | grep -E 'await (Bun\.sleep|delay)\('; then
+            echo 'Wait for the observed state with until() in two-copy scenarios.'
             exit 1
           fi
       - run: bun run typecheck
@@ -68,7 +78,7 @@ jobs:
       - *checkout
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - name: Require signals instead of sleeps in browser checks
         run: |
@@ -124,7 +134,7 @@ jobs:
         run: scripts/container-smoke.sh pipeline:local "${{ steps.build.outputs.version }}"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version-file: .bun-version
       - name: Smoke-test the image on Postgres, and two copies of it
         run: scripts/with-postgres.sh scripts/container-smoke.sh pipeline:local "${{ steps.build.outputs.version }}"
       - name: Save the tested release image

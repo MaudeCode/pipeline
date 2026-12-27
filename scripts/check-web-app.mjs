@@ -7,42 +7,63 @@ import { checkDuo } from "./check-duo.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { deliver, harness, OPERATOR_TOKEN } from "../test/harness.ts";
-import { FakeOidc } from "../test/fake-oidc.ts";
+import { deliver, harness, OPERATOR_TOKEN } from "../test/harness";
+import { FakeOidc } from "../test/fake-oidc";
 
 // The project's own playwright-core; PLAYWRIGHT_CORE points at another install, for a machine whose browsers match that one.
+/** @type {typeof import("playwright-core")} */
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_CORE ? pathToFileURL(`${process.env.PLAYWRIGHT_CORE}/index.mjs`).href : "playwright-core");
 const out = process.argv[2] ?? "/tmp/pipeline-web-app";
 mkdirSync(out, { recursive: true });
+/** @type {[number, number][]} */
 const sizes = [[382, 580], [594, 368], [385, 571], [669, 867], [951, 585], [1440, 900]];
+/** @template T @param {T | undefined | null} value */
+function required(value) {
+  assert(value != null, "Expected a value from the demo world or page");
+  return value;
+}
+
+/** @param {import("playwright-core").Locator} locator */
+async function box(locator) {
+  const bounds = await locator.boundingBox();
+  assert(bounds, `Expected ${locator} to be visible`);
+  return bounds;
+}
+
 // Each browser cuts releases and starts deployments in its own copy of the demo world.
 for (const [engine, type] of Object.entries({ chromium, webkit })) {
-  let h;
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => h.app.fetch(req) });
+  /** @type {import("../test/harness").Harness | undefined} */
+  let active;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => required(active).app.fetch(req) });
   const origin = `http://localhost:${server.port}`;
   const idp = await FakeOidc.start();
   try {
-    h = await harness({ realTime: true, demo: true, env: {
+    const h = await harness({ realTime: true, demo: true, env: {
       DISPATCH_TIMEOUT_SECONDS: "10",
       OIDC_ISSUER_URL: idp.issuer, OIDC_CLIENT_ID: idp.clientId, OIDC_CLIENT_SECRET: idp.clientSecret,
       PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "admins",
     } });
+    active = h;
+    const webhookSecret = async () => required(await h.app.store.getWebhook()).secret;
     h.fake.allEventsAt = Infinity; // however long this takes, the App goes on missing events
     const schedule = await h.createSchedule({ name: "Talaria Nightly" });
     const nightly = await h.call("POST", `/api/schedules/${schedule.id}/trigger`);
     const launch = () => type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
     const browser = await launch();
     // The page's last navigations, so a step that gives up says where the page was and how it got there.
-    const trail = [];
+    const trail = /** @type {string[]} */ ([]);
+    /** @param {string} line */
     const went = line => void (trail.push(line) > 12 && trail.shift());
-    let page;
+    /** @type {import("playwright-core").Page | undefined} */
+    let current;
     try {
       const context = await browser.newContext({ isMobile: true, hasTouch: true, colorScheme: "dark" });
-      page = await context.newPage();
+      const page = await context.newPage();
+      current = page;
       page.on("response", response => response.request().isNavigationRequest() && went(`${response.status()} ${response.url()}`));
       page.on("requestfailed", request => request.isNavigationRequest() && went(`failed ${request.url()}: ${request.failure()?.errorText}`));
       const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
-      const errors = [];
+      const errors = /** @type {string[]} */ ([]);
       // Everything that moves into place has arrived: no animation is left but those that run for as long as something loads or runs.
       const atRest = () => page.waitForFunction(() => document.getAnimations().every((a) => a.effect?.getComputedTiming().iterations === Infinity));
       // WebKit reports a request that navigation cut off as a page error ("… due to access control checks"). The
@@ -57,12 +78,14 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await Promise.all([page.waitForURL(origin + "/"), page.getByRole("button", { name: "Sign in", exact: true }).click()]);
       // Every page in the navigation is checked, and every page under a section's tabs, so a new page is covered the day it is added.
       await page.locator(".side nav a").first().waitFor();
-      const paths = await page.locator(".side nav a").evaluateAll(links => links.map(a => a.getAttribute("href")));
+      /** @param {string} selector */
+      const links = async selector => (await page.locator(selector).evaluateAll(nodes => nodes.map(a => a.getAttribute("href")))).map(required);
+      const paths = await links(".side nav a");
       const tabs = paths.length;
       assert(tabs >= 5, "The navigation lists the pages");
       for (const path of paths.slice()) {
         await page.goto(origin + path);
-        for (const sub of await page.locator(".subnav a").evaluateAll(links => links.map(a => a.getAttribute("href")))) if (!paths.includes(sub)) paths.push(sub);
+        for (const sub of await links(".subnav a")) if (!paths.includes(sub)) paths.push(sub);
       }
       // A transient lookup failure preserves the last successful detail and its expanded log.
       await page.goto(origin + "/runs?repository=example-org/api");
@@ -71,12 +94,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       const log = page.locator("#detail pre.log");
       await log.waitFor();
       await log.evaluate(node => node.dataset.kept = "1");
-      const beforeWarning = (await log.boundingBox()).y;
+      const beforeWarning = (await box(log)).y;
       const selectedId = Number(new URL(page.url()).searchParams.get("run"));
-      h.fake.runs.find(run => run.id === selectedId).reads = [h.fake.runUnavailable()];
+      required(h.fake.runs.find(run => run.id === selectedId)).reads = [h.fake.runUnavailable()];
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
       await page.getByText(/Run temporarily unavailable/).first().waitFor();
-      assert.equal((await log.boundingBox()).y, beforeWarning, "a read warning must not move an expanded log");
+      assert.equal((await box(log)).y, beforeWarning, "a read warning must not move an expanded log");
       assert.equal(await page.locator('#detail pre.log[data-kept="1"]').count(), 1, "a temporary failure keeps the log");
       await page.getByRole("button", { name: "Retry run details" }).click();
       await page.getByRole("button", { name: "Retry run details" }).waitFor({ state: "detached" });
@@ -87,16 +110,18 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       try {
         const repository = "example-org/web";
         const [selected, other] = h.fake.runs.filter(r => r.repository === repository);
+        assert(selected && other);
         const connected = runsTab.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
         await runsTab.goto(origin + "/runs?run=" + selected.id);
         await connected;
         await runsTab.locator("#detail .job").first().waitFor();
-        const reads = [];
+        const reads = /** @type {string[]} */ ([]);
         runsTab.on("request", req => {
           const path = new URL(req.url()).pathname;
           if (path.startsWith("/api/runs")) reads.push(path);
         });
-        const hint = async (run, event = "workflow_run") => deliver(h, (await h.app.store.getWebhook()).secret, event, h.fake.webhookPayload(event, run));
+        /** @param {import("../src/fake-github").FakeRun} run @param {"workflow_run"|"workflow_job"} event */
+        const hint = async (run, event = "workflow_run") => deliver(h, await webhookSecret(), event, h.fake.webhookPayload(event, run));
         const listed = runsTab.waitForResponse(r => new URL(r.url()).pathname === "/api/runs");
         await hint(other);
         await listed;
@@ -128,6 +153,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }
         // An open Releases page reads a release again for its own runs, and nothing for a job.
         const release = h.fake.runs.find(r => r.repository === repository && r.workflow === "release.yml");
+        assert(release);
         const streaming = runsTab.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
         await runsTab.goto(origin + "/releases?repository=" + repository);
         await streaming;
@@ -135,10 +161,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // Opened after the page's own stream, so what this one hears the page has heard.
         const heard = await runsTab.evaluateHandle(() => new Promise(open => {
           const stream = new EventSource("/api/events?scoped=1");
-          const job = new Promise(done => stream.addEventListener("change", e => JSON.parse(e.data).changes.some(c => c.resource === "run") && (stream.close(), done())));
+          const job = new Promise(done => stream.addEventListener("change", e => JSON.parse(e.data).changes.some((/** @type {{resource: string}} */ c) => c.resource === "run") && (stream.close(), done(undefined))));
           stream.addEventListener("sync", () => open({ job }));
         }));
-        const asked = [];
+        const asked = /** @type {string[]} */ ([]);
         runsTab.on("request", req => {
           const url = new URL(req.url());
           if (url.pathname.startsWith("/api/")) asked.push(url.pathname + url.search);
@@ -152,7 +178,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A push is on the open page from its delivery alone.
         const message = `chore: pushed for ${engine}`;
         h.fake.commit(repository, message);
-        await deliver(h, (await h.app.store.getWebhook()).secret, "push", h.fake.refPayload("push", repository, "branch", "main"));
+        await deliver(h, await webhookSecret(), "push", h.fake.refPayload("push", repository, "branch", "main"));
         await runsTab.locator("#d-commits li", { hasText: message }).waitFor();
         assert.equal(asked.length, 2, "a push reads the release once");
       } finally {
@@ -167,12 +193,13 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await idle.clock.pauseAt(new Date(clock + 5_000));
         await idle.route("**/api/events*", () => {});
         await idle.addInitScript(() => {
-          const fetch = window.fetch;
           window.listReads = 0;
-          window.fetch = (...args) => {
-            if (String(args[0]).startsWith("/api/runs?")) window.listReads++;
-            return fetch(...args);
-          };
+          window.fetch = new Proxy(window.fetch, {
+            apply(target, receiver, args) {
+              if (String(args[0]).startsWith("/api/runs?")) window.listReads++;
+              return Reflect.apply(target, receiver, args);
+            },
+          });
         });
         await idle.goto(origin + "/runs?repository=" + repository);
         await idle.locator("#runs-empty").waitFor();
@@ -207,7 +234,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       // A second tab uses the real stream. A schedule change is a delivery barrier for the preceding token write.
       const live = await context.newPage();
       try {
-        const reads = [];
+        const reads = /** @type {string[]} */ ([]);
         live.on("request", request => {
           if (new URL(request.url()).pathname === "/api/schedules") reads.push(request.url());
         });
@@ -255,7 +282,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
 
         // Abort a pending refresh, then deliver both return signals for the same restored page.
         await live.getByRole("link").filter({ hasText: schedule.name }).waitFor();
-        const held = Promise.withResolvers();
+        const held = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
         await live.route("**/api/schedules", route => held.resolve(route), { times: 1 });
         await live.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
         const interrupted = await held.promise;
@@ -279,11 +306,12 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await live.goto(origin + "/releases?repository=acme-labs/site");
         await live.locator("#cut-button:not([disabled])").waitFor();
         await live.locator("#release-list a", { hasText: "v0.4.0" }).waitFor();
-        const releasesRead = [];
+        const releasesRead = /** @type {(string | null)[]} */ ([]);
         live.on("request", request => {
           const url = new URL(request.url());
           if (url.pathname === "/api/releases") releasesRead.push(url.searchParams.get("repository"));
         });
+        /** @param {number | null} patchAfterDays */
         const patch = patchAfterDays => h.call("PUT", "/api/release-repositories?repository=acme-labs/cli", { patchAfterDays });
         const marker = live.locator('#release-list .mark[title="Automatic patch after 35 days"]');
         await patch(35);
@@ -306,7 +334,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(origin + "/?schedule=" + schedule.id);
       await page.locator("#detail .timeline li:not(.skeleton)").first().waitFor();
-      const detailReads = [];
+      const detailReads = /** @type {string[]} */ ([]);
+      /** @param {import("playwright-core").Request} request */
       const watchDetail = request => {
         const path = new URL(request.url()).pathname;
         if (path === "/api/cron-preview" || path === "/api/occurrences") detailReads.push(path);
@@ -344,7 +373,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           }
           await route.fulfill({ contentType: "application/json", ...responses.get(url) });
         });
-        const held = Promise.withResolvers();
+        const held = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
         await batch.route("**/api/releases?repository=example-org%2Fweb", route => held.resolve(route), { times: 1 });
         await batch.goto(origin + "/releases?repository=example-org/api");
         const slow = await held.promise;
@@ -352,6 +381,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         const selected = batch.locator('#release-list [aria-current="true"]');
         await selected.evaluate(a => a.dataset.kept = "1");
         assert.equal(await batch.evaluate(() => window.releaseWrites), 0, "partial batches never overwrite the cache");
+        /** @param {number | null} patchAfterDays */
         const patchWeb = patchAfterDays => h.call("PUT", "/api/release-repositories?repository=example-org/web", { patchAfterDays });
         await patchWeb(35);
         await slow.fallback();
@@ -380,8 +410,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.locator("#history-q").fill("nightly");
       assert.deepEqual([obsolete > 0, await page.locator("#history .error").count()], [true, 1], "history never leaves a non-pending filter on skeletons");
       await page.keyboard.press("Escape");
+      /** @param {string} selector */
       const retainedAfterRefresh = selector => page.evaluate(async selector => {
-        const entry = document.querySelector('script[type="module"]').src;
+        const script = document.querySelector('script[type="module"]');
+        if (!(script instanceof HTMLScriptElement)) throw new Error("Missing page module");
+        const entry = script.src;
         const { refresh } = await import(new URL("./lib/api.js", entry).href);
         const row = document.querySelector(selector);
         const option = document.querySelector(".popover-panel select option");
@@ -389,7 +422,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         return [row === document.querySelector(selector), option === document.querySelector(".popover-panel select option")];
       }, selector);
       // Wait for the page load promise itself so a late network response cannot mask a redraw.
-      for (const [path, selector] of [["/", "#schedule-list li a"], ["/tokens", "#token-list li a"], ["/history", "#history .timeline li"]]) {
+      for (const [path, selector] of /** @type {const} */ ([["/", "#schedule-list li a"], ["/tokens", "#token-list li a"], ["/history", "#history .timeline li"]])) {
         await page.goto(origin + path);
         await page.locator(selector).first().waitFor();
         const retained = await retainedAfterRefresh(selector);
@@ -412,8 +445,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.setViewportSize({ width: 382, height: 580 });
       await Promise.all([page.waitForResponse(r => new URL(r.url()).pathname === "/api/runs"), page.goto(origin + "/runs?repository=example-org/api")]);
       const row = page.locator("#run-list a", { hasText: "CI on main" }).first();
-      const runPath = "/api/runs/" + new URL(await row.getAttribute("href"), origin).searchParams.get("run");
-      const runReads = [];
+      const runPath = "/api/runs/" + new URL(required(await row.getAttribute("href")), origin).searchParams.get("run");
+      const runReads = /** @type {string[]} */ ([]);
+      /** @param {import("playwright-core").Request} r */
       const record = r => {
         const path = new URL(r.url()).pathname;
         if (path.startsWith("/api/runs")) runReads.push(path);
@@ -439,21 +473,27 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await page.goto(origin + path);
           const label = page.locator('nav [aria-current="page"] span');
           assert(await label.isVisible(), `${engine} ${width} ${path}: current page must have a visible label`);
-          const geometry = await page.evaluate(() => ({
-            width: document.documentElement.scrollWidth,
-            viewport: innerWidth,
-            bar: document.querySelector(".side").getBoundingClientRect().height,
-            control: document.querySelector("nav a").getBoundingClientRect().height,
-            navFits: document.querySelector(".side nav").scrollWidth <= document.querySelector(".side nav").clientWidth,
-            pageScrolls: document.documentElement.scrollHeight > innerHeight,
-            sideScrolls: (({ scrollWidth, clientWidth, scrollHeight, clientHeight }) => scrollWidth > clientWidth || scrollHeight > clientHeight)(document.querySelector(".side")),
-          }));
+          const geometry = await page.evaluate(() => {
+            const side = document.querySelector(".side");
+            const nav = document.querySelector(".side nav");
+            const link = document.querySelector("nav a");
+            if (!side || !nav || !link) throw new Error("Missing page navigation");
+            return {
+              width: document.documentElement.scrollWidth,
+              viewport: innerWidth,
+              bar: side.getBoundingClientRect().height,
+              control: link.getBoundingClientRect().height,
+              navFits: nav.scrollWidth <= nav.clientWidth,
+              pageScrolls: document.documentElement.scrollHeight > innerHeight,
+              sideScrolls: side.scrollWidth > side.clientWidth || side.scrollHeight > side.clientHeight,
+            };
+          });
           // The window is a fixed frame: its panes scroll, so the page itself has nothing to scroll and can't carry the navigation with it.
           assert(!geometry.pageScrolls, `${engine} ${width} ${path}: the page scrolls; its panes should`);
           assert(!geometry.sideScrolls, `${engine} ${width} ${path}: the navigation holds more than fits it`);
           {
             // Scrolled to the end, the navigation is where it was and the last thing on the page is clear of it.
-            const before = await page.locator(".side").boundingBox();
+            const before = await box(page.locator(".side"));
             const last = await page.evaluate(() => {
               const panes = [...document.querySelectorAll("main, .list-pane, .detail-pane")].filter((el) => el.checkVisibility());
               for (const pane of panes) pane.scrollTo(0, pane.scrollHeight);
@@ -461,7 +501,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
               for (const pane of panes) pane.scrollTo(0, 0);
               return bottom;
             });
-            assert.deepEqual(await page.locator(".side").boundingBox(), before, `${engine} ${width} ${path}: scrolling moved the navigation`);
+            assert.deepEqual(await box(page.locator(".side")), before, `${engine} ${width} ${path}: scrolling moved the navigation`);
             if (width <= 640 || height <= 480) assert(last <= before.y + 1, `${engine} ${width} ${path}: the end of the page is under the tab bar (${last} past ${before.y})`);
           }
           assert(geometry.navFits, `${engine} ${width} ${path}: navigation overflows its bar`);
@@ -469,7 +509,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           // Too narrow or too short for a sidebar, the pages are a tab bar at the bottom edge, every label showing and
           // its icons a size a thumb finds. Everything else, a foldable's inner display included, has the sidebar.
           const tabBar = width <= 640 || height <= 480;
-          const bar = await page.locator(".side").boundingBox();
+          const bar = await box(page.locator(".side"));
           if (tabBar) {
             assert(geometry.bar <= geometry.control + 20, `${engine} ${width} ${path}: enlarged navigation bar`);
             assert(Math.abs(bar.y + bar.height - height) <= 1, `${engine} ${width} ${path}: the tab bar sits at the bottom edge (${bar.y + bar.height} of ${height})`);
@@ -486,28 +526,28 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           if (cdp && tabBar) {
             // The browser owns the safe content viewport. Raw insets must not pad it a second time.
             await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 80, right: 84, bottom: 34, left: 0 } });
-            const insetBar = await page.locator(".side").boundingBox();
-            assert.equal(insetBar?.height, geometry.bar, `${width} ${path}: reported insets enlarged navigation`);
-            assert.equal(insetBar?.y, bar.y, `${width} ${path}: reported insets moved navigation`);
+            const insetBar = await box(page.locator(".side"));
+            assert.equal(insetBar.height, geometry.bar, `${width} ${path}: reported insets enlarged navigation`);
+            assert.equal(insetBar.y, bar.y, `${width} ${path}: reported insets moved navigation`);
             await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, right: 0, bottom: 0, left: 0 } });
           }
           if (path === "/runs") {
             // Runs of every repository; the one filter button holds the search box and the repository picker.
             await page.locator("#run-list a", { hasText: "example-org/web" }).first().waitFor();
             // A run on a long branch name keeps its own name readable: the row's right side never crowds it out.
-            const squeezed = await page.locator("#run-list a").evaluateAll(rows => rows.filter(a => a.querySelector(".name").getBoundingClientRect().width < 60 || a.scrollWidth > a.clientWidth).length);
+            const squeezed = await page.locator("#run-list a").evaluateAll(rows => rows.filter(a => (a.querySelector(".name")?.getBoundingClientRect().width ?? 0) < 60 || a.scrollWidth > a.clientWidth).length);
             assert.equal(squeezed, 0, `${engine} ${width}: every run's name has room`);
             // A row is two lines whatever it holds, the long branch name included.
             const heights = await page.locator("#run-list a").evaluateAll(rows => [...new Set(rows.map(a => Math.round(a.getBoundingClientRect().height)))]);
             assert.equal(heights.length, 1, `${engine} ${width}: a run's row grew past its two lines (${heights})`);
-            const listTop = (await page.locator("#run-list").boundingBox()).y;
+            const listTop = (await box(page.locator("#run-list"))).y;
             await page.locator("#run-filter-button").click();
-            const panel = await page.locator("#run-filters").boundingBox();
-            assert(panel && panel.x >= 0 && panel.x + panel.width <= width, `${engine} ${width}: the filter panel is on screen`);
-            assert.equal((await page.locator("#run-list").boundingBox()).y, listTop, `${engine} ${width}: opening the filters moves nothing`);
+            const panel = await box(page.locator("#run-filters"));
+            assert(panel.x >= 0 && panel.x + panel.width <= width, `${engine} ${width}: the filter panel is on screen`);
+            assert.equal((await box(page.locator("#run-list"))).y, listTop, `${engine} ${width}: opening the filters moves nothing`);
             const listed = await page.locator("#run-list a").count();
             await page.locator("#run-q").fill("failure");
-            const found = await page.locator("#run-list a").evaluateAll(rows => rows.map(a => a.title));
+            const found = await page.locator("#run-list a").evaluateAll(rows => rows.map(a => a.getAttribute("title") ?? ""));
             assert(found.length > 0 && found.length < listed && found.every(title => /failure/i.test(title)), `${engine} ${width}: the search box narrows the runs`);
             assert(await page.locator("#run-filter-button.active").count(), `${engine} ${width}: the button shows a filter is on`);
             await page.locator("#run-q").fill("");
@@ -551,7 +591,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.equal(tall, 0, `${engine} ${width}: a dispatch's row is taller than two lines`);
             // The count of dispatches waiting for review is the way to them.
             const every = await page.locator("#history .timeline li").count();
-            const historyReads = [];
+            const historyReads = /** @type {string[]} */ ([]);
+            /** @param {import("playwright-core").Request} req */
             const observeHistory = req => {
               const path = new URL(req.url()).pathname;
               if (["/api/schedules", "/api/occurrences"].includes(path)) historyReads.push(path);
@@ -582,7 +623,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             await page.screenshot({ path: `${out}/${engine}-${width}-history-filtered.png`, fullPage: true });
             await page.locator(".filter-chips .chip").click();
             await page.waitForFunction((all) => document.querySelectorAll("#history .timeline li").length === all, rows);
-            assert.match(await page.locator("#history .state a").first().getAttribute("href"), /^\/runs\?repository=/, "History opens runs in the site");
+            assert.match(required(await page.locator("#history .state a").first().getAttribute("href")), /^\/runs\?repository=/, "History opens runs in the site");
             continue;
           }
           if (path === "/releases") {
@@ -598,8 +639,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert.equal(await page.locator("#cut-button").textContent(), `Cut ${await page.locator(`code[data-tag="${bump}"]`).textContent()}`, `${engine} ${width}: the suggested bump is the default`);
             await page.locator("#f-tag").fill("v1.5.0-rc.1");
             assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.5.0-rc.1", `${engine} ${width}: typing a version chooses Custom`);
-            const cutButton = await page.locator("#cut-button").boundingBox();
-            assert(cutButton && cutButton.x + cutButton.width <= width, `${engine} ${width}: cut button off screen`);
+            const cutButton = await box(page.locator("#cut-button"));
+            assert(cutButton.x + cutButton.width <= width, `${engine} ${width}: cut button off screen`);
             assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${engine} ${width} /releases: release detail overflows`);
             await page.evaluate(() => scrollTo(0, 0));
             // Choosing from the list fades the panes; the picture is of the page once that has ended.
@@ -630,7 +671,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             await page.screenshot({ path: `${out}/${engine}-${width}-rebuild.png` });
             await page.locator("#ask .actions button", { hasText: "Cancel" }).click();
             // Hosted repositories: staging ahead of production offers its commit, production on staging's commit offers nothing, and a commit CI failed on says so.
-            for (const [repository, offered, blocked] of [["acme-labs/site", 1, 0], ["example-org/web", 0, 0], ["acme-labs/cli", 0, 1]]) {
+            for (const [repository, offered, blocked] of /** @type {const} */ ([["acme-labs/site", 1, 0], ["example-org/web", 0, 0], ["acme-labs/cli", 0, 1]])) {
               await page.goto(origin + "/releases?repository=" + repository);
               const deployment = page.locator("#d-deployment");
               await deployment.getByRole("heading", { name: "Deployment" }).waitFor();
@@ -651,8 +692,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             await page.screenshot({ path: `${out}/${engine}-${width}-release-patch-on.png`, fullPage: true });
             await page.locator('#d-head button[aria-label="Automatic patch after 80 days"]').click();
             assert.equal(await page.locator("#f-patch-days").inputValue(), "80", `${engine} ${width}: the dialog holds the days set`);
-            const patcher = await page.locator("#patcher").boundingBox();
-            assert(patcher && patcher.x >= 0 && patcher.x + patcher.width <= width, `${engine} ${width}: automatic patch dialog off screen`);
+            const patcher = await box(page.locator("#patcher"));
+            assert(patcher.x >= 0 && patcher.x + patcher.width <= width, `${engine} ${width}: automatic patch dialog off screen`);
             await page.screenshot({ path: `${out}/${engine}-${width}-release-patch.png` });
             await page.keyboard.press("Escape");
             // The filter narrows the list to the repositories with an automatic patch release.
@@ -677,8 +718,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             await page.locator("#run-list a").filter({ hasText: "CI" }).click();
             // A failed job is open and the passing one folded to its line; the tally says how they stand.
             await page.locator("#detail .job").first().waitFor();
-            assert.deepEqual(await page.locator("#detail .job").evaluateAll(jobs => jobs.map(j => [j.querySelector("strong").textContent, j.open])), [["build", true], ["lint", false]], `${engine} ${width}: a failed job opens by itself`);
-            assert.match(await page.locator("#detail .block-head .muted").first().textContent(), /2 of 2 done · 1 failed/, `${engine} ${width}: the jobs' tally`);
+            assert.deepEqual(await page.locator("#detail .job").evaluateAll(jobs => jobs.map(j => [j.querySelector("strong")?.textContent, j instanceof HTMLDetailsElement && j.open])), [["build", true], ["lint", false]], `${engine} ${width}: a failed job opens by itself`);
+            assert.match(required(await page.locator("#detail .block-head .muted").first().textContent()), /2 of 2 done · 1 failed/, `${engine} ${width}: the jobs' tally`);
             await page.locator("#detail .job", { hasText: "lint" }).locator("summary strong").click();
             assert.equal(await page.locator("#detail .job[open]").count(), 2, `${engine} ${width}: a job opens to its steps`);
             await page.locator("#detail .job", { hasText: "build" }).getByRole("button", { name: "Show log" }).click();
@@ -698,6 +739,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             // Each event's state as GitHub gives it: missing ones say what is late and link to where they are turned on; no answer is no warning.
             const events = page.locator("#w-events");
             const all = h.fake.appEvents;
+            /** @param {string} state @param {string} text */
             const show = async (state, text) => {
               if (state !== "missing") await page.goto(origin + path);
               await events.getByText(text).first().waitFor();
@@ -730,7 +772,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
               await page.locator("#schedule-list a").first().click();
               await page.locator("#detail .timeline li:not(.skeleton)").first().waitFor();
               assert(await page.locator(".detail-pane").evaluate(el => (el.scrollTo(0, el.scrollHeight), el.scrollTop > 0)), `${engine} ${width}: the schedule detail is long enough to scroll`);
-              assert.equal((await page.locator(".detail-bar").boundingBox()).y, 0, `${engine} ${width}: the detail's actions scrolled away`);
+              assert.equal((await box(page.locator(".detail-bar"))).y, 0, `${engine} ${width}: the detail's actions scrolled away`);
               // A question closes on a tap outside it, as Cancel does; an editor someone has typed into stays.
               await page.locator('.detail-bar button[aria-label="Delete"]').click();
               await page.locator("#ask[open]").waitFor();
@@ -740,10 +782,10 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
               await page.locator("#new-schedule").click();
               await page.locator("#f-name").fill("Typed");
               await page.mouse.click(2, 2);
-              assert(await page.locator("#editor").evaluate(el => el.open), `${engine} ${width}: a tap outside closed an editor someone had typed into`);
+              assert(await page.locator("#editor").evaluate(el => el instanceof HTMLDialogElement && el.open), `${engine} ${width}: a tap outside closed an editor someone had typed into`);
               await page.locator("#editor .dialog-head button").first().click();
               // A foldable opened on the list: the window is now wide with nothing chosen, and shows the first schedule as a wide one does from the start.
-              const first = await page.locator("#schedule-list .name").first().textContent();
+              const first = required(await page.locator("#schedule-list .name").first().textContent());
               await page.setViewportSize({ width: 951, height: 585 });
               await page.locator("#detail h2", { hasText: first }).waitFor();
               await page.setViewportSize({ width, height });
@@ -758,7 +800,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
               assert.deepEqual([await toggle.getAttribute("aria-label"), await drawn()], ["Collapse sidebar", "#i-panel-left-close"], `${engine} ${width}: the open sidebar's button folds it`);
               await page.reload();
               await page.locator("#schedule-list a").first().waitFor();
-              assert.equal((await page.locator(".side").boundingBox()).width, 224, `${engine} ${width}: the sidebar's state outlives a reload`);
+              assert.equal((await box(page.locator(".side"))).width, 224, `${engine} ${width}: the sidebar's state outlives a reload`);
               assert(await page.locator(".side").evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight) && await page.locator(".session .who").isVisible(), `${engine} ${width}: the open sidebar holds more than fits it`);
               assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${engine} ${width}: the open sidebar pushes the page off screen`);
               await toggle.click();
@@ -767,8 +809,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
               // The choice was this step's own; the widths after it start from none.
               await page.evaluate(() => localStorage.removeItem("side"));
               // The edge between the panes resizes the list, this browser remembers the width, and a double tap resets it.
-              const listWidth = async () => (await page.locator(".list-pane").boundingBox()).width;
-              const [was, grip] = [await listWidth(), await page.locator(".grip").boundingBox()];
+              const listWidth = async () => (await box(page.locator(".list-pane"))).width;
+              const [was, grip] = [await listWidth(), await box(page.locator(".grip"))];
               await page.mouse.move(grip.x + grip.width / 2, grip.y + 100);
               await page.mouse.down();
               await page.mouse.move(grip.x + grip.width / 2 + 80, grip.y + 100, { steps: 4 });
@@ -785,7 +827,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
               const detail = page.locator(".detail-pane");
               const title = await detail.locator("h2").first().textContent();
               assert(await detail.evaluate(el => (el.scrollTo(0, el.scrollHeight), el.scrollTop > 0)), `${engine} ${width}: the schedule detail is long enough to scroll`);
-              assert.equal((await page.locator(".detail-head").boundingBox()).y, 0, `${engine} ${width}: the detail's bar scrolled away`);
+              assert.equal((await box(page.locator(".detail-head"))).y, 0, `${engine} ${width}: the detail's bar scrolled away`);
               await page.locator("#schedule-list a:not([aria-current])").first().click();
               await page.waitForFunction((was) => document.querySelector(".detail-pane h2")?.textContent !== was, title);
               assert.equal(await detail.evaluate(el => el.scrollTop), 0, `${engine} ${width}: a newly chosen schedule opens at its top`);
@@ -796,8 +838,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await atRest();
           // An editor opens ready to type its first field; only a dialog with no field to ask puts focus on its title.
           assert.equal(await page.evaluate(() => document.activeElement?.id), "f-name", `${engine} ${width} ${path}: the editor opens with focus on its name`);
-          const footer = await page.locator("#editor .actions").boundingBox();
-          assert(footer && footer.y >= 0 && footer.y + footer.height <= height, `${engine} ${width} ${path}: editor footer outside viewport`);
+          const footer = await box(page.locator("#editor .actions"));
+          assert(footer.y >= 0 && footer.y + footer.height <= height, `${engine} ${width} ${path}: editor footer outside viewport`);
           assert(await page.locator("#editor .dialog-body").evaluate(el => el.clientHeight > 0), "Editor body must remain scrollable");
           assert(await page.locator("#editor .dialog-body").evaluate(el => el.scrollWidth <= el.clientWidth), "Editor fields must fit without horizontal scrolling");
           if (width === 594) await page.screenshot({ path: `${out}/${engine}-landscape-${path === "/" ? "schedule" : "token"}-editor.png` });
@@ -818,7 +860,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // The demo Nightly would otherwise finish mid-poll and legitimately replace the list.
         h.fake.completeRun(nightly.body.occurrence.latestAttempt.run.id);
         await startWithoutSnapshots();
-        const emptyStates = () => page.evaluate(() => [...document.querySelectorAll("#runs-empty, #releases-empty")].filter((e) => !e.hidden).length);
+        const emptyStates = () => page.evaluate(() => [...document.querySelectorAll("#runs-empty, #releases-empty")].filter((e) => !e.hasAttribute("hidden")).length);
         await page.goto(origin + "/releases?repository=example-org/api", { waitUntil: "commit" });
         await page.locator("#release-list a").first().waitFor();
         assert((await page.locator("#release-list a").count()) > 1 && (await page.locator(".bone").count()) > 3, `${engine}: the first visit lists the repositories with placeholders for what GitHub has yet to say`);
@@ -843,7 +885,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         assert(response.ok() && retained, `${engine}: an unchanged list is not rebuilt`);
         const release = h.fake.holdAnswers();
         try {
-          for (const [path, content] of [["/releases?repository=example-org/api", "#d-runs a"], ["/runs?repository=example-org/api", "#run-list a"]]) {
+          for (const [path, content] of /** @type {const} */ ([["/releases?repository=example-org/api", "#d-runs a"], ["/runs?repository=example-org/api", "#run-list a"]])) {
             const answered = h.fake.requests.length;
             await page.goto(origin + path, { waitUntil: "commit" });
             await page.locator(content).first().waitFor();
@@ -854,23 +896,33 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         }
         await page.locator("#detail .job").first().waitFor();
         // The page's copy and the browser's can each be the newer one. Whichever GitHub was asked for later is painted.
+        /** @param {string} path */
         const embeddedView = path => page.evaluate(async path => {
           const html = new DOMParser().parseFromString(await (await fetch(path)).text(), "text/html");
-          return JSON.parse(html.getElementById("first-view").textContent);
+          return JSON.parse(html.getElementById("first-view")?.textContent ?? "");
         }, path);
         // The page's own read stays unanswered: the server would answer it from its saved copy, over what was painted.
         const reads = /\/api\/(releases|runs)\?/;
         await page.route(reads, () => {});
-        for (const [path, key, content, copy] of [
-          ["/releases?repository=example-org/api", "releases.views", "#d-hero .big", (known, checkedAt) => ({ "example-org/api": { ...known["example-org/api"], checkedAt, latest: { ...known["example-org/api"].latest, tag: "v9.9.9" } } })],
-          ["/runs?repository=example-org/api", "runs.view", "#run-list a .name", (known, checkedAt) => ({ ...known, repository: "example-org/api", checkedAt, runs: known.runs.map(r => ({ ...r, workflow: "v9.9.9" })) })],
-        ]) {
-          for (const [age, hours] of [["newer", 1], ["older", -1]]) {
+        /** @param {Record<"example-org/api", {latest: object}>} known @param {string} checkedAt */
+        const releaseCopy = (known, checkedAt) => {
+          const api = known["example-org/api"];
+          return { "example-org/api": { ...api, checkedAt, latest: { ...api.latest, tag: "v9.9.9" } } };
+        };
+        /** @param {{runs: object[]}} known @param {string} checkedAt */
+        const runsCopy = (known, checkedAt) => ({
+          ...known, repository: "example-org/api", checkedAt, runs: known.runs.map(r => ({ ...r, workflow: "v9.9.9" })),
+        });
+        for (const [path, key, content, copy] of /** @type {const} */ ([
+          ["/releases?repository=example-org/api", "releases.views", "#d-hero .big", releaseCopy],
+          ["/runs?repository=example-org/api", "runs.view", "#run-list a .name", runsCopy],
+        ])) {
+          for (const [age, hours] of /** @type {const} */ ([["newer", 1], ["older", -1]])) {
             // Tokens keeps neither copy, so nothing rewrites the one put there.
             await page.goto(origin + "/tokens");
             const { version, known } = await embeddedView(path);
             const answer = copy(known, new Date(Date.now() + hours * 3_600_000).toISOString());
-            await page.evaluate(([key, value]) => localStorage.setItem(key, value), [key, JSON.stringify({ build: String(version), answer })]);
+            await page.evaluate(({ key, value }) => localStorage.setItem(key, value), { key, value: JSON.stringify({ build: String(version), answer }) });
             await page.goto(origin + path, { waitUntil: "commit" });
             const painted = await page.locator(content).first().textContent({ timeout: 3_000 });
             assert.equal(painted === "v9.9.9", age === "newer", `${engine} ${path}: the browser's ${age} copy, painted ${painted}`);
@@ -880,17 +932,17 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // What the browser kept can go stale: an answer in a shape this build no longer draws, and a list of
         // repositories that has since changed. Both are replaced, and neither leaves the page stuck or showing an error.
         await page.evaluate(() => {
-          const build = JSON.parse(document.getElementById("first-view").textContent).version;
+          const build = JSON.parse(document.getElementById("first-view")?.textContent ?? "").version;
           localStorage.setItem("releases.views", JSON.stringify({ build, answer: { "example-org/api": { latest: { tag: "v9.9.9" } } } }));
           localStorage.setItem("repositories", JSON.stringify({ build, answer: ["gone-org/gone"] }));
         });
         await startWithoutSnapshots();
         await page.goto(origin + "/releases?repository=example-org/api");
         await page.locator("#d-runs a").first().waitFor();
-        assert.match(await page.locator("#d-hero .big").textContent(), /^v1\.[45]\.\d$/, `${engine}: a kept answer that no longer fits is replaced, not shown`);
+        assert.match(required(await page.locator("#d-hero .big").textContent()), /^v1\.[45]\.\d$/, `${engine}: a kept answer that no longer fits is replaced, not shown`);
         await page.goto(origin + "/runs");
         await page.locator("#run-list a").first().waitFor();
-        await page.waitForFunction(() => [...document.querySelectorAll("#run-repository option")].some((o) => o.value === "example-org/api"));
+        await page.waitForFunction(() => [...document.querySelectorAll("#run-repository option")].some((o) => o instanceof HTMLOptionElement && o.value === "example-org/api"));
         assert.equal(await page.locator("#status:popover-open").count(), 0, `${engine}: a kept repository list that is out of date is replaced without an error`);
         h.fake.latencyMs = 0;
         console.log(`${engine}: slow GitHub shows placeholders, then content; return visits paint at once`);
@@ -902,7 +954,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.locator("#cut-button:not([disabled])", { hasText: "Cut v0.8.1" }).waitFor();
         await page.locator(".versions label", { hasText: "Major" }).click();
         h.fake.commit("example-org/mobile", "feat: a new screen");
-        await deliver(h, (await h.app.store.getWebhook()).secret, "push", h.fake.refPayload("push", "example-org/mobile", "branch", "main"));
+        await deliver(h, await webhookSecret(), "push", h.fake.refPayload("push", "example-org/mobile", "branch", "main"));
         await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
         await page.locator("#h-suggested", { hasText: "Minor suggested · 1 feature since v0.8.0" }).waitFor();
         assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.0.0", `${engine}: a refresh with a new suggestion keeps the version the person chose`);
@@ -945,7 +997,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         assert.deepEqual(h.fake.dispatchRequests.at(-1)?.inputs, { tag: "v0.5.0", sha: (await h.call("GET", "/api/releases?repository=acme-labs/cli")).body.head.sha });
         assert.equal(h.fake.taggedCommit("acme-labs/cli", "v0.5.0"), null, "Starting a tag-last release creates no tag");
         await page.screenshot({ path: `${out}/${engine}-1440-release-dispatch.png`, fullPage: true });
-        h.fake.completeRun(h.fake.runs.findLast((r) => r.repository === "acme-labs/cli").id, "failure");
+        h.fake.completeRun(required(h.fake.runs.findLast((r) => r.repository === "acme-labs/cli")).id, "failure");
         // Followed to its failure, the version becomes the choice again: the button retries it, not the next patch.
         await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor({ timeout: 25_000 });
         await page.locator("#cut-button:not([disabled])").waitFor();
@@ -954,16 +1006,16 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // the question names that commit, and the workflow is started for it.
         const earlier = (await h.call("GET", "/api/releases?repository=acme-labs/cli")).body.commits[1];
         await page.locator("#d-commits li", { hasText: earlier.message }).getByRole("button", { name: `Release ${earlier.sha.slice(0, 7)}` }).click();
-        assert.match(await page.locator("#ask .facts dd").nth(1).textContent(), new RegExp(earlier.sha.slice(0, 7)), `${engine}: the question names the commit that was picked`);
+        assert.match(required(await page.locator("#ask .facts dd").nth(1).textContent()), new RegExp(earlier.sha.slice(0, 7)), `${engine}: the question names the commit that was picked`);
         await page.locator("#ask-submit", { hasText: "Cut v0.5.0" }).click();
         await page.locator("#d-runs h3", { hasText: "Releasing v0.5.0" }).waitFor();
         assert.deepEqual(h.fake.dispatchRequests.at(-1)?.inputs, { tag: "v0.5.0", sha: earlier.sha }, `${engine}: the picked commit is the one released`);
-        h.fake.completeRun(h.fake.runs.findLast((r) => r.repository === "acme-labs/cli").id, "failure");
+        h.fake.completeRun(required(h.fake.runs.findLast((r) => r.repository === "acme-labs/cli")).id, "failure");
         await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor({ timeout: 25_000 });
         // Staging, then production: each names its commit before it starts, waits for GitHub to list its run and follows it.
         const hosted = "acme-labs/site";
         const deployment = page.locator("#d-deployment");
-        for (const [name, workflow, conclusion] of [["Deploy staging", "deploy-staging.yml", "success"], ["Promote", "promote-production.yml", "failure"]]) {
+        for (const [name, workflow, conclusion] of /** @type {const} */ ([["Deploy staging", "deploy-staging.yml", "success"], ["Promote", "promote-production.yml", "failure"]])) {
           await page.goto(origin + "/releases?repository=" + hosted);
           const { staging } = (await h.call("GET", "/api/releases?repository=" + hosted)).body.deployment;
           await deployment.getByRole("button", { name }).and(page.locator(":enabled")).click();
@@ -973,7 +1025,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           await page.locator("#ask-submit").click();
           await deployment.getByText(`Waiting for GitHub to start ${staging.deployedSha.slice(0, 7)}…`).waitFor();
           await page.screenshot({ path: `${out}/${engine}-1440-awaited-${workflow}.png` });
-          const { id } = h.fake.runs.findLast((r) => r.repository === hosted);
+          const { id } = required(h.fake.runs.findLast((r) => r.repository === hosted));
           assert.deepEqual(h.fake.dispatchRequests.at(-1), { repository: hosted, workflow, ref: "main", inputs: { sha: staging.deployedSha } });
           await deployment.locator(`.pick-list a[href$="run=${id}"]`).waitFor({ timeout: 25_000 });
           assert.equal(await deployment.getByRole("button", { name }).count(), 0, `${engine}: ${name} is not offered while its run is going`);
@@ -988,7 +1040,9 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         // A page in the background gives up its event stream, so tabs behind the front one hold no connection
         // (a browser allows a site six over HTTP/1.1), and takes one again when it is shown.
         let streams = 0;
+        /** @param {import("playwright-core").Request} request */
         const isStream = request => new URL(request.url()).pathname === "/api/events";
+        /** @param {import("playwright-core").Request} request */
         const count = request => void (isStream(request) && streams++);
         page.on("request", count);
         // Navigation can finish before the initial EventSource request reaches Playwright.
@@ -1028,7 +1082,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       idp.autoApproveAs = { sub: "user-ada", name: "Ada", groups: ["admins"] };
       await page.goto(origin + "/auth/oidc/login");
       await page.locator("#first-view").waitFor({ state: "attached" });
-      for (const [width, height] of [[1280, 800], [382, 580]]) {
+      for (const [width, height] of /** @type {const} */ ([[1280, 800], [382, 580]])) {
         await page.setViewportSize({ width, height });
         await page.goto("about:blank");
         await context.clearCookies({ name: "gs_session" });
@@ -1063,7 +1117,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       await page.goto("about:blank");
       await context.clearCookies({ name: "gs_session" });
       const pending = await context.request.get(origin + "/history", { maxRedirects: 0 });
-      const delayedCallback = idp.approve(pending.headers().location, idp.autoApproveAs);
+      const delayedCallback = idp.approve(required(pending.headers().location), idp.autoApproveAs);
       await context.request.post(origin + "/logout", { maxRedirects: 0 });
       await page.goto(delayedCallback);
       await page.locator('#first-view, form[action="/login"]').first().waitFor({ state: "attached" });
@@ -1073,7 +1127,8 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
       assert.deepEqual(errors, [], "No browser errors during SSO recovery");
       console.log(`${engine}: a fresh visit signs in through the provider; an active provider restores the page; a cancelled sign-in and explicit logout stay signed out`);
     } catch (error) {
-      if (page) {
+      if (current && error instanceof Error) {
+        const page = current;
         await page.screenshot({ path: `${out}/${engine}-failed.png` }).catch(() => {});
         const shows = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "");
         error.message += `\n${engine} stopped at ${page.url()}\nshowing: ${shows.replace(/\s+/g, " ").slice(0, 200)}\nlast navigations:\n  ${trail.join("\n  ")}`;
@@ -1085,6 +1140,6 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
   } finally {
     server.stop(true);
     idp.stop();
-    await h?.cleanup();
+    await active?.cleanup();
   }
 }

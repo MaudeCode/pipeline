@@ -1,13 +1,14 @@
 /**
  * Runs two containers of IMAGE on one Postgres database, behind a round-robin proxy and against a fake GitHub both in
  * this process, and checks what README "Two copies" says of them. scripts/container-smoke.sh runs the scenarios side by
- * side, each with a Postgres of its own:
+ * side on separate databases, then stops the shared server for outage:
  *
  *   scripts/with-postgres.sh bun scripts/two-copies.ts IMAGE update|kill|outage [PREVIOUS_IMAGE]
  *
  * The update is from PREVIOUS_IMAGE, by default the last published one.
  */
 import { $ } from "bun";
+import { setTimeout as delay } from "node:timers/promises";
 import { createHmac } from "node:crypto";
 import { FakeGitHub, TAG_LAST_RELEASE } from "../src/fake-github";
 
@@ -31,9 +32,9 @@ function check(ok: unknown, what: string): asserts ok {
 }
 
 /** Wait until `look` gives something, and give that. It may throw meanwhile. */
-async function until<T>(what: string, look: () => T | Promise<T>, withinMs = 30_000): Promise<Exclude<NonNullable<T>, false>> {
+async function until<T>(what: string, look: () => T | Promise<T>, withinMs = 30_000, pollMs = 100): Promise<Exclude<NonNullable<T>, false>> {
   let last: unknown;
-  for (const giveUpAt = performance.now() + withinMs; performance.now() < giveUpAt; await Bun.sleep(100)) {
+  for (const giveUpAt = performance.now() + withinMs; performance.now() < giveUpAt; await Bun.sleep(pollMs)) {
     try {
       const found = await look();
       if (found) return found as Exclude<NonNullable<T>, false>;
@@ -114,7 +115,8 @@ const probe = setInterval(() => {
   for (const copy of copies) void readiness(copy, PROBE_MS).then((r) => (copy.ready = r.ready), () => (copy.ready = false));
 }, PROBE_MS);
 
-const databaseUrl = Object.assign(new URL(CONTAINER_DATABASE_URL), { hostname: "postgres", port: "5432", pathname: "/copies" }).href;
+const database = `copies_${scenario}`;
+const databaseUrl = Object.assign(new URL(CONTAINER_DATABASE_URL), { hostname: "postgres", port: "5432", pathname: `/${database}` }).href;
 const containers: string[] = [];
 
 async function start(from: string, version: string): Promise<Copy> {
@@ -140,6 +142,8 @@ async function stop(copy: Copy): Promise<void> {
   check(code === "0", `${copy.name} stops by itself (its exit code was ${code})`);
 }
 
+const shutdown = new AbortController();
+const followers: Promise<void>[] = [];
 let cookie = "";
 async function ask(method: string, path: string, body?: unknown, at = site) {
   const res = await fetch(`${at}${path}`, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual" });
@@ -162,7 +166,7 @@ class OpenPage {
 
   constructor(revision: string) {
     this.revision = revision;
-    void this.follow();
+    followers.push(this.follow(shutdown.signal));
   }
 
   /** Whether it has been told of everything up to a revision. */
@@ -170,10 +174,10 @@ class OpenPage {
     return Number(this.revision.split(":")[1]) >= Number(revision.split(":")[1]);
   }
 
-  private async follow(): Promise<void> {
-    for (;;) {
+  private async follow(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
       try {
-        const res = await fetch(`${site}/api/events?scoped=1&since=${encodeURIComponent(this.revision)}`, { headers: { cookie } });
+        const res = await fetch(`${site}/api/events?scoped=1&since=${encodeURIComponent(this.revision)}`, { headers: { cookie }, signal });
         if (res.ok) {
           let text = "";
           const decoder = new TextDecoder();
@@ -188,7 +192,7 @@ class OpenPage {
       }
       this.connected = false;
       // The `retry` the stream asks for.
-      await Bun.sleep(3_000);
+      await delay(3_000, undefined, { signal }).catch(() => {});
     }
   }
 
@@ -224,7 +228,7 @@ function traffic() {
     if (!ok) failed.push(`${what} answered ${answer.status} by ${answer.copy ?? "the proxy"}: ${answer.text.slice(0, 200)}`);
   };
   const person = async (i: number) => {
-    while (going) {
+    while (going && !shutdown.signal.aborted) {
       try {
         const page = await ask("GET", "/releases");
         const script = page.text.match(/src="(\/v\/[^"]+\/releases\.js)"/)?.[1];
@@ -283,7 +287,19 @@ async function finishRun(id: number, secret: string): Promise<void> {
 /** The image to update from and the version it reports. */
 async function previous(): Promise<[string, string]> {
   const from = given ?? PUBLISHED;
-  if (!given) await $`docker pull -q ${from}`.quiet();
+  if (!given) {
+    const attempts = 3;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        await $`docker pull -q ${from}`.quiet();
+        break;
+      } catch (error) {
+        if (attempt === attempts) throw error;
+        say(`Pull of ${from} failed, retrying`);
+        await Bun.sleep(attempt * 1000);
+      }
+    }
+  }
   const version = (await $`docker run --rm ${from} printenv PIPELINE_VERSION`.text()).trim();
   say(`Updating from ${from} (${version})`);
   return [from, version];
@@ -397,12 +413,16 @@ const scenarios: Record<string, () => Promise<void>> = {
     await $`docker stop ${postgres}`.quiet();
     const unready = async () => (await Promise.all(copies.map((c) => readiness(c, 20_000)))).every((r) => r.code === 503);
     await until("both copies say they are not ready", unready);
-    // Longer than a tick, so each has tried its work without the database too.
-    await Bun.sleep(16_000);
+    // Observe a failed renewal from each scheduler, even if their ticks are out of phase.
+    await Promise.all(copies.map(({ name }) => until(`${name} tries to renew without Postgres`, async () =>
+      (await $`docker logs ${name} 2>&1`.text()).includes('"msg":"Renewing this copy failed"'), 60_000, PROBE_MS)));
     check(await unready(), "both copies go on saying so");
     for (const { name } of copies) check((await $`docker inspect -f ${"{{.State.Running}}"} ${name}`.text()).trim() === "true", `${name} stays up without Postgres`);
     await $`docker start ${postgres}`.quiet();
-    await until("both copies are ready again", () => copies.every((c) => c.ready));
+    await until("both copies recover with one leader", async () => {
+      const states = await Promise.all(copies.map((c) => readiness(c)));
+      return copies.every((c) => c.ready) && states.every((s) => s.ready) && states.filter((s) => s.backgroundWork).length === 1;
+    });
     await changeReaches(pages, "after Postgres came back");
     say("Stopped Postgres: both copies said so, stayed up and recovered");
   },
@@ -413,21 +433,23 @@ async function run(): Promise<void> {
   if (!play) throw new Error(`No scenario is named ${scenario}`);
   await $`docker network create ${prefix}`.quiet();
   await $`docker network connect --alias postgres ${prefix} ${postgres}`.quiet();
-  await $`docker exec ${postgres} createdb -U postgres copies`.quiet();
+  await $`docker exec ${postgres} createdb -U postgres ${database}`.quiet();
   await play();
   say(`Passed for ${image}`);
 }
 
-let failure: unknown;
 try {
   await run();
 } catch (err) {
-  failure = err;
+  process.exitCode = 1;
   console.error(err);
   for (const name of containers) console.error(`--- ${name}\n${await $`docker logs ${name} 2>&1`.nothrow().text().then((log) => log.split("\n").filter((line) => !line.includes('"msg":"request"')).slice(-40).join("\n"))}`);
+} finally {
+  clearInterval(probe);
+  shutdown.abort();
+  github.stop();
+  await Promise.all([proxy.stop(true), reachable.stop(true), ...followers]);
+  for (const name of containers) await $`docker rm -fv ${name}`.quiet().nothrow();
+  await $`docker network disconnect -f ${prefix} ${postgres}`.quiet().nothrow();
+  await $`docker network rm ${prefix}`.quiet().nothrow();
 }
-clearInterval(probe);
-for (const name of containers) await $`docker rm -f ${name}`.quiet().nothrow();
-await $`docker network disconnect -f ${prefix} ${postgres}`.quiet().nothrow();
-await $`docker network rm ${prefix}`.quiet().nothrow();
-process.exit(failure ? 1 : 0);

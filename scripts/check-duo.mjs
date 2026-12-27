@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 
 const installed = readFileSync(new URL("../ios/Scheduler/SchedulerRail.js", import.meta.url), "utf8");
 
+/** @param {import("playwright-core").Page} page @param {RailPosition | null} position */
 async function installRail(page, position = null) {
   await page.addInitScript({ content: `
     window.webkit = { messageHandlers: { schedulerRail: { postMessage(state) {
@@ -19,6 +20,7 @@ async function installRail(page, position = null) {
 
 // A failed live read must leave the current detail usable. Only the installed bridge carries
 // the recovered position into the replacement tab, which has no previous tab's session storage.
+/** @param {import("playwright-core").BrowserContext} context @param {string} origin @param {import("../test/harness").Harness} h */
 async function checkDuoRecovery(context, origin, h) {
   const schedule = await h.createSchedule({ name: "Duo original" });
   const path = "/?q=Duo&schedule=" + schedule.id;
@@ -36,7 +38,10 @@ async function checkDuoRecovery(context, origin, h) {
     assert.equal(edit.status, 200);
     await page.locator("#status:popover-open", { hasText: "Duo read interrupted" }).waitFor();
     assert.equal(await title.textContent(), schedule.name);
-    await page.evaluate(() => window.schedulerDuo.pull());
+    await page.evaluate(() => {
+      if (!window.schedulerDuo.pull) throw new Error("Missing pull-to-refresh bridge");
+      return window.schedulerDuo.pull();
+    });
     assert.equal(await title.textContent(), changed);
     assert.equal(await page.evaluate(() => window.refreshing), false);
     assert.equal(await page.locator("#status:popover-open, #live-status:popover-open").count(), 0);
@@ -70,6 +75,10 @@ async function checkDuoRecovery(context, origin, h) {
   }
 }
 
+/**
+ * @param {import("playwright-core").BrowserContext} context @param {string} origin
+ * @param {[number, number][]} sizes @param {string} out @param {string} engine @param {import("../test/harness").Harness} h
+ */
 export async function checkDuo(context, origin, sizes, out, engine, h) {
   await checkDuoRecovery(context, origin, h);
   const page = await context.newPage();
@@ -79,34 +88,40 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await page.goto(origin);
     await page.locator("html[data-duo]").waitFor({ state: "attached" });
     await checkTimerUpdates(page);
-    const pulls = [];
+    const pulls = /** @type {string[]} */ ([]);
+    /** @param {import("playwright-core").Request} request */
     const record = request => {
       if (["/api/schedules", "/api/events"].includes(new URL(request.url()).pathname) || request.method() !== "GET") {
         pulls.push(request.method() + " " + new URL(request.url()).pathname);
       }
     };
-    const drag = (pane, dx = 0, dy = 100) => page.locator(pane).evaluate((node, [x, y]) => {
+    /** @param {string} pane */
+    const drag = (pane, dx = 0, dy = 100) => page.locator(pane).evaluate((node, { x, y }) => {
+      /** @typedef {{clientX: number, clientY: number}} Point */
+      /** @param {string} name @param {Point[]} touches @param {Point[]} changedTouches */
       const touch = (name, touches, changedTouches) => node.dispatchEvent(Object.assign(
         new Event(name, { bubbles: true }), { touches, changedTouches }));
       touch("touchstart", [{ clientX: 0, clientY: 0 }], []);
       touch("touchend", [], [{ clientX: x, clientY: y }]);
       return window.refreshing === true;
-    }, [dx, dy]);
-    const command = (action, path) => page.evaluate(([a, p]) => window.schedulerRail(a, p, window.railState.context), [action, path]);
+    }, { x: dx, y: dy });
+    /** @param {string} action @param {string} path */
+    const command = (action, path) => page.evaluate(({ action, path }) => window.schedulerRail(action, path, window.railState.context), { action, path });
     await command("openAction", "filter");
     await page.waitForFunction(() => window.railState.filters || document.querySelector(".popover-panel:popover-open"));
     const sheet = await page.evaluate(() => window.railState.filters);
     assert.ok(sheet, "the rail opens system filter controls");
     assert.equal(await drag(".list-pane"), false, "a native sheet owns its gestures");
     assert.equal(await page.locator(".popover-panel:popover-open").count(), 0);
-    assert(sheet.fields.find(f => f.key === "state").options.some(o => o.value === "paused"));
-    const change = (key, value, revision) => page.evaluate(([id, field, text, sequence]) =>
-      window.schedulerRail("setFilter", field, id, text, sequence), [sheet.id, key, value, revision]);
+    assert(sheet.fields.find(f => f.key === "state")?.options?.some(o => o.value === "paused"));
+    /** @param {string} key @param {string} value @param {number} revision */
+    const change = (key, value, revision) => page.evaluate(({ id, key, value, revision }) =>
+      window.schedulerRail("setFilter", key, id, value, revision), { id: sheet.id, key, value, revision });
     await change("state", "paused", 1);
     await page.waitForFunction(() => new URL(location.href).searchParams.get("state") === "paused");
     assert.match(await page.locator("#schedule-list").innerText(), /Site link check/);
     await page.getByTitle("Remove the state filter").click();
-    await page.waitForFunction(() => window.railState.filters.fields.find(f => f.key === "state").value === "");
+    await page.waitForFunction(() => window.railState.filters?.fields.find(f => f.key === "state")?.value === "");
     await change("q", "API", 2);
     await page.evaluate(id => window.schedulerRail("closeFilters", "", id), sheet.id);
     await page.waitForFunction(() => !window.railState.filters && window.railState.actions.some(a => a.path === "filter" && a.badge === 1));
@@ -114,6 +129,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     assert.equal(new URL(page.url()).searchParams.get("q"), "API");
     const row = page.locator("#schedule-list a").first();
     const href = await row.getAttribute("href");
+    assert(href);
     const stale = await page.evaluate(() => window.railState.context);
     await row.click();
     await page.waitForFunction(() => window.railState.back);
@@ -136,7 +152,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
         await page.locator(pane).evaluate(node => node.scrollTop = 0);
         // Either detail request can be the last to finish. The spinner must cover both.
         const [slow, fast] = width === 382 ? ["occurrences", "cron-preview"] : ["cron-preview", "occurrences"];
-        const release = Promise.withResolvers();
+        const release = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
         const path = "**/api/" + slow + "?*";
         await page.route(path, async route => { await release.promise; await route.continue(); }, { times: 1 });
         try {
@@ -172,7 +188,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await page.waitForFunction(() => window.railState.actions.some(a => a.path === "github"));
     const runLocation = page.url();
     const destination = await page.locator(".detail-bar [data-rail-tool=github]").getAttribute("href");
-    await page.evaluate(() => document.addEventListener("click", e => { e.preventDefault(); window.railOpened = e.target.closest("a")?.href; }, { once: true }));
+    await page.evaluate(() => document.addEventListener("click", e => { e.preventDefault(); if (e.target instanceof Element) window.railOpened = e.target.closest("a")?.href; }, { once: true }));
     await command("openAction", "github");
     assert.equal(await page.evaluate(() => window.railOpened), destination);
     await command("navigate", "/");
@@ -193,10 +209,12 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await page.goto(runLocation);
     await page.locator("#detail .job").first().waitFor();
     await page.evaluate(saved => {
-      document.querySelector("#detail").scrollTop = 0;
+      const detail = document.querySelector("#detail");
+      if (!detail || !window.schedulerDuo.activate) throw new Error("Missing detail or recovery bridge");
+      detail.scrollTop = 0;
       window.schedulerDuo.activate(2, { ...saved, scroll: 72 });
     }, position);
-    await page.waitForFunction(() => document.querySelector("#detail").scrollTop === 80);
+    await page.waitForFunction(() => document.querySelector("#detail")?.scrollTop === 80);
     assert.equal(page.url(), runLocation);
     await command("back", "");
     await page.locator(".list-pane").waitFor();
@@ -205,7 +223,9 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     for (const version of [1, 0]) {
       const fallback = await context.newPage();
       try {
-        await fallback.addInitScript(v => { window.schedulerDuo = { version: v, publish(state) { window.oldRail = state; } }; }, version);
+        await fallback.addInitScript(v => {
+          window.schedulerDuo = { version: v, publish(state) { window.oldRail = state; } };
+        }, version);
         await fallback.goto(origin);
         if (version === 1) {
           await fallback.waitForFunction(() => window.oldRail?.actions.some(a => a.path === "filter"));
@@ -221,6 +241,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     const connected = page.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
     await page.goto(origin + "/history?outcome=ok");
     await connected;
+    /** @param {number} count */
     const reviewCount = async count => {
       await page.waitForFunction(n => window.railState?.tabs.find(t => t.path === "/history")?.badge === n, count);
       assert.equal(await page.locator(".page-head .waiting").textContent(), `${count} to review`);
