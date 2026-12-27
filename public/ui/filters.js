@@ -20,7 +20,7 @@ import { attachPopover, markFilter } from "./popover.js";
  * @param {object} options
  * @param {string} options.name prefixes the IDs: the button is `<name>-filter-button`, each field `<name>-<key>`
  * @param {string} options.label the button's name, such as "Filter runs"
- * @param {HTMLElement} options.mount where the button goes: an element in the page's `.page-head`
+ * @param {HTMLElement} options.mount where the button goes: an element in a `.page-head` or `.block-head`
  * @param {Field[]} options.fields
  * @param {(values: Record<string, string>, key: string, fromHistory: boolean) => void} options.onChange a filter changed (`key` says which). From Back or Forward the URL already says so and the page's own history handling follows, so only what depends on the filter is to be updated.
  * @param {() => void} [options.sync] writes the URL; by default the filters replace their own parameters in it
@@ -36,7 +36,7 @@ export function listFilters({ name, label, mount, fields, onChange, sync }) {
   button.type = "button";
   button.id = `${name}-filter-button`;
   button.title = label;
-  button.dataset.railTool = "filter";
+  if (mount.closest(".page-head")) button.dataset.railTool = "filter";
   button.setAttribute("aria-label", label);
   button.append(svgIcon("list-filter"));
   const panel = el("div", undefined, "popover-panel");
@@ -157,7 +157,7 @@ export function listFilters({ name, label, mount, fields, onChange, sync }) {
 
   mount.append(button);
   document.body.append(panel);
-  mount.closest(".page-head")?.after(chips);
+  mount.closest(".page-head, .block-head")?.after(chips);
   attachPopover(button, panel);
   show();
 

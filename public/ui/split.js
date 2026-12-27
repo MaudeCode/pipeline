@@ -66,7 +66,7 @@ function resizable(split) {
  * @param {string} options.back the back button's name on a phone, such as "Back to schedules"
  * @param {() => void} options.render draws the list and the detail for the current choice
  * @param {(id: string | null, fromHistory: boolean) => void} [options.changed] the choice changed (clicked, or Back and Forward): reset what belonged to the old one, start loading the new. From history the URL's other parameters may have changed too.
- * @param {() => Record<string, string>} [options.params] other parameters the page keeps in its URL
+ * @param {(id: string | null) => Record<string, string>} [options.params] other parameters the page keeps in its URL
  */
 export function splitPage({ param, back, render, changed, params }) {
   /** @type {string | null} */
@@ -75,7 +75,7 @@ export function splitPage({ param, back, render, changed, params }) {
   /** Keep the URL on the choice, so a reload or shared link opens it. @param {boolean} [push] add a history entry, so Back returns to the list on a phone */
   function syncUrl(push = false) {
     const url = new URL(location.href);
-    url.search = new URLSearchParams({ ...params?.(), ...(selected ? { [param]: selected } : {}) }).toString();
+    url.search = new URLSearchParams({ ...params?.(selected), ...(selected ? { [param]: selected } : {}) }).toString();
     if (url.href !== location.href) history[push ? "pushState" : "replaceState"](push ? { ...history.state, railDetail: true } : history.state, "", url);
   }
 
@@ -159,7 +159,7 @@ export function splitPage({ param, back, render, changed, params }) {
     /** Make a list row's link choose its item: current when chosen, a plain link when opened in a new tab. @param {HTMLAnchorElement} a @param {string | number} id */
     link(a, id) {
       const url = new URL(location.href);
-      url.search = new URLSearchParams({ ...params?.(), [param]: String(id) }).toString();
+      url.search = new URLSearchParams({ ...params?.(String(id)), [param]: String(id) }).toString();
       a.href = url.pathname + url.search;
       if (String(id) === selected) a.setAttribute("aria-current", "true");
       a.addEventListener("click", (e) => {

@@ -246,6 +246,9 @@ export type AppleApp = {
   scope: string;
 };
 
+/** Persisted distribution and release notes need the app identity, never the credentials for polling Apple. */
+export type AppleObserver = Pick<AppleApp, "repository" | "scope" | "appId" | "bundleId" | "platform" | "storefront" | "groupId" | "changelog">;
+
 function loadApple(env: Env, errors: string[]): AppleApp[] {
   const raw = secret(env, "APPLE_APPS");
   if (raw === undefined) return [];

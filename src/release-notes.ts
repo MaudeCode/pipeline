@@ -1,6 +1,6 @@
 import type { Observation } from "./apple";
 import type { Archive } from "./builds";
-import type { AppleApp } from "./config";
+import type { AppleObserver } from "./config";
 import type { Store } from "./store";
 import { compareVersions, parseVersion, type NoteEntry, type NoteWrite } from "./validation";
 
@@ -69,7 +69,7 @@ export function notesFor(edit: Edition, channel: Channel, publications: Publicat
 }
 
 /** Called under the same writer lock as each input. Nothing is consumed on preview or a failed observation. */
-export async function refreshNotes(store: Store, app: AppleApp, observation: Observation | null) {
+export async function refreshNotes(store: Store, app: AppleObserver, observation: Observation | null) {
   if (!observation) return;
   const editions = await store.verifiedEditions(app.scope);
   if (!editions.length) return;

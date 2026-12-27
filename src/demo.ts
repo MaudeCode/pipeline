@@ -3,13 +3,17 @@ import type { App } from "./app";
 import { nextOccurrence, parseCron } from "./cron";
 import { blobSha, DEMO_REPOSITORIES, type FakeGitHub } from "./fake-github";
 import { randomBytes } from "node:crypto";
-import { runView } from "./projection";
+import { buildView, flagView, runView } from "./projection";
 import { NO_PERMISSIONS, type Permissions, type TokenLimits } from "./store";
 import { nextReleases, suggestRelease } from "./validation";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+// A display identity only. Demo mode never starts an Apple client.
+export const demoObserver = { repository: DEMO_REPOSITORIES[2]!, appId: "100", platform: "IOS" as const,
+  bundleId: "org.example.mobile", storefront: "us", groupId: "public", scope: "demo-mobile" };
 
 /**
  * The demo world's side of the database, for a database with no schedules yet: schedules with a dispatch history,
@@ -44,8 +48,40 @@ export async function seedDemo({ store, source }: Pick<App, "store" | "source">,
   const contents = fake.flagManifests.get(sha)!;
   const { catalog } = importFlags(null, { sha, contents, blob: blobSha(contents) });
   if (!catalog) throw new Error("Invalid demo feature flags");
+  catalog.flags[0]!.availability = "internal";
   await store.appendFlags(mobile, catalog, { action: "import", sha, expectedRevision: 0, requestId: "demo", reason: "Enroll mobile",
-    actor: "demo", authority: "operator", at: new Date(now).toISOString(), before: null, after: sha });
+    actor: "demo", authority: "operator", at: new Date(now - 26 * HOUR).toISOString(), before: null, after: sha });
+
+  // The newest internal archive has a matching source record. The public and Store build was manual.
+  const run = fake.runs.find(r => r.repository === mobile && r.workflow === "nightly.yml")!;
+  const { appId, platform, bundleId } = demoObserver;
+  const identity = { appId, platform, bundleId, version: "0.8.1", number: "43", sha, variant: "internalOnly" as const, included: ["offline"] };
+  const verifiedAt = now - 5 * MINUTE;
+  const reservedAt = new Date(now - HOUR).toISOString();
+  const frozen = buildView(catalog.flags.map(f => flagView(f,
+    { ready: true, outstanding: [], unknown: [], added: [], missing: [] })), identity.variant, [], new Map(), now);
+  await store.reserveBuild({ ...identity, id: "mobile-43", repository: mobile, repositoryId: "123", dispatchSha: sha,
+    runId: String(run.id), workflow: run.workflow, approvedNotes: "Offline reading improvements", reservedAt,
+    revision: 1, flags: frozen.flags, declared: frozen.declared });
+  await store.recordProduct(mobile, String(run.id), { ...identity, snapshotId: "mobile-43", exportMethod: "app-store-connect-internal",
+    archiveSha256: "a".repeat(64), verifiedAt: new Date(verifiedAt).toISOString() });
+  const old = { version: "0.8.0", number: "41", id: "mobile-41" };
+  const current = { version: identity.version, number: identity.number, id: "mobile-43" };
+  const valid = { processing: "VALID", expired: false, expiresAt: now + 80 * DAY, internal: "IN_BETA_TESTING", internalActive: true };
+  const state = "READY_FOR_DISTRIBUTION";
+  await store.beginApple(demoObserver, "demo", "demo", now);
+  await store.finishApple(demoObserver, "demo", now + DAY, () => ({
+    verifiedAt, groupEnabled: true,
+    builds: [
+      { ...old, ...valid, external: "IN_BETA_TESTING", inGroup: true, publicActive: true, storeActive: true, storeState: state },
+      { ...current, ...valid, external: null, inGroup: false, publicActive: false, storeActive: false, storeState: null },
+    ],
+    selections: [{ ...old, state, live: true, uncertainty: null }],
+    history: [
+      { ...old, valid: true, internalAt: now - 5 * DAY, publicAt: now - 4 * DAY, storeAt: now - 2 * DAY },
+      { ...current, valid: true, internalAt: verifiedAt, mapping: { ...current, sha, source: "Mobile archive log" } },
+    ],
+  }));
 
   // Tokens with different reach. Their secrets are random and kept nowhere, so they show on the Tokens page but sign nothing in.
   const token = async (name: string, permissions: Partial<Permissions>, repositories: string[] | null, limits: TokenLimits, usedAgo: number | null) => {
