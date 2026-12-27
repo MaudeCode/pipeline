@@ -124,7 +124,8 @@ export type StoreOutcome = OutcomeSubject &
 export type DeploymentRow = { id: number; repository: string; workflow: string; title: string; runId: number | null; afterRun: number; createdAt: number };
 /** Such a run ended without success. */
 export type DeploymentOutcome = { type: "deployment_failed"; repository: string; workflow: string; title: string; runId: number; conclusion: string | null; htmlUrl: string };
-export type Outcome = StoreOutcome | DeploymentOutcome;
+export type Outcome = StoreOutcome | DeploymentOutcome |
+  { type: "flag_ready"; repository: string; featureId: string; name: string; transition: string };
 
 /** The run a release start named, as the cut's answer carries it. */
 export type ReleaseRun = { id: number; htmlUrl: string | null };
@@ -345,6 +346,9 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
      PRIMARY KEY (app_id, platform, feature_id)
    );
    CREATE INDEX IF NOT EXISTS cleanup_history ON flag_cleanups (repository, feature_id);`,
+  `CREATE TABLE IF NOT EXISTS flag_reminders (
+     repository TEXT COLLATE nocase NOT NULL, feature_id TEXT NOT NULL, PRIMARY KEY(repository, feature_id)
+   );`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -561,6 +565,27 @@ export class Store {
     return result;
   }
 
+  async flagRepositories() {
+    return (await this.all("SELECT repository FROM flag_revisions WHERE revision = 1 ORDER BY repository")).map(r => String(r.repository));
+  }
+
+  /** A failed tracker read cannot reset a reminder. Compare the revision after the network reads, under the writer lock. */
+  async reviewFlags(repository: string, revision: number, flags: { id: string; name: string; decisionRequired: boolean; readiness: { outstanding: string[] } | null }[]) {
+    await this.locked(async () => {
+      if ((await this.flagRevision(repository))?.revision !== revision) return;
+      for (const flag of flags) {
+        if (flag.decisionRequired) {
+          const added = await this.run("INSERT INTO flag_reminders(repository, feature_id) VALUES (?, ?) ON CONFLICT DO NOTHING", repository, flag.id);
+          if (added) this.tell({ type: "flag_ready", repository, featureId: flag.id, name: flag.name, transition: randomUUID() });
+        } else if (flag.readiness?.outstanding.length) await this.clearReminder(repository, flag.id);
+      }
+    });
+  }
+
+  private clearReminder(repository: string, id: string) {
+    return this.run("DELETE FROM flag_reminders WHERE repository = ? AND feature_id = ?", repository, id);
+  }
+
   async flagRevision(repository: string, revision?: number) {
     const row = await this.get(
       `SELECT revision, catalog, audit FROM flag_revisions WHERE repository = ?${revision === undefined ? "" : " AND revision = ?"} ORDER BY revision DESC LIMIT 1`,
@@ -574,11 +599,27 @@ export class Store {
   }
 
   async flagHistory(repository: string, featureId: string, through: number) {
-    const rows = await this.all("SELECT audit FROM flag_revisions WHERE repository = ? AND feature_id = ? AND revision <= ? ORDER BY revision DESC", repository, featureId, through);
-    return rows.map(r => JSON.parse(String(r.audit)) as FlagAudit);
+    const rows = await this.all(`SELECT audit, CASE WHEN feature_id IS NULL THEN catalog END AS manifest FROM flag_revisions
+      WHERE repository = ? AND (feature_id = ? OR feature_id IS NULL) AND revision <= ? ORDER BY revision`, repository, featureId, through);
+    const activity: FlagAudit[] = [];
+    for (const row of rows) {
+      if (row.manifest) {
+        const flag = (JSON.parse(String(row.manifest)) as Catalog).flags.find(f => f.id === featureId);
+        if (!flag) continue;
+        if (flag.retired) {
+          activity.push(JSON.parse(String(row.audit)));
+          break;
+        }
+      }
+      activity.push(JSON.parse(String(row.audit)));
+    }
+    return activity.reverse();
   }
 
   async appendFlags(repository: string, catalog: Catalog, audit: FlagAudit) {
+    if (audit.action === "hold" || audit.action === "internal" || audit.action === "distribution") {
+      await this.clearReminder(repository, audit.featureId);
+    }
     await this.write([{ resource: "feature-flags", repository }, { resource: "feature-flags", repository, by: this.copy }],
       "INSERT INTO flag_revisions (repository, revision, request_id, feature_id, catalog, audit) VALUES (?, ?, ?, ?, ?, ?)",
       repository, audit.expectedRevision + 1, audit.requestId, audit.action === "import" ? null : audit.featureId, JSON.stringify(catalog), JSON.stringify(audit));
@@ -590,7 +631,7 @@ export class Store {
   }
 
   async appendEdition(app: AppleObserver, edit: Edition) {
-    await this.run("INSERT INTO note_editions(scope, revision, repository, run_id, request_id, edition) VALUES (?, ?, ?, ?, ?, ?)",
+    await this.write([{ resource: "feature-flags", repository: app.repository }], "INSERT INTO note_editions(scope, revision, repository, run_id, request_id, edition) VALUES (?, ?, ?, ?, ?, ?)",
       app.scope, edit.revision, app.repository, edit.runId, edit.requestId, JSON.stringify(edit));
   }
 

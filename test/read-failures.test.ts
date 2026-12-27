@@ -14,3 +14,14 @@ test("transient run reads allow stale data, removal and refused access do not", 
     fetch.mockRestore();
   }
 });
+
+test("a receipt interrupted after success headers leaves the write outcome uncertain", async () => {
+  const fetch = spyOn(globalThis, "fetch");
+  try {
+    const body = new ReadableStream({ start(controller) { controller.error(new TypeError("Connection lost")); } });
+    fetch.mockResolvedValueOnce(new Response(body, { headers: { "Content-Type": "application/json" } }));
+    await expect(api("POST", "/api/feature-flags/decision", {})).rejects.toMatchObject({ uncertain: true });
+  } finally {
+    fetch.mockRestore();
+  }
+});

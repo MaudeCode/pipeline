@@ -133,6 +133,8 @@ With `COWTAIL_URL` and `COWTAIL_TOKEN` set, Pipeline posts an item to Cowtail (`
 | A dispatched run completes with a conclusion other than `success`, `skipped` or `neutral` | `failure` | `today` | `<schedule> <conclusion>` |
 | A [staging deployment or promotion](#staging-and-production) started through Pipeline completes the same way | `failure` | `today` | `<repo>: Deploy Staging <short sha> <conclusion>`, or `Promote Production` |
 
+With both Kanvil and Cowtail configured, the leader also checks active Dev flags every minute without an open page. A ready feature with current declarations sends a question linking to its record when `PUBLIC_URL` is configured. Copies share the reminder in the database. Repeated checks, unreadable tickets and unchanged imports do not repeat it. An observed blocker, hold or promotion rearms the reminder for a later return to ready. Like other notifications, delivery is best effort.
+
 Each item links to the GitHub run when there is one, and to the schedule (or, for a review, its History, and for a deployment, its repository on Releases) when `PUBLIC_URL` is set. Its context names the repository, workflow and, for a scheduled one, the schedule, and its `dedupeKey` (`pipeline:<type>:<id>`) folds the retries of one occurrence into one item. Successful runs, rate-limited dispatches and the runs a paused schedule skips post nothing. Posting never holds up or fails the scheduler: a request that Cowtail refuses or that takes over 10 seconds is logged, without the token, and dropped.
 
 ## Signing in
@@ -254,6 +256,7 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `POST /api/builds/v1/reserve` | Workflow only. Freeze one numbered build for the authenticated run. |
 | `GET /api/builds/v1/snapshot` | Workflow only. Read this run’s reservation and receipt. |
 | `POST /api/builds/v1/receipt` | Workflow only. Record the inspected product for this snapshot. |
+| `GET /api/feature-flags/repositories` | Enrolled repositories, including those outside the Releases list. Operator only. |
 | `GET /api/feature-flags` | [Build flags](#build-feature-flags) for `repository`, optionally `featureId` or `revision`. Requires `release` or `flagOwner`. |
 | `POST /api/feature-flags/import` | Import declarations from the default branch. Operator only. |
 | `POST /api/feature-flags/decision` | Record an owner decision with an expected revision. Requires `flagOwner` or the operator. |
@@ -492,6 +495,12 @@ A version tag is a `vX.Y.Z` tag, with or without a prerelease. A delivery that l
 
 ## Build feature flags
 
+Open **Flags** at `/feature-flags`. Filter by repository, availability, state and search. The default list excludes retired records. Select **Retired** to see them. A link such as `/feature-flags?flag=example-org/mobile/offline` opens one record. The counts cover decisions with current declarations and cleanup of shipped, enabled features. A rollback leaves the shipment on record.
+
+Choose the audience for future builds, enter a reason and confirm the effect on Dev, internal-only and distribution builds. A hold and its release each require confirmation. Recording a decision changes neither Git nor any existing build and never dispatches a workflow. On a lost reply the page repeats the same request ID once. A conflict reloads the current state for a new review.
+
+Each verified inclusion links to the exact build on Releases, even for a repository outside the saved list. Open an archive with an Apple observer to review internal, public beta and Store copy. The pencil edits a feature’s launch in that edition. Testing instructions stay internal. Check the public summary and enter only approved highlight IDs. Saving preserves the other entries and can publish eligible notes automatically on Apple confirmation. Published public editions are read-only. Build decisions link back to the current flag.
+
 Flags are compile-time inputs. Git describes the code a repository understands. Pipeline keeps availability, owner decisions and history. Neither reading nor changing a flag dispatches a build, changes Git or requires the app to contact Pipeline at runtime. The API previews audiences. It does not certify a build, freeze an archive or publish a release.
 
 ### Enrolling a repository
@@ -520,7 +529,7 @@ The operator calls `POST /api/feature-flags/import` with `{repository, sha, expe
 
 `GET /api/feature-flags?repository=owner/repo` returns the repository revision and status. An `unregistered` repository has revision zero. An enrolled repository has an imported `sha` and the current `head`. Even when those differ, an identical declaration blob is `current`. A `missing` file or an `inconsistent` blob leaves the saved flags visible with `builds: null`. A GitHub read failure returns 502. Only an unregistered repository can follow an unenrolled build path.
 
-Add `featureId=offline` for one flag and its decision history, newest first. Add `revision=N` to retrieve the immutable catalog and audit record at a positive revision, without live readiness. Every import or decision advances the repository revision by one. Changes publish a `feature-flags` event for the repository.
+Add `featureId=offline` for one flag and its decision history, newest first. Its `activity` also includes imports from first appearance through retirement. Its `included` array lists verified receipts by run, version, build number, variant and verification date. Add `revision=N` to retrieve the immutable catalog and audit record at a positive revision, without live readiness. Every import or decision advances the repository revision by one. Changes publish a `feature-flags` event for the repository.
 
 ### Audiences and decisions
 
@@ -863,7 +872,7 @@ Copying the files directly is only safe while the service is stopped, and must i
 
 ## iPhone Duo
 
-The UIKit client in `ios/Scheduler.xcodeproj` hosts one web view. Tabs stay mounted across signed-in pages. Each committed page supplies its own actions, and the client ignores messages from older documents. Its system tabs open Schedules, History, Runs, Releases and Settings. Filter opens a native sheet with the current page’s pickers and search field. Edits immediately update the page, its filter chips and its URL. Earlier clients use the web filter panel. Pull down from the top of a list or detail to refresh the current view in place. A native spinner follows the read. Sheets and scrolled panes keep their ordinary gestures. Creation tools open the site’s existing dialogs. On run and repository details, Open on GitHub opens the current record. Settings keeps token and webhook management and sign-out. Retry on the connection screen opens a page with a GET. After a WebKit process loss the client reopens the signed-in page with its selection and filters, then restores the two pane offsets as content arrives. Positions stay in memory and are discarded on sign-out. Actions and sign-in callbacks are never replayed.
+The UIKit client in `ios/Scheduler.xcodeproj` hosts one web view. Tabs stay mounted across signed-in pages. Each committed page supplies its own actions, and the client ignores messages from older documents. Its system tabs open Schedules, History, Runs, Releases and Settings. Releases and Feature Flags share a tab with links to both pages. Filter opens a native sheet with the current page’s pickers and search field. Edits immediately update the page, its filter chips and its URL. Earlier clients use the web filter panel. Pull down from the top of a list or detail to refresh the current view in place. A native spinner follows the read. Sheets and scrolled panes keep their ordinary gestures. Creation tools open the site’s existing dialogs. On run and repository details, Open on GitHub opens the current record. Settings keeps token and webhook management and sign-out. Retry on the connection screen opens a page with a GET. After a WebKit process loss the client reopens the signed-in page with its selection and filters, then restores the two pane offsets as content arrives. Positions stay in memory and are discarded on sign-out. Actions and sign-in callbacks are never replayed.
 
 Pocket ID sign-in opens the system authentication sheet. `GET /auth/oidc/login?native_challenge=...` binds the validated provider result to the phone's S256 challenge. The fixed app callback carries a single-use code, which the database keeps only as a hash. `POST /auth/native/exchange` accepts JSON with the code and verifier for one minute and sets the normal operator session cookie in WebKit. The operator-token form also works in the app.
 

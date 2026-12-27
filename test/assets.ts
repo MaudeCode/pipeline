@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import type { Harness } from "./harness";
 
-export const pages = ["/", "/history", "/runs", "/releases", "/tokens", "/webhook"];
+export const pages = ["/", "/history", "/runs", "/releases", "/feature-flags", "/tokens", "/webhook"];
 
 /** Read the shipped files, including shared modules that no entry point imports yet. */
 export async function clientAssets(h: Harness) {

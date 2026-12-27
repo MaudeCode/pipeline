@@ -13,7 +13,7 @@ import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFL
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, OUTCOMES, announced, buildHistoryView, buildView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
+import { DEPLOY_JOBS, FLAG_STATES, OUTCOMES, announced, buildHistoryView, buildView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
@@ -1054,6 +1054,26 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   let maintenance: Promise<void> | undefined;
   const ticks = new Set<Promise<void>>();
 
+  let nextFlagReview = 0;
+  let reviewing = false;
+  async function reviewFlags() {
+    if (!config.cowtail || !config.kanvil || demoObserver || now() < nextFlagReview) return;
+    nextFlagReview = now() + MINUTE;
+    for (const repository of await store.flagRepositories()) {
+      try {
+        const row = await store.flagRevision(repository);
+        if (!row) continue;
+        const candidates = row.catalog.flags.filter(f => !f.retired && !f.shipped && !f.hold && f.availability === "dev");
+        if (!candidates.length) continue;
+        const flags = await flagViews(candidates);
+        if (flags.some(f => f.decisionRequired) && manifestStatus(row.catalog, await manifestFor(repository)) !== "current") continue;
+        await store.reviewFlags(repository, row.revision, flags);
+      } catch (error) {
+        log.warn("Could not check feature readiness", { repository, error });
+      }
+    }
+  }
+
   function tick(): Promise<void> {
     const ticking = (async () => {
       // For what was not heard of, and first, so that a rate limit another copy met holds here too.
@@ -1070,6 +1090,10 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
           await observeApple(store, config, send, now, deadline);
           await publish();
           await deliverCleanups(store, config, send, now, deadline);
+        }
+        if (leads && !reviewing) {
+          reviewing = true;
+          try { await reviewFlags(); } finally { reviewing = false; }
         }
         await saveUsage();
         await store.dropExpired(now());
@@ -1191,9 +1215,12 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     };
   }
 
-  async function releasesView() {
+  async function releasesView(url: URL) {
     const { repositories, known } = await store.releasePage(source);
-    return { repositories, known: Object.fromEntries(await Promise.all(Object.entries(known).map(async ([r, view]) => [r, await withPatch(view)]))) };
+    // A flag link may name a repository that was never pinned on Releases. Do not add it as a side effect.
+    const target = url.searchParams.get("repository");
+    const linked = target && !repositories.includes(target) && await store.flagRevision(target) ? target : null;
+    return { repositories, linked, known: Object.fromEntries(await Promise.all(Object.entries(known).map(async ([r, view]) => [r, await withPatch(view)]))) };
   }
 
   /** The signed-in pages in navigation order. `data` is what the page shows, so its first paint needs no request. */
@@ -1209,7 +1236,8 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       },
     },
     "/runs": { name: "runs", label: "Runs", icon: "activity", data: async (url) => ({ known: await knownRuns(url.searchParams.get("repository")?.trim() ?? "") }) },
-    "/releases": { name: "releases", label: "Releases", icon: "tag", data: () => releasesView() },
+    "/releases": { name: "releases", label: "Releases", icon: "tag", data: releasesView },
+    "/feature-flags": { name: "feature-flags", label: "Feature Flags", icon: "flag", data: async () => ({ repositories: await store.flagRepositories(), states: FLAG_STATES }) },
     "/tokens": { name: "tokens", label: "Tokens", icon: "key-round", settings: true, data: async () => ({ tokens: (await store.listTokens()).map(tokenView) }) },
     "/webhook": { name: "webhook", label: "Webhook", icon: "webhook", settings: true, data: async () => ({ webhook: await webhook(), path: WEBHOOK_PATH }) },
   };
@@ -1250,7 +1278,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     );
     const links = entries.map(
       // The name is on the link itself, so it survives the narrow widths where the stylesheet hides the label.
-      ([path, label, icon, isCurrent]) => `<a href="${path}" aria-label="${label}" title="${label}"${isCurrent ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-${icon}"></use></svg><span>${label}</span>${path === "/history" && reviewCount ? `<b class="nav-count" title="${reviewTitle}">${reviewCount}</b>` : ""}</a>`,
+      ([path, label, icon, isCurrent]) => `<a href="${path}" aria-label="${label}" title="${label}"${isCurrent ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-${icon}"></use></svg><span>${path === "/feature-flags" ? "Flags" : label}</span>${path === "/history" && reviewCount ? `<b class="nav-count" title="${reviewTitle}">${reviewCount}</b>` : ""}</a>`,
     );
     return `<aside class="side"><a class="brand" href="/">${BRAND_ICON}<h1>${TITLE}</h1></a><nav aria-label="Pages">${links.join("")}</nav><div class="session" title="${escapeHtml(session.label)}"><span class="avatar">${avatar}</span><span class="who"><b>${escapeHtml(session.name)}</b><span>${escapeHtml(session.detail)}</span></span>${SIGN_OUT}<span id="version">${VERSION}</span>${SIDE_TOGGLE}</div></aside>`;
   }
@@ -1675,8 +1703,9 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   const authenticateWorkflow = workflowAuth(config.builds, send, now);
   const buildApp = (repository: string) => config.builds?.apps.find(a => a.repository.toLowerCase() === repository.toLowerCase());
 
+  const tracker = demoObserver ? { url: config.github.apiUrl, token: "demo-tracker" } : config.kanvil;
   async function flagViews(rows: Catalog["flags"]) {
-    const readiness = flagReadiness(config.kanvil, send);
+    const readiness = flagReadiness(tracker, send);
     return Promise.all(rows.map(async f => flagView(f, f.retired ? null : await readiness(f))));
   }
 
@@ -1846,7 +1875,13 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     const [flags, { records }] = await Promise.all([flagViews(selected), cleanupHistory(repository)]);
     const cleanup = (flag: Catalog["flags"][number]) => cleanupView(flag, records.get(flag.id));
     const current = { ...base, status, head: manifest.sha };
-    if (featureId !== null) return json({ ...current, flag: flags[0], cleanup: cleanup(flags[0]!), history: await store.flagHistory(repository, featureId, row.revision) });
+    if (featureId !== null) {
+      const activity = await store.flagHistory(repository, featureId, row.revision);
+      const included = (await store.buildHistory(repository)).flatMap(({ snapshot, receipt }) =>
+        receipt?.included.includes(featureId) ? [{ runId: snapshot.runId, variant: snapshot.variant, number: snapshot.number,
+          version: snapshot.version, verifiedAt: receipt.verifiedAt }] : []);
+      return json({ ...current, flag: flags[0], cleanup: cleanup(flags[0]!), history: activity.filter(a => a.action !== "import"), activity, included });
+    }
     const builds = status === "current" ? {
       dev: buildFlags(flags, "dev"), internalOnly: buildFlags(flags, "internalOnly"), distribution: buildFlags(flags, "distribution"),
     } : null;
@@ -1965,7 +2000,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       let readiness;
       if (promotes(flag, write.action)) {
         if (manifestStatus(catalog, await manifestFor(repository)) !== "current") throw new HttpError(409, { error: "Import the current declarations first" });
-        readiness = await flagReadiness(config.kanvil, send)(flag);
+        readiness = await flagReadiness(tracker, send)(flag);
       }
       const result = decideFlag(flag, write, readiness);
       if (!result.after) throw new HttpError(409, { error: result.error });
@@ -2099,6 +2134,10 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     }
 
     if (resource === "feature-flags") {
+      if (method === "GET" && parts.length === 2 && rawId === "repositories") {
+        operatorOnly(principal);
+        return json({ repositories: await store.flagRepositories() });
+      }
       if (method === "GET" && parts.length === 1) return flagsFor(await repositoryFor(principal, ["release", "flagOwner"], url), url.searchParams);
       if (method === "POST" && parts.length === 2 && (rawId === "import" || rawId === "decision")) return writeFlags(req, principal, rawId === "import");
     }

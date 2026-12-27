@@ -1,3 +1,4 @@
+import { prepareEdition } from "./release-notes";
 import { importFlags } from "./feature-flags";
 import type { App } from "./app";
 import { nextOccurrence, parseCron } from "./cron";
@@ -49,24 +50,46 @@ export async function seedDemo({ store, source }: Pick<App, "store" | "source">,
   const { catalog } = importFlags(null, { sha, contents, blob: blobSha(contents) });
   if (!catalog) throw new Error("Invalid demo feature flags");
   catalog.flags[0]!.availability = "internal";
+  catalog.flags[2]!.hold = "Owner review before the next beta";
+  catalog.flags[4]!.shipped = true; // A shipment remains visible after a rollback.
+  catalog.flags.push({ ...catalog.flags[0]!, id: "legacy", name: "Classic layout", rationale: "Keep the previous layout during migration", activationTicket: "APP-8", retired: true });
   await store.appendFlags(mobile, catalog, { action: "import", sha, expectedRevision: 0, requestId: "demo", reason: "Enroll mobile",
     actor: "demo", authority: "operator", at: new Date(now - 26 * HOUR).toISOString(), before: null, after: sha });
 
   // The newest internal archive has a matching source record. The public and Store build was manual.
-  const run = fake.runs.find(r => r.repository === mobile && r.workflow === "nightly.yml")!;
   const { appId, platform, bundleId } = demoObserver;
-  const identity = { appId, platform, bundleId, version: "0.8.1", number: "43", sha, variant: "internalOnly" as const, included: ["offline"] };
   const verifiedAt = now - 5 * MINUTE;
   const reservedAt = new Date(now - HOUR).toISOString();
-  const frozen = buildView(catalog.flags.map(f => flagView(f,
-    { ready: true, outstanding: [], unknown: [], added: [], missing: [] })), identity.variant, [], new Map(), now);
-  await store.reserveBuild({ ...identity, id: "mobile-43", repository: mobile, repositoryId: "123", dispatchSha: sha,
-    runId: String(run.id), workflow: run.workflow, approvedNotes: "Offline reading improvements", reservedAt,
-    revision: 1, flags: frozen.flags, declared: frozen.declared });
-  await store.recordProduct(mobile, String(run.id), { ...identity, snapshotId: "mobile-43", exportMethod: "app-store-connect-internal",
-    archiveSha256: "a".repeat(64), verifiedAt: new Date(verifiedAt).toISOString() });
+  // One verified internal product and one distribution reservation awaiting its receipt.
+  const samples = [
+    { number: "43", workflow: "nightly.yml", variant: "internalOnly", note: {
+      sourceId: "offline-launch", featureId: "offline", testing: "Open a saved article in airplane mode.",
+      summary: "Keep reading without a connection.", approved: false,
+    } },
+    { number: "44", workflow: "ci.yml", variant: "distribution", note: {
+      sourceId: "links", summary: "Open saved links faster.", approved: true,
+    } },
+  ] as const;
+  for (const { number, workflow, variant, note } of samples) {
+    const runId = String(fake.runs.find(r => r.repository === mobile && r.workflow === workflow)!.id);
+    const frozen = buildView(catalog.flags.map(f => flagView(f, f.retired ? null :
+      { ready: false, outstanding: [f.activationTicket], unknown: [], added: [], missing: [] })), variant, [], new Map(), now);
+    const identity = { appId, platform, bundleId, version: "0.8.1", number, sha, variant, included: frozen.included };
+    const snapshotId = "00000000-0000-4000-8000-0000000000" + number;
+    const snapshot = { ...identity, id: snapshotId, repository: mobile, repositoryId: "123", dispatchSha: sha, runId, workflow,
+      approvedNotes: variant === "internalOnly" ? "Offline reading improvements" : null, reservedAt,
+      revision: 1, flags: frozen.flags, declared: frozen.declared };
+    await store.reserveBuild(snapshot);
+    if (variant === "internalOnly") await store.recordProduct(mobile, runId, { ...identity, snapshotId, exportMethod: "app-store-connect-internal",
+      archiveSha256: "a".repeat(64), verifiedAt: new Date(verifiedAt).toISOString() });
+    const edits = await store.noteEdits(demoObserver.scope);
+    const edition = prepareEdition(snapshot, { snapshotId, runId, expectedRevision: edits.length, requestId: "demo-" + number,
+      reason: "Review launch", entries: [{ ...note, highlights: [] }] }, edits, "demo", reservedAt);
+    if (!edition) throw new Error("Invalid demo notes");
+    await store.appendEdition(demoObserver, edition);
+  }
   const old = { version: "0.8.0", number: "41", id: "mobile-41" };
-  const current = { version: identity.version, number: identity.number, id: "mobile-43" };
+  const current = { version: "0.8.1", number: "43", id: "mobile-43" };
   const valid = { processing: "VALID", expired: false, expiresAt: now + 80 * DAY, internal: "IN_BETA_TESTING", internalActive: true };
   const state = "READY_FOR_DISTRIBUTION";
   await store.beginApple(demoObserver, "demo", "demo", now);

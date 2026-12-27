@@ -689,3 +689,13 @@ body.login-page { display: block; overflow-y: auto; }
 :root[data-duo] .filter-close { display: flex; margin-left: auto; }
 :root[data-duo] .popover-panel { max-height: calc(100dvh - 16px); overflow-y: auto; }
 :root[data-duo] :is(#status, #live-status) { bottom: var(--space-3); }
+
+/* Feature decisions and release notes share the width of the detail pane. */
+.flag-counts, #flag-error { padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
+.flag-rationale { margin: var(--space-3) 0; overflow-wrap: anywhere; }
+.flag-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.flag-tools select { width: auto; }
+.flag-tools p { flex-basis: 100%; }
+#d-preflight .block-head { flex-wrap: wrap; }
+#d-edition .facts dd > span, .facts dd > span:has(.sub) { min-width: 0; max-width: 100%; }
+#edition .check { display: flex; align-items: center; gap: var(--space-2); }

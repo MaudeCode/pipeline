@@ -288,6 +288,7 @@ export class FakeGitHub {
     madePublic(mobile, "v0.8.0", "failure", 4 * 24 * 60);
     this.commit(mobile, "chore: bump the base image", ago(26 * 60));
     done(mobile, "nightly.yml", "schedule", "main", "success", 60);
+    done(mobile, "ci.yml", "push", "main", "success", 50);
 
     const pricing = this.commit(site, "feat: add the pricing page", ago(4 * 60));
     const hero = this.commit(site, "fix: tighten the hero copy", ago(3 * 60));
@@ -323,6 +324,10 @@ export class FakeGitHub {
 
     this.flagManifests.set(this.head(mobile).sha, JSON.stringify({ version: 1, features: [
       { id: "offline", name: "Offline reading", rationale: "Read on flights", owner: "Mobile", activationTicket: "APP-1", prerequisites: ["APP-2"] },
+      { id: "reader", name: "Reader mode", rationale: "Remove distractions from articles", owner: "Mobile", activationTicket: "APP-3", prerequisites: [] },
+      { id: "sync", name: "Cloud sync", rationale: "Keep devices in sync", owner: "Accounts", activationTicket: "APP-4", prerequisites: [] },
+      { id: "search", name: "Smart search", rationale: "Find related pages", owner: "Search", activationTicket: "APP-5", prerequisites: ["APP-6"] },
+      { id: "themes", name: "Custom themes", rationale: "Choose a reading palette", owner: "Mobile", activationTicket: "APP-7", prerequisites: [] },
     ] }));
     headAt(worker, 60);
     this.setRefs(worker, { defaultBranch: "main", branches: ["main"], tags: ["v2.3.0", "v2.3.1"] });
@@ -701,6 +706,12 @@ export class FakeGitHub {
     this.requests.push(`${req.method} ${path}`);
     let m: RegExpMatchArray | null;
 
+    // The demo tracker shares this loopback server and its latency. Offline reading has unknown evidence.
+    const ticket = /^\/api\/v1\/projects\/APP\/tickets\/(APP-[3-7])(\/relations)?$/.exec(path);
+    if (ticket && req.headers.get("authorization") === "Bearer demo-tracker") {
+      if (ticket[2]) return Response.json(ticket[1] === "APP-5" ? [{ sourceKey: "APP-6", targetKey: "APP-5", type: "blocks", restricted: false }] : []);
+      return Response.json({ ticket: { key: ticket[1], archived: false, status: ticket[1] === "APP-6" ? "todo" : "done" } });
+    }
     if (path === "/app" && req.method === "GET") {
       if (!this.validJwt(req)) return Response.json({ message: "Bad credentials" }, { status: 401 });
       const fault = this.faults.app.shift();
