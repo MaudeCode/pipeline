@@ -1,3 +1,5 @@
+import { refreshNotes, type Edition, type Publication } from "./release-notes";
+import type { AppleApp } from "./config";
 import type { Archive } from "./builds";
 import type { Catalog, FlagAudit } from "./feature-flags";
 import type { SQL } from "bun";
@@ -327,6 +329,15 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
      version TEXT NOT NULL, build_number BIGINT NOT NULL, variant TEXT NOT NULL, snapshot TEXT NOT NULL, receipt TEXT,
      PRIMARY KEY (repository, run_id), UNIQUE (app_id, platform, version, build_number)
    );`,
+  `CREATE TABLE IF NOT EXISTS note_editions (
+     scope TEXT NOT NULL, revision BIGINT NOT NULL, repository TEXT COLLATE nocase NOT NULL, run_id TEXT NOT NULL,
+     request_id TEXT NOT NULL, edition TEXT NOT NULL, PRIMARY KEY(scope, revision), UNIQUE(scope, request_id)
+   );
+   CREATE INDEX IF NOT EXISTS note_run ON note_editions(scope, run_id, revision);
+   CREATE TABLE IF NOT EXISTS note_publications (
+     scope TEXT NOT NULL, sequence BIGINT NOT NULL, snapshot_id TEXT NOT NULL, channel TEXT NOT NULL,
+     publication TEXT NOT NULL, PRIMARY KEY(scope, sequence), UNIQUE(scope, snapshot_id, channel)
+   );`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -566,6 +577,38 @@ export class Store {
       repository, audit.expectedRevision + 1, audit.requestId, audit.action === "import" ? null : audit.featureId, JSON.stringify(catalog), JSON.stringify(audit));
   }
 
+  async noteEdits(scope: string) {
+    const rows = await this.all("SELECT edition FROM note_editions WHERE scope = ? ORDER BY revision", scope);
+    return rows.map(row => JSON.parse(String(row.edition)) as Edition);
+  }
+
+  async appendEdition(app: AppleApp, edit: Edition) {
+    await this.run("INSERT INTO note_editions(scope, revision, repository, run_id, request_id, edition) VALUES (?, ?, ?, ?, ?, ?)",
+      app.scope, edit.revision, app.repository, edit.runId, edit.requestId, JSON.stringify(edit));
+  }
+
+  async verifiedEditions(scope: string) {
+    const rows = await this.all(`SELECT e.edition, a.snapshot, a.receipt FROM note_editions e
+      JOIN build_archives a ON e.repository = a.repository AND e.run_id = a.run_id
+      WHERE e.scope = ? AND a.receipt IS NOT NULL AND e.revision = (
+        SELECT MAX(n.revision) FROM note_editions n WHERE n.scope = e.scope AND n.run_id = e.run_id
+      )`, scope);
+    return rows.map(row => ({ edit: JSON.parse(String(row.edition)) as Edition, archive: this.archive(row)! }));
+  }
+
+  async notePublications(scope: string, publicOnly = false) {
+    const rows = await this.all(`SELECT publication FROM note_publications WHERE scope = ?
+      ${publicOnly ? "AND channel IN ('beta', 'store')" : ""} ORDER BY sequence`, scope);
+    return rows.map(row => JSON.parse(String(row.publication)) as Publication);
+  }
+
+  async publishNotes(app: AppleApp, publication: Publication) {
+    await this.run(`INSERT INTO note_publications(scope, sequence, snapshot_id, channel, publication)
+      SELECT ?, COALESCE(MAX(sequence), 0) + 1, ?, ?, ? FROM note_publications WHERE scope = ?`,
+      app.scope, publication.snapshotId, publication.channel, JSON.stringify(publication), app.scope);
+    if (app.changelog && publication.channel !== "internal") this.changed({ resource: "changelog", repository: app.repository });
+  }
+
   private archive(row: Raw | null | undefined): Archive | null {
     return row ? { snapshot: JSON.parse(String(row.snapshot)), receipt: row.receipt ? JSON.parse(String(row.receipt)) : null } : null;
   }
@@ -713,13 +756,16 @@ export class Store {
     };
   }
 
-  async finishApple(scope: string, ticket: string, next: number, update: (previous: Observation | null) => Observation): Promise<void> {
+  async finishApple(app: AppleApp, ticket: string, next: number, update: (previous: Observation | null) => Observation): Promise<void> {
+    const { scope } = app;
     await this.locked(async () => {
       const { observation } = await this.appleObservation(scope);
+      const current = update(observation);
       // A webhook received after this read began has set due_at back to zero. Leave it due.
-      await this.run(`UPDATE apple_observers SET observation = ?, ticket = NULL, reading_until = 0, problem = NULL,
+      const saved = await this.run(`UPDATE apple_observers SET observation = ?, ticket = NULL, reading_until = 0, problem = NULL,
         retry_at = 0, due_at = CASE WHEN due_at = 0 THEN 0 ELSE CAST(? AS BIGINT) END WHERE scope = ? AND ticket = ?`,
-        JSON.stringify(update(observation)), next, scope, ticket);
+        JSON.stringify(current), next, scope, ticket);
+      if (saved) await refreshNotes(this, app, current);
     });
   }
 

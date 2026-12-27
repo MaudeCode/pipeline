@@ -240,7 +240,7 @@ export function loadConfig(env: Env = process.env): Config {
 
 export type AppleApp = {
   repository: string; appId: string; bundleId: string; platform: "IOS"; storefront: string;
-  groupId: string; publicLink: string; webhookSecret: string;
+  groupId: string; publicLink: string; webhookSecret: string; changelog?: string;
   issuerId: string; keyId: string; key: KeyObject;
   /** Persisted observations of another app, group or country must never answer this configuration. */
   scope: string;
@@ -254,13 +254,17 @@ function loadApple(env: Env, errors: string[]): AppleApp[] {
     const accounts = JSON.parse(secret(env, "APPLE_ACCOUNTS") ?? "");
     const unique = new Set<string>();
     if (!Array.isArray(apps)) throw new Error();
-    return apps.map(({ repository, appId, bundleId, platform, storefront, account, groupId, publicLink, webhookSecret }) => {
+    return apps.map(({ repository, appId, bundleId, platform, storefront, account, groupId, publicLink, webhookSecret, changelog }) => {
       const { issuerId, keyId, privateKey } = accounts[account];
       if (![repository, appId, bundleId, storefront, account, groupId, publicLink, webhookSecret, issuerId, keyId, privateKey]
         .every(value => typeof value === "string" && value.trim() && !value.includes("\0")) ||
         !/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^\d+$/.test(appId) || platform !== "IOS" ||
         !/^[a-z]{2}$/.test(storefront) || !/^[\w-]+$/.test(groupId) || !/^https:\/\/testflight\.apple\.com\/join\/[\w-]+$/.test(publicLink) ||
         webhookSecret.length < 16 || ((bundleId === "dev.kil.xenon" || repository.toLowerCase() === "xenonbrowser/browser") && storefront !== "us")) throw new Error();
+      if (changelog !== undefined) {
+        if (typeof changelog !== "string" || !/^[a-z][a-z0-9-]{0,62}$/.test(changelog) || unique.has("feed:" + changelog)) throw new Error();
+        unique.add("feed:" + changelog);
+      }
       for (const id of [repository.toLowerCase(), appId, webhookSecret]) {
         if (unique.has(id)) throw new Error();
         unique.add(id);
@@ -268,10 +272,10 @@ function loadApple(env: Env, errors: string[]): AppleApp[] {
       const key = createPrivateKey(privateKey);
       if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw new Error();
       const scope = JSON.stringify([repository.toLowerCase(), appId, bundleId, platform, storefront, groupId, publicLink]);
-      return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecret, issuerId, keyId, key, scope };
+      return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecret, issuerId, keyId, key, scope, changelog };
     });
   } catch {
-    errors.push("Invalid APPLE_APPS or APPLE_ACCOUNTS. Check app identities, unique repositories and secrets, storefronts, groups and P-256 account keys");
+    errors.push("Invalid APPLE_APPS or APPLE_ACCOUNTS. Check app identities, unique repositories, changelog names and secrets, storefronts, groups and P-256 account keys");
     return [];
   }
 }

@@ -1,3 +1,4 @@
+import { prepareEdition, notesFor, refreshNotes, type Edition, type Publication } from "./release-notes";
 import { matches, workflowAuth, type BuildRun } from "./builds";
 import { buildFlags, decideFlag, flagReadiness, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -11,12 +12,12 @@ import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFL
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, OUTCOMES, announced, buildView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
+import { DEPLOY_JOBS, OUTCOMES, announced, buildView, changelogView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { FULL_SHA, buildInput, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
 import { madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -28,6 +29,14 @@ const TYPES: Record<string, string> = { ".js": "text/javascript", ".css": "text/
 // Strong validators identify the bytes on the wire, so gzip and identity have different tags.
 function representation(bytes: Uint8Array<ArrayBuffer>) {
   return { bytes, etag: `"${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}"` };
+}
+function conditional(req: Request, bytes: Uint8Array<ArrayBuffer>, headers: Headers) {
+  const etag = headers.get("ETag");
+  const condition = req.headers.get("if-none-match");
+  if (condition === "*" || condition?.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(bytes, { headers });
 }
 const STATIC = new Map(
   readdirSync(PUBLIC_DIR, { recursive: true, encoding: "utf8" }).flatMap((file) => {
@@ -194,6 +203,9 @@ export const TOKEN_ROUTES = new Set([
   "GET jobs/:id/log",
   "GET distribution",
   "POST distribution/compare",
+  "GET release-notes",
+  "GET release-notes/history",
+  "POST release-notes",
   "GET feature-flags",
   "POST feature-flags/decision",
   "GET releases",
@@ -1035,7 +1047,10 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
         });
         await Promise.all([pass(leads), leads && catchUp()]);
         if (leads) await rereadMarked();
-        if (leads && config.apple.length) await observeApple(store, config.apple, send, now, deadline);
+        if (leads && config.apple.length) {
+          await observeApple(store, config.apple, send, now, deadline);
+          await publish();
+        }
         await saveUsage();
         await store.dropExpired(now());
       } catch (err) {
@@ -1220,8 +1235,8 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     return `<aside class="side"><a class="brand" href="/">${BRAND_ICON}<h1>${TITLE}</h1></a><nav aria-label="Pages">${links.join("")}</nav><div class="session" title="${escapeHtml(session.label)}"><span class="avatar">${avatar}</span><span class="who"><b>${escapeHtml(session.name)}</b><span>${escapeHtml(session.detail)}</span></span>${SIGN_OUT}<span id="version">${VERSION}</span>${SIDE_TOGGLE}</div></aside>`;
   }
 
-  // Only an operator opting into scoped changes receives record identifiers. Other clients keep the numeric event.
-  type Stream = { tokenId: number | null; /** `news` is false when nothing changed that a page shows. */ change(scoped: string, news: boolean): void; end(): void };
+  // Only scoped operator streams receive record identifiers. Public feeds get a refresh signal alone.
+  type Stream = { tokenId: number | null; change(scoped: string, changes: Change[] | null): void; end(): void };
   const streams = new Set<Stream>();
   /** Whether the server is stopping, so a stream still being let in ends too. */
   let ended = false;
@@ -1292,7 +1307,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       published = newest;
       // Without `changes`, the log no longer had them all, and a page reads everything.
       const scoped = JSON.stringify({ previous, revision: revision(), ...(changes && { changes }), webhooks, ...review });
-      for (const stream of streams) stream.change(scoped, !changes || changes.length > 0);
+      for (const stream of streams) stream.change(scoped, changes);
     });
   }
 
@@ -1307,7 +1322,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     for (const s of streams) if (s.tokenId !== null && (tokenId === undefined || s.tokenId === tokenId)) s.end();
   }
 
-  async function events(req: Request, principal: Principal): Promise<Response> {
+  async function events(req: Request, principal: Principal | { kind: "changelog"; repository: string }): Promise<Response> {
     const url = new URL(req.url);
     const scoped = principal.kind === "operator" && url.searchParams.get("scoped") === "1";
     // A browser that reconnects by itself sends the last `id` it got, with the address it first asked for.
@@ -1326,11 +1341,14 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
             }
           };
           const event = (name: string, data: unknown) => `event: ${name}\n${scoped ? `id: ${revision()}\n` : ""}data: ${data}\n\n`;
+          const refresh = event("refresh", "{}");
           const heartbeat = setInterval(() => send(": ping\n\n"), HEARTBEAT_MS);
           stream = {
             tokenId: principal.kind === "token" ? principal.token.id : null,
-            change: (data, news) => {
-              if (scoped || news) send(event("change", scoped ? data : published));
+            change: (data, changes) => {
+              if (principal.kind === "changelog") {
+                if (!changes || changes.some(c => c.resource === "changelog" && c.repository === principal.repository)) send(refresh);
+              } else if (scoped || !changes || changes.length) send(event("change", scoped ? data : published));
             },
             end: () => {
               clearInterval(heartbeat);
@@ -1344,7 +1362,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
           };
           streams.add(stream);
           req.signal.addEventListener("abort", () => stream.end());
-          send("retry: 3000\n\n" + (sync ? event("sync", JSON.stringify(sync)) : ""));
+          send("retry: 3000\n\n" + (principal.kind === "changelog" ? refresh : sync ? event("sync", JSON.stringify(sync)) : ""));
           if (ended || req.signal.aborted) stream.end();
         },
         cancel: () => stream.end(),
@@ -1693,6 +1711,8 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
         if (!saved.receipt) {
           saved.receipt = { ...product, verifiedAt: new Date(now()).toISOString() };
           await store.recordProduct(repository, runId, saved.receipt);
+          const observerApp = observer(repository);
+          if (observerApp) await refreshNotes(store, observerApp, (await store.appleObservation(observerApp.scope)).observation);
         }
         return json(saved);
       });
@@ -1780,6 +1800,70 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     return json({ ...current, flags, builds });
   }
 
+  async function ownerActor(req: Request, principal: Principal) {
+    const identity = principal.kind === "operator" && principal.via === "session" ? await auth.identity(req) : null;
+    return principal.kind === "token" ? `token:${principal.token.id}` :
+      identity?.method === "oidc" ? `oidc:${identity.subject}` : `operator:${principal.via}`;
+  }
+
+  async function checkOwner(principal: Principal, repository: string) {
+    if (principal.kind === "token") {
+      const token = await store.getToken(principal.token.id);
+      if (!token?.permissions.flagOwner || !inRepositories(token, repository)) throw new HttpError(403, { error: "Owner grant revoked" });
+    }
+  }
+
+  function observer(repository: string) {
+    return config.apple.find(a => a.repository.toLowerCase() === repository.toLowerCase());
+  }
+
+  async function releaseNotes(req: Request, principal: Principal, url: URL, history: boolean) {
+    const editing = req.method === "POST";
+    const body = editing ? await readJson(req) : null;
+    const target = new URL(url);
+    if (body) target.searchParams.set("repository", typeof body.repository === "string" ? body.repository : "");
+    const repository = await repositoryFor(principal, editing ? "flagOwner" : ["release", "flagOwner"], target);
+    const app = observer(repository);
+    if (!app) throw new HttpError(404, { error: "No Apple observer for this repository" });
+    const write = body && noteWrite(body);
+    if (editing && !write) throw new HttpError(400, { error: "Invalid release notes" });
+    const actor = write && await ownerActor(req, principal);
+    return store.locked(async () => {
+      if (write) await checkOwner(principal, repository);
+      const edits = await store.noteEdits(app.scope);
+      const revision = edits.at(-1)?.revision ?? 0;
+      const publications = await store.notePublications(app.scope);
+      if (history) return json({ revision, edits, publications });
+      const runId = write?.runId ?? url.searchParams.get("runId") ?? "";
+      const saved = await store.buildForRun(repository, runId);
+      if (!saved || saved.snapshot.appId !== app.appId || saved.snapshot.bundleId !== app.bundleId ||
+          saved.snapshot.platform !== app.platform) throw new HttpError(404, { error: "Build not found" });
+      const { snapshot } = saved;
+      if (!write) {
+        const edit = edits.findLast(e => e.snapshotId === snapshot.id);
+        const preview = (channel: Publication["channel"]) => publications.find(p => p.snapshotId === snapshot.id && p.channel === channel)
+          ?? (edit && notesFor(edit, channel, publications)) ?? null;
+        return json({ revision, snapshotId: snapshot.id, verified: !!saved.receipt, edit: edit ?? null,
+          internal: preview("internal"), beta: preview("beta"), store: preview("store") });
+      }
+      const previous = edits.find(e => e.requestId === write.requestId);
+      const receipt = (audit: Edition) => json({ revision: audit.revision, audit });
+      if (previous) {
+        if (actor !== previous.actor || !matches(previous, write)) throw new HttpError(409, { error: "Request ID already used for another change" });
+        return receipt(previous);
+      }
+      if (snapshot.id !== write.snapshotId || revision !== write.expectedRevision ||
+          publications.some(p => p.snapshotId === snapshot.id && p.channel !== "internal")) {
+        throw new HttpError(409, { error: "Snapshot or revision changed, or already public" });
+      }
+      const edit = prepareEdition(snapshot, write, edits, actor!, new Date(now()).toISOString());
+      if (!edit) throw new HttpError(409, { error: "Unknown flag or changed source association" });
+      await store.appendEdition(app, edit);
+      await refreshNotes(store, app, (await store.appleObservation(app.scope)).observation);
+      return receipt(edit);
+    });
+  }
+
   async function writeFlags(req: Request, principal: Principal, importing: boolean) {
     if (importing) operatorOnly(principal);
     else authorize(principal, "flagOwner");
@@ -1788,9 +1872,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     if (!repository) throw new HttpError(404, { error: "GitHub App is not installed on that repository" });
     const write = flagWrite(body, importing);
     if (!write) throw new HttpError(400, { error: "Invalid feature flag request" });
-    const identity = principal.kind === "operator" && principal.via === "session" ? await auth.identity(req) : null;
-    const actor = principal.kind === "token" ? `token:${principal.token.id}` :
-      identity?.method === "oidc" ? `oidc:${identity.subject}` : `operator:${principal.via}`;
+    const actor = await ownerActor(req, principal);
     const authority = principal.kind === "token" ? "flagOwner" : "operator";
     const receipt = (audit: FlagAudit) => json({ repository, revision: audit.expectedRevision + 1, audit });
     const replay = async () => {
@@ -1837,10 +1919,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       values = result;
     }
     return store.locked(async () => {
-      if (principal.kind === "token") {
-        const token = await store.getToken(principal.token.id);
-        if (!token?.permissions.flagOwner || !inRepositories(token, repository)) throw new HttpError(403, { error: "Owner grant revoked" });
-      }
+      await checkOwner(principal, repository);
       const retried = await current();
       if (retried.saved) return retried.saved;
       const audit: FlagAudit = { ...write, ...values, actor, authority, at: new Date(now()).toISOString() };
@@ -1945,6 +2024,13 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       return new Response(head + text, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     }
 
+    if (resource === "release-notes" && ((parts.length === 1 && (method === "GET" || method === "POST")) ||
+        (parts.length === 2 && rawId === "history" && method === "GET"))) {
+      const response = await releaseNotes(req, principal, url, rawId === "history");
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    }
+
     if (resource === "feature-flags") {
       if (method === "GET" && parts.length === 1) return flagsFor(await repositoryFor(principal, ["release", "flagOwner"], url), url.searchParams);
       if (method === "POST" && parts.length === 2 && (rawId === "import" || rawId === "decision")) return writeFlags(req, principal, rawId === "import");
@@ -1989,7 +2075,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     if (resource === "distribution" && ((method === "GET" && parts.length === 1) ||
       (method === "POST" && parts.length === 2 && (rawId === "compare" || rawId === "import")))) {
       const repository = await repositoryFor(principal, "release", url);
-      const app = config.apple.find(a => a.repository.toLowerCase() === repository.toLowerCase());
+      const app = observer(repository);
       if (!app) return json({ error: "No Apple observer for this repository" }, 404);
       if (method === "GET") return json(distributionView(app, await store.appleObservation(app.scope), now()));
       const apply = rawId === "import";
@@ -2231,6 +2317,19 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     const path = url.pathname;
     const method = req.method;
 
+    if (path.startsWith("/changelog/")) {
+      const stream = path.endsWith("/events");
+      const app = config.apple.find(a => a.changelog && path === "/changelog/v1/" + a.changelog + (stream ? "/events" : ""));
+      if (!app || method !== "GET") return json({ error: "Not found" }, 404, { "Cache-Control": "no-store" });
+      try {
+        if (stream) return await events(req, { kind: "changelog", repository: app.repository });
+        const feed = changelogView(app, await store.notePublications(app.scope, true));
+        const { bytes, etag } = representation(encoder.encode(JSON.stringify(feed)));
+        return conditional(req, bytes, new Headers({ "Content-Type": "application/json", "Cache-Control": "public, no-cache", ETag: etag }));
+      } catch {
+        return json({ error: "Unavailable" }, 503, { "Cache-Control": "no-store" });
+      }
+    }
     if (path === "/healthz") return json({ status: "ok" });
     if (path === "/readyz") {
       // Null when the database does not answer.
@@ -2252,11 +2351,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       const headers = new Headers({ "Content-Type": asset.type, "Cache-Control": keep, ETag: etag });
       if (asset.gzip) headers.set("Vary", "Accept-Encoding");
       if (gzip) headers.set("Content-Encoding", "gzip");
-      const condition = req.headers.get("if-none-match");
-      if (condition === "*" || condition?.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag)) {
-        return new Response(null, { status: 304, headers });
-      }
-      return new Response(bytes, { headers });
+      return conditional(req, bytes, headers);
     }
     // The manual-login URL: both ways to sign in, without starting single sign-on.
     if (method === "GET" && path === "/login") return page("login");
@@ -2423,7 +2518,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     const res = await respond(req);
     // Anything a signed-in browser asks for keeps its session going: a page, or the requests an open page makes.
     // Not when this response already sets the session (signing in or out), which must stand.
-    if (!STATIC.has(path.match(VERSIONED)?.[2] ?? path) && !res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))) {
+    if (!path.startsWith("/changelog/") && !STATIC.has(path.match(VERSIONED)?.[2] ?? path) && !res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))) {
       const renewed = await auth.renewSession(req).catch((err) => {
         if (!(err instanceof DatabaseUnavailable)) throw err;
         return null; // The next request renews it.

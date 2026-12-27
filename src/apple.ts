@@ -193,7 +193,7 @@ export async function observeApple(store: Store, apps: AppleApp[], send: typeof 
     if (!await store.beginApple(app.scope, createHash("sha256").update(app.issuerId).digest("hex"), ticket, now())) continue;
     try {
       const result = await snapshot(app, send, now, deadline);
-      await store.finishApple(app.scope, ticket, result.verifiedAt + INTERVAL, previous => reconcile(previous, result));
+      await store.finishApple(app, ticket, result.verifiedAt + INTERVAL, previous => reconcile(previous, result));
     } catch (error) {
       const limited = error instanceof RateLimited;
       await store.failApple(app.scope, ticket, limited ? error.until : now() + 60_000, limited ? "rate_limited" : "unavailable");

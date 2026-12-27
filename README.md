@@ -239,6 +239,9 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `GET /api/runs?repository=&workflow=&branch=&event=&limit=` | Recent [workflow runs](#following-runs) of every workflow in the repository, newest first (default 30, max 100). `workflow` is a file name or ID. With no `repository`: the newest runs across every repository the caller can reach (default 50, max 100; the other filters do not apply), with `unavailable` naming any repository GitHub did not answer for. Every run carries its `repository`, and the list its `checkedAt`: when its read of GitHub started, the oldest of them across repositories. A list without `workflow`, `branch`, `event` or `limit`, and each repository's part of the list across all of them, may be a [saved answer](#saved-answers); `fresh=1` always reads GitHub. |
 | `GET /api/runs/:id?repository=` | One run and the jobs of its latest attempt, with their steps. |
 | `GET /api/jobs/:id/log?repository=` | A finished job's log as `text/plain`, at most its last 512 KB. `409` while the job is still running; `503` with `Retry-After` while four other logs are downloading. |
+| `GET /api/release-notes?repository=&runId=` | Preview [release notes](#release-notes-and-public-changelogs) for one snapshot. Requires `release` or `flagOwner`. |
+| `POST /api/release-notes` | Replace the edition for a snapshot. Requires `flagOwner` or the operator. |
+| `GET /api/release-notes/history?repository=` | Editorial and publication history. Requires `release` or `flagOwner`. |
 | `GET /api/distribution?repository=` | [Apple distribution](#observing-apple-distribution) for one repository. Requires release permission. |
 | `POST /api/distribution/compare?repository=` | Compare historical evidence without importing it. Requires release permission. |
 | `POST /api/distribution/import?repository=` | Import historical build evidence atomically. Operator only. |
@@ -305,8 +308,8 @@ The secret appears only in the response to `POST /api/tokens` and `POST /api/tok
 | `delete` | `none`, `own`, `all` | Deleting a schedule and its history. |
 | `attempts` | `none`, `own`, `all` | Reconciling and resolving attempts. |
 | `runs` | `true`, `false` | Reading workflow runs, their jobs and logs, in its repositories. |
-| `flagOwner` | `true`, `false` | Read and decide build flags for explicitly listed repositories. |
-| `release` | `true`, `false` | Reading and comparing Apple observations, reading build flags and a repository's release state, including the latest tag's runs, cutting releases, making them public on TestFlight, and [deploying to staging and production](#staging-and-production), in its repositories; reading the [Releases page's list](#cutting-releases) and adding its repositories to it, with their automatic patch release. |
+| `flagOwner` | `true`, `false` | Read and decide build flags and edit release notes for explicitly listed repositories. |
+| `release` | `true`, `false` | Reading and comparing Apple observations, reading release notes, build flags and a repository's release state, including the latest tag's runs, cutting releases, making them public on TestFlight, and [deploying to staging and production](#staging-and-production), in its repositories; reading the [Releases page's list](#cutting-releases) and adding its repositories to it, with their automatic patch release. |
 
 `own` means schedules this token created; `createdByToken` on a schedule names its creator and is `null` when the operator created it. The workflow and ref lists need `create` or `edit` to be granted. `GET /api/meta` and `GET /api/cron-preview` work for any token.
 
@@ -368,11 +371,10 @@ Lowering a limit doesn't change existing schedules, which keep running. It appli
 | `list_runs(repository?, workflow?, branch?, event?, limit?)` | `GET /api/runs` |
 | `get_run(id, repository)` | `GET /api/runs/:id` |
 | `get_job_log(id, repository)` | `GET /api/jobs/:id/log` |
-| `list_feature_flags(repository, revision?)` | `GET /api/builds/v1/preview` | [Workflow only](#frozen-builds-v1). Resolve flags for the selected `sha` or retrieve the reservation. |
-| `POST /api/builds/v1/reserve` | Workflow only. Freeze one numbered build for the authenticated run. |
-| `GET /api/builds/v1/snapshot` | Workflow only. Read this run’s reservation and receipt. |
-| `POST /api/builds/v1/receipt` | Workflow only. Record the inspected product for this snapshot. |
-| `GET /api/feature-flags` |
+| `preview_release_notes(repository, runId)` | `GET /api/release-notes` |
+| `edit_release_notes(repository, runId, snapshotId, entries, expectedRevision, reason, requestId)` | `POST /api/release-notes` |
+| `release_note_history(repository)` | `GET /api/release-notes/history` |
+| `list_feature_flags(repository, revision?)` | `GET /api/feature-flags` |
 | `get_feature_flag(repository, featureId)` | `GET /api/feature-flags` with `featureId` |
 | `decide_feature_flag(repository, featureId, action, expectedRevision, reason, requestId)` | `POST /api/feature-flags/decision` |
 | `get_release(repository, sha?)` | `GET /api/releases` |
@@ -613,9 +615,44 @@ A repository whose release ships a TestFlight build can send that build to publi
 
 A version's promotion runs are the workflow's runs titled exactly `TestFlight Public <tag>`; a `Release <tag>` run is never one, and a promotion never counts as a release run. While one is queued or running, asking again returns it and starts nothing; once it finished, asking again starts a new run. The submission run reports GitHub’s result. The optional Apple observer reports Beta App Review and availability separately.
 
+### Release notes and public changelogs
+
+An app owns its words and highlight approvals. Use the same repository, app ID, bundle and platform for its [frozen builds](#frozen-builds-v1) and [Apple observer](#observing-apple-distribution). The observer alone publishes nothing. Supplying an edition for a build opts it into automatic publication on confirmed availability. This does not write to Apple or GitHub.
+
+1. Read `GET /api/release-notes?repository=example-org/api&runId=37`. Use the original GitHub run ID as a decimal string. The response gives the app's current editorial `revision` (initially 0), the frozen `snapshotId`, whether a product receipt is `verified`, and the latest `edit` for this build. The `internal`, `beta` and `store` previews are null without an edition or when the variant excludes that audience. A published channel returns its saved result. A preview never records a launch.
+2. With the operator or a `flagOwner` token scoped to this repository, send a complete edition to `POST /api/release-notes`. Use a fresh request ID for each change. For example,
+
+```json
+{
+  "repository": "example-org/api", "runId": "37",
+  "snapshotId": "b39cbab9-814a-4991-90ac-3022e8f6e070",
+  "expectedRevision": 0, "requestId": "books-37-1", "reason": "Approve the offline introduction",
+  "entries": [
+    {"sourceId":"offline-intro","featureId":"reader","testing":"Try airplane mode","summary":"Read offline","approved":true,"highlights":["offline"]},
+    {"sourceId":"search-speed","summary":"Faster search","approved":true}
+  ]
+}
+```
+
+3. The response contains the new `revision` and its `audit` including the actor, time, reason, entries and frozen launches. Retry the same request as the same actor for the original receipt. A different use of the ID, stale revision, different snapshot, unknown feature, reassigned source or edit after public confirmation returns 409. A malformed edition returns 400. Reads require `release`, `flagOwner` or the operator. A missing permission returns 403 and an inaccessible app or build returns 404.
+4. Read `GET /api/release-notes/history?repository=example-org/api` for `revision`, all `edits` and immutable `publications`. Each publication identifies its snapshot, editorial revision, version, build number, channel and confirmed date. Use `delta` for build-specific tester changes, `versionNotes` for the eligible changes across rebuilds of the installed version and `storeNotes` for changes since the previous Store selection across skipped versions.
+
+Use up to 200 entries per edition. Keep each private `sourceId` stable across builds, unique within the edition and bound to the same optional `featureId`. Give ordinary fixes their own IDs even when the same commit changed a flagged feature. `testing` is internal. Only set `approved: true` for a reviewed public `summary` and include only separately approved public highlight IDs in `highlights`. Both text fields are plain text, up to 4,000 characters each. Testing alone requires `approved: false`. Raw build notes, Git messages and private IDs never supply fallback copy.
+
+Provide one launch summary per feature. An approved introduction carries forward to a later edition whose frozen flags include the feature, even with `entries: []` and no new commits. A later unapproved summary withholds that pending launch. Testing instructions never carry forward. The internal audience and the public audience each receive an introduction once. Public TestFlight and the Store share that introduction. New internal testing changes can still have their own IDs. Removing a flag filters its notes from the new build without rewriting history.
+
+Publication requires the matching verified product and an unambiguous valid Apple build with the exact version and number. A conflicting source mapping blocks publication. A Dev build never publishes. An internal-only archive cannot publish to beta or the Store. Approval, submission, uploaded metadata and imported dates alone never count. The first Apple confirmations survive expiry, replacement and observer outages.
+
+#### Website feed v1
+
+To opt in, set `"changelog":"books"` on an `APPLE_APPS` entry on every copy. Choose a unique lowercase name starting with a letter, then letters, digits or hyphens, at most 63 characters. Omit the field to keep the feed off. Both endpoints are public and take no credentials.
+
+- `GET /changelog/v1/books` returns `{"schema":1,"versions":[]}` before the first public release. Versions are newest first. Each has `version`, selected build `number`, `channel` (`beta` or `store`), ISO `releasedAt`, `notes` and `history`. The Store selection wins for that version, otherwise the highest confirmed public beta wins. A date is the first verified public beta observation or the confirmed Store release date. It describes publication, not a guarantee the build is still installable. History contains only confirmed public transitions with `number`, `channel`, `releasedAt` and `delta`. Every note has an opaque stable source `anchor`, approved `text` and public `highlights`. Render text as text.
+- `GET /changelog/v1/books/events` streams server-sent `refresh` events with empty JSON data on connection and public changes. Revalidate the feed on each event, including reconnects. Send its strong `ETag` in `If-None-Match` for 304 when unchanged. On interruption or 503 (`Unavailable`), keep the last verified response and retry. Unknown feeds return 404 (`Not found`). Never substitute an upload or a private history response.
+
 ### Observing Apple distribution
 
-Observation is optional and read-only towards Apple and GitHub. It can run alongside an existing publisher before cutover. It never promotes a build, publishes notes, changes flags, sends notifications or opens tickets. The demo ignores Apple settings. Configure all server copies alike using two server-only JSON files.
+Observation is optional and read-only towards Apple and GitHub. It can run alongside an existing publisher before cutover. It never promotes a build, changes flags, sends external notifications or opens tickets. Confirmations can publish [release notes](#release-notes-and-public-changelogs) for builds with editorial revisions. The demo ignores Apple settings. Configure all server copies alike using two server-only JSON files.
 
 - `APPLE_APPS_FILE` holds an array with one entry per repository. For example, `[{"repository":"example-org/mobile","appId":"123456789","bundleId":"org.example.mobile","platform":"IOS","account":"mobile","groupId":"external-group-id","publicLink":"https://testflight.apple.com/join/Example1","storefront":"gb","webhookSecret":"replace-with-a-unique-random-secret"}]`. Use the numeric App Store ID as a string, the external beta group's ID and exact invite link, a lowercase two-letter storefront and a different secret of at least 16 characters per app. This observer supports iOS. Xenon requires `us`. App IDs and repository names must be unique. Changing the app, platform, bundle, group, link or storefront starts a separate observation history.
 - `APPLE_ACCOUNTS_FILE` maps those account names to App Store Connect team API credentials, for example `{"mobile":{"issuerId":"issuer","keyId":"key","privateKey":"PEM contents with escaped newlines"}}`. Grant read access to the configured apps, builds, groups and Store versions. Pipeline signs short-lived tokens on the server. The public storefront lookup receives no token.
