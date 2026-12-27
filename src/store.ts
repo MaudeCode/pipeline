@@ -1,4 +1,5 @@
 import { refreshNotes, type Edition, type Publication } from "./release-notes";
+import type { Cleanup } from "./cleanup";
 import type { Archive } from "./builds";
 import type { Catalog, FlagAudit } from "./feature-flags";
 import type { SQL } from "bun";
@@ -338,6 +339,12 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
      scope TEXT NOT NULL, sequence BIGINT NOT NULL, snapshot_id TEXT NOT NULL, channel TEXT NOT NULL,
      publication TEXT NOT NULL, PRIMARY KEY(scope, sequence), UNIQUE(scope, snapshot_id, channel)
    );`,
+  `CREATE TABLE IF NOT EXISTS flag_cleanups (
+     app_id TEXT NOT NULL, platform TEXT NOT NULL, feature_id TEXT NOT NULL, repository TEXT COLLATE nocase NOT NULL,
+     shipment TEXT NOT NULL, shadow_snapshot TEXT, quarantine TEXT, ticket TEXT, problem TEXT, attempt TEXT, due_at BIGINT NOT NULL DEFAULT 0,
+     PRIMARY KEY (app_id, platform, feature_id)
+   );
+   CREATE INDEX IF NOT EXISTS cleanup_history ON flag_cleanups (repository, feature_id);`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -639,6 +646,50 @@ export class Store {
     return this.archive(await this.get("SELECT snapshot, receipt FROM build_archives WHERE repository = ? AND run_id = ?", repository, runId));
   }
 
+  async numberedBuild(appId: string, platform: string, version: string, number: string) {
+    return this.archive(await this.get(
+      "SELECT snapshot, receipt FROM build_archives WHERE app_id = ? AND platform = ? AND version = ? AND build_number = ?",
+      appId, platform, version, Number(number)));
+  }
+
+  /** A shadow snapshot cannot become live. The first verified live shipment freezes even the retry body. */
+  async recordCleanup(shipment: Cleanup["shipment"], quarantine: string | null) {
+    const { repository, appId, platform, featureId } = shipment.evidence;
+    await this.write([{ resource: "feature-flags", repository }],
+      `INSERT INTO flag_cleanups (app_id, platform, feature_id, repository, shipment, quarantine, shadow_snapshot)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (app_id, platform, feature_id) DO UPDATE
+       SET shipment = excluded.shipment, quarantine = NULL, shadow_snapshot = excluded.shadow_snapshot
+       WHERE flag_cleanups.repository = excluded.repository AND excluded.quarantine IS NULL AND
+         ((flag_cleanups.quarantine IS NOT NULL AND flag_cleanups.shadow_snapshot IS NULL) OR
+          (flag_cleanups.shadow_snapshot <> ? AND excluded.shadow_snapshot IS NULL))`,
+      appId, platform, featureId, repository, JSON.stringify(shipment), quarantine,
+      shipment.mode === "shadow" ? shipment.evidence.snapshotId : null, shipment.evidence.snapshotId);
+  }
+
+  async cleanups(repository: string, due?: number): Promise<Cleanup[]> {
+    const rows = await this.all(`SELECT shipment, quarantine, ticket, problem FROM flag_cleanups WHERE repository = ?
+      ${due === undefined ? "" : "AND ticket IS NULL AND shadow_snapshot IS NULL AND quarantine IS NULL AND due_at <= ?"}`, repository, ...(due === undefined ? [] : [due]));
+    return rows.map(r => ({
+      shipment: JSON.parse(String(r.shipment)), quarantine: r.quarantine as string | null,
+      ticket: r.ticket ? JSON.parse(String(r.ticket)) : null, problem: r.problem as string | null,
+    }));
+  }
+
+  async beginCleanup({ appId, platform, featureId }: Cleanup["shipment"]["evidence"], now: number) {
+    const attempt = randomUUID();
+    const won = await this.run(`UPDATE flag_cleanups SET attempt = ?, due_at = ?
+      WHERE app_id = ? AND platform = ? AND feature_id = ? AND ticket IS NULL AND shadow_snapshot IS NULL AND quarantine IS NULL AND due_at <= ?`,
+      attempt, now + 60_000, appId, platform, featureId, now);
+    return won ? attempt : null;
+  }
+
+  async finishCleanup(repository: string, attempt: string, ticket: Cleanup["ticket"], problem: string | null, next: number) {
+    await this.write([{ resource: "feature-flags", repository }],
+      "UPDATE flag_cleanups SET ticket = ?, problem = ?, due_at = ?, attempt = NULL WHERE attempt = ?",
+      ticket && JSON.stringify(ticket), problem, next, attempt);
+  }
+
   async lastBuild(appId: string, platform: string, version: string, distributionOnly = false) {
     return this.archive(await this.get(
       `SELECT snapshot, receipt FROM build_archives WHERE app_id = ? AND platform = ? AND version = ?
@@ -783,9 +834,9 @@ export class Store {
     };
   }
 
-  async finishApple(app: AppleObserver, ticket: string, next: number, update: (previous: Observation | null) => Observation): Promise<void> {
+  async finishApple(app: AppleObserver, ticket: string, next: number, update: (previous: Observation | null) => Observation): Promise<Observation | null> {
     const { scope } = app;
-    await this.locked(async () => {
+    return this.locked(async () => {
       const { observation } = await this.appleObservation(scope);
       const current = update(observation);
       // A webhook received after this read began has set due_at back to zero. Leave it due.
@@ -793,6 +844,7 @@ export class Store {
         retry_at = 0, due_at = CASE WHEN due_at = 0 THEN 0 ELSE CAST(? AS BIGINT) END WHERE scope = ? AND ticket = ?`,
         JSON.stringify(current), next, scope, ticket);
       if (saved) await refreshNotes(this, app, current);
+      return saved ? current : null;
     });
   }
 

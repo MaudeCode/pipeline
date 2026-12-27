@@ -1,6 +1,7 @@
 import { prepareEdition, notesFor, refreshNotes, type Edition, type Publication } from "./release-notes";
+import { deliverCleanups } from "./cleanup";
 import { matches, workflowAuth, type BuildRun } from "./builds";
-import { buildFlags, decideFlag, flagReadiness, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
+import { buildFlags, decideFlag, enabledForDistribution, flagReadiness, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -12,7 +13,7 @@ import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFL
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, OUTCOMES, announced, buildHistoryView, buildView, changelogView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
+import { DEPLOY_JOBS, OUTCOMES, announced, buildHistoryView, buildView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
@@ -254,6 +255,7 @@ function authorize(principal: Principal, actions: Action | Action[], schedule?: 
 
 export async function createApp({ config, demoObserver, now = Date.now, deadline, log = new Logger(undefined, now), fetch: send = globalThis.fetch }: AppOptions) {
   log.addSecret(config.operatorToken);
+  if (config.cleanupToken) log.addSecret(config.cleanupToken);
   if (config.kanvil) log.addSecret(config.kanvil.token);
   log.addSecret(config.github.privateKey);
   for (const app of config.apple) log.addSecret(app.webhookSecret);
@@ -1062,8 +1064,9 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
         await Promise.all([pass(leads), leads && catchUp()]);
         if (leads) await rereadMarked();
         if (leads && config.apple.length) {
-          await observeApple(store, config.apple, send, now, deadline);
+          await observeApple(store, config, send, now, deadline);
           await publish();
+          await deliverCleanups(store, config, send, now, deadline);
         }
         await saveUsage();
         await store.dropExpired(now());
@@ -1792,6 +1795,14 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
 
   const manifestFor = (repository: string) => fromGitHub("feature flags", () => github.flagManifest(repository));
 
+  async function cleanupHistory(repository: string) {
+    const app = observer(repository);
+    const rows = await store.cleanups(repository);
+    const records = new Map(rows.filter(c => !app || c.shipment.evidence.appId === app.appId)
+      .map(c => [c.shipment.evidence.featureId, c]));
+    return { app, records };
+  }
+
   async function flagsFor(repository: string, query: URLSearchParams) {
     const revision = query.has("revision") ? id(query.get("revision")!) : undefined;
     const row = await store.flagRevision(repository, revision);
@@ -1808,13 +1819,14 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     if (revision) return json({ ...base, status: "historical", flags: selected, audit: row.audit });
     const manifest = await manifestFor(repository);
     const status = manifestStatus(catalog, manifest);
-    const flags = await flagViews(selected);
+    const [flags, { records }] = await Promise.all([flagViews(selected), cleanupHistory(repository)]);
+    const cleanup = (flag: Catalog["flags"][number]) => cleanupView(flag, records.get(flag.id));
     const current = { ...base, status, head: manifest.sha };
-    if (featureId !== null) return json({ ...current, flag: flags[0], history: await store.flagHistory(repository, featureId, row.revision) });
+    if (featureId !== null) return json({ ...current, flag: flags[0], cleanup: cleanup(flags[0]!), history: await store.flagHistory(repository, featureId, row.revision) });
     const builds = status === "current" ? {
       dev: buildFlags(flags, "dev"), internalOnly: buildFlags(flags, "internalOnly"), distribution: buildFlags(flags, "distribution"),
     } : null;
-    return json({ ...current, flags, builds });
+    return json({ ...current, flags: flags.map(flag => ({ ...flag, cleanup: cleanup(flag) })), builds });
   }
 
   async function ownerActor(req: Request, principal: Principal) {
@@ -1940,6 +1952,19 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       await checkOwner(principal, repository);
       const retried = await current();
       if (retried.saved) return retried.saved;
+      if (write.action === "import" && row) {
+        const removed = row.catalog.flags.filter(f => !f.retired && catalog.flags.some(next => next.id === f.id && next.retired));
+        if (removed.length) {
+          const { app, records } = await cleanupHistory(repository);
+          for (const flag of removed) {
+            const record = records.get(flag.id);
+            if (!record && !app?.cleanup) continue;
+            if (!enabledForDistribution(flag) || !record?.ticket || record.quarantine || record.shipment.evidence.appId !== app?.appId) {
+              throw new HttpError(409, { error: `Retiring ${flag.id} requires Distribution and a verified Store cleanup ticket` });
+            }
+          }
+        }
+      }
       const audit: FlagAudit = { ...write, ...values, actor, authority, at: new Date(now()).toISOString() };
       await store.appendFlags(repository, catalog, audit);
       return receipt(audit);

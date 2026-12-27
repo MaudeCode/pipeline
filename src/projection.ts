@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { compareBuilds, type Publication } from "./release-notes";
+import type { Cleanup } from "./cleanup";
 import type { Archive } from "./builds";
 import type { AppleApp, AppleObserver } from "./config";
-import { buildFlags, type Flag, type Readiness } from "./feature-flags";
+import { buildFlags, enabledForDistribution, type Flag, type Readiness } from "./feature-flags";
 import { formatLocal } from "./cron";
 import type { WorkflowJob, WorkflowRun } from "./github";
 import type { AttemptRow, AttemptState, CatchUp, OccurrenceRow, ScheduleRow, Store, TokenRow, WebhookRow } from "./store";
@@ -400,6 +401,14 @@ const FLAG_STATES = {
   shipped: { label: "Shipped", tone: "ok" },
   retired: { label: "Retired", tone: "neutral" },
 } satisfies Record<string, { label: string; tone: Tone }>;
+
+export function cleanupView(flag: Flag, cleanup: Cleanup | undefined) {
+  if (!cleanup) return null;
+  const { shipment, ticket, problem, quarantine } = cleanup;
+  const state = flag.retired ? "archived" : quarantine ? "quarantined" : shipment.mode === "shadow" ? "shadow" :
+    !enabledForDistribution(flag) ? "suspended" : problem ? "failed" : ticket ? "outstanding" : "pending";
+  return { state, evidence: shipment.evidence, ticket, problem: quarantine ?? problem };
+}
 
 export function flagView(flag: Flag, readiness: Readiness | null) {
   const state = flag.retired ? "retired" : flag.hold ? "held" : flag.shipped ? "shipped" :
