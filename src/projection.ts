@@ -448,7 +448,7 @@ export function buildView(rows: ReturnType<typeof flagView>[], variant: Paramete
 }
 
 /** The only public serialization, including all nested history. Source IDs and feature decisions stay private. */
-export function changelogView(app: AppleApp, publications: Publication[]) {
+export function changelogView(app: AppleApp, publications: Publication[], builds: ReturnType<typeof distributionView>["builds"]) {
   const publicRows = publications.filter(p => p.channel === "beta" || p.channel === "store").sort(compareBuilds);
   const notes = (rows: Publication["delta"]) => rows.map(({ sourceId, text, highlights }) => ({
     anchor: createHash("sha256").update(JSON.stringify([app.appId, sourceId])).digest("hex").slice(0, 32),
@@ -458,7 +458,8 @@ export function changelogView(app: AppleApp, publications: Publication[]) {
   const versions = [...Map.groupBy(publicRows, p => p.version)].reverse().map(([version, rows]) => {
     const selected = rows.findLast(p => p.channel === "store") ?? rows.at(-1)!;
     return {
-      version, ...identity(selected), notes: notes(selected.versionNotes),
+      version, ...identity(selected), notes: notes(selected.storeNotes ?? selected.versionNotes),
+      active: selected.channel === "beta" && builds.some(b => b.id === selected.appleBuildId && b.publicActive),
       history: rows.map(p => ({ ...identity(p), delta: notes(p.delta) })),
     };
   });

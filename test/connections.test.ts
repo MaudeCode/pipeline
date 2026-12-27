@@ -24,6 +24,14 @@ async function setup(env: Record<string, string> = {}, apple = app(REPOS[0]!, "1
   return { apple, repository, change: (what: string, body: object) => h.call("PUT", "/api/connections/" + what, body) };
 }
 
+test("connecting Xenon publishes only its confirmed changelog, even before the first public build", async () => {
+  const { apple, change } = await setup(applePeer([app(REPOS[0]!, "123", "us")], () => 0).env, app("xenonbrowser/browser", "234", "us"));
+  const feed = (slug: string) => h.call("GET", "/changelog/v1/" + slug, undefined, { authorization: "" });
+  expect((await change("apple", apple.key)).status).toBe(200);
+  expect((await feed("xenon")).body).toEqual({ schema: 1, versions: [] });
+  expect((await feed("api")).status).toBe(404);
+});
+
 test("the operator's connections work on every copy, stay secret and end when disconnected", async () => {
   const { apple, repository, change } = await setup();
   const other = h.at(await h.start());

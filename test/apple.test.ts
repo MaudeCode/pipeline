@@ -226,7 +226,8 @@ test("a filtered beta keeps ordinary fixes, later private builds never replace i
   a.group = ["new"];
   a.builds[1]!.external = "IN_BETA_TESTING";
   await refresh(a);
-  expect((await feed(a, old.headers.get("etag")!)).status).toBe(304);
+  const expired = await feed(a, old.headers.get("etag")!);
+  expect(expired.body.versions).toEqual([{ ...old.body.versions[0], active: false }]);
   a.version = "3.0.0";
   a.builds = a.builds.map((b, i) => ({ ...b, id: "later" + i, number: String(i + 3) }));
   a.selected = "later0";
@@ -237,7 +238,9 @@ test("a filtered beta keeps ordinary fixes, later private builds never replace i
   const published = (await history(a)).publications.find((r: any) => r.channel === "store");
   expect(published.delta.map((n: any) => n.text)).toEqual([launch.summary]);
   expect(published.storeNotes.map((n: any) => n.text)).toEqual([fix.summary, launch.summary]);
-  expect((await feed(a)).body.versions.map((v: any) => v.version)).toEqual(["3.0.0", "1.0.0"]);
+  const versions = (await feed(a)).body.versions;
+  expect(versions.map((v: any) => v.version)).toEqual(["3.0.0", "1.0.0"]);
+  expect(versions[0].notes.map((n: any) => n.text)).toEqual([fix.summary, launch.summary]);
 });
 
 test("note edits bind the snapshot, actor, revision and retry to one app", async () => {

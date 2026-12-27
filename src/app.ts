@@ -1243,7 +1243,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     },
     "/runs": { name: "runs", label: "Runs", icon: "activity", data: async (url) => ({ known: await knownRuns(url.searchParams.get("repository")?.trim() ?? "") }) },
     "/releases": { name: "releases", label: "Releases", icon: "tag", data: releasesView },
-    "/feature-flags": { name: "feature-flags", label: "Feature Flags", icon: "flag", data: async () => ({ repositories: await store.flagRepositories(), states: FLAG_STATES }) },
+    "/feature-flags": { name: "feature-flags", label: "Feature Flags", icon: "flag", data: async () => ({ repositories: await flagRepositories(), states: FLAG_STATES }) },
     "/tokens": { name: "tokens", label: "Tokens", icon: "key-round", settings: true, data: async () => ({ tokens: (await store.listTokens()).map(tokenView) }) },
     "/webhook": { name: "webhook", label: "Webhook", icon: "webhook", settings: true, data: async () => ({ webhook: await webhook(), path: WEBHOOK_PATH }) },
     "/connections": { name: "connections", label: "Connections", icon: "link", settings: true, data: async () => ({ connections: await connectionsView() }) },
@@ -1800,7 +1800,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   }
 
   async function releaseBuild(repository: string, state: Pick<ReleaseState, "head" | "workflow" | "defaultBranch"> & { buildIntent?: boolean }, sha: string, variant: BuildRun["variant"] = "distribution") {
-    const row = await store.flagRevision(repository);
+    const row = await currentFlags(repository);
     const app = buildApp(repository);
     if (!row && !app) return null;
     const build = row ? await resolveBuild(repository, state.head.sha, sha, variant, row) : {
@@ -1887,7 +1887,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     };
     const prior = await replay();
     if (prior) return prior;
-    const row = await store.flagRevision(repository);
+    const row = await currentFlags(repository);
     if (!row) throw conflict("Enroll this repository before reserving builds");
     // A workflow can arrive before the dispatch response, or be the only evidence that GitHub accepted it.
     // Recover by GitHub's title, never by a version or source supplied in the reservation.
@@ -1941,9 +1941,35 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     return { app, records };
   }
 
+  async function flagRepositories() {
+    return [...new Set([...(await store.flagRepositories()), ...trustedApps.map(app => app.repository)])].sort();
+  }
+
+  // Only a trusted app's default branch can discover flags. Importing preserves
+  // decisions and never promotes a new ID. Old revisions and retries stay frozen.
+  async function currentFlags(repository: string) {
+    const row = await store.flagRevision(repository);
+    if (!buildApp(repository)) return row;
+    const manifest = await manifestFor(repository);
+    if (!manifest.contents || row?.catalog.blob === manifest.blob) return row;
+    const { catalog } = importFlags(row?.catalog ?? null, manifest);
+    if (!catalog) return row;
+    return store.locked(async () => {
+      const current = await store.flagRevision(repository);
+      if (current?.revision !== row?.revision) return current;
+      if (row && !await checkRetirement(repository, row.catalog, catalog, true)) return row;
+      await store.appendFlags(repository, catalog, {
+        action: "import", actor: "pipeline:default-branch", authority: "pipeline", at: new Date(now()).toISOString(),
+        before: row?.catalog.sha ?? null, after: catalog.sha, sha: catalog.sha, reason: "Sync declared build flags",
+        requestId: crypto.randomUUID(), expectedRevision: row?.revision ?? 0,
+      });
+      return store.flagRevision(repository);
+    });
+  }
+
   async function flagsFor(repository: string, query: URLSearchParams) {
     const revision = query.has("revision") ? id(query.get("revision")!) : undefined;
-    const row = await store.flagRevision(repository, revision);
+    const row = revision ? await store.flagRevision(repository, revision) : await currentFlags(repository);
     const featureId = query.get("featureId");
     if (!row) {
       if (revision || featureId !== null) throw new HttpError(404, { error: "Feature or revision not found" });
@@ -2051,20 +2077,22 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     return { manifest, catalog: result.catalog };
   }
 
-  async function checkRetirement(repository: string, previous: Catalog, catalog: Catalog) {
+  async function checkRetirement(repository: string, previous: Catalog, catalog: Catalog, automatic = false) {
     const removed = previous.flags.filter(f => !f.retired && catalog.flags.some(next => next.id === f.id && next.retired));
-    if (!removed.length) return;
+    if (!removed.length) return true;
     const { app, records } = await cleanupHistory(repository);
     const products = await store.buildHistory(repository);
     for (const flag of removed) {
       const record = records.get(flag.id);
       // A feature in no product made for people outside the team has nothing to prove. One that is in such a product
       // may be public already, before Apple has been read and its ticket opened.
-      if (!record && !(app?.cleanup && products.some(p => p.receipt?.variant === "distribution" && p.receipt.included.includes(flag.id)))) continue;
+      if (!automatic && !record && !(app?.cleanup && products.some(p => p.receipt?.variant === "distribution" && p.receipt.included.includes(flag.id)))) continue;
       if (!enabledForDistribution(flag) || !record?.ticket || record.quarantine || record.shipment.evidence.appId !== app?.appId) {
+        if (automatic) return false;
         throw new HttpError(409, { error: `Retiring ${flag.id} requires Distribution and a verified cleanup ticket` });
       }
     }
+    return true;
   }
 
   async function previewImport(repository: string) {
@@ -2248,7 +2276,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     if (resource === "feature-flags") {
       if (method === "GET" && parts.length === 2 && rawId === "repositories") {
         authorize(principal, ["release", "flagOwner"]);
-        const repositories = await store.flagRepositories();
+        const repositories = await flagRepositories();
         return json({ repositories: principal.kind === "token" ? repositories.filter(r => inRepositories(principal.token, r)) : repositories });
       }
       if (method === "GET" && parts.length === 2 && rawId === "import") return previewImport(await repositoryFor(principal, "flagOwner", url));
@@ -2569,7 +2597,8 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       if (!app || method !== "GET") return json({ error: "Not found" }, 404, { "Cache-Control": "no-store" });
       try {
         if (stream) return await events(req, { kind: "changelog", repository: app.repository, peer: server?.requestIP(req)?.address || "unknown" });
-        const feed = changelogView(app, await store.notePublications(app.scope, true));
+        const distribution = distributionView(app, await store.appleObservation(app.scope), now());
+        const feed = changelogView(app, await store.notePublications(app.scope, true), distribution.builds);
         const { bytes, etag } = representation(encoder.encode(JSON.stringify(feed)));
         return conditional(req, bytes, new Headers({ "Content-Type": "application/json", "Cache-Control": "public, no-cache", ETag: etag }));
       } catch {

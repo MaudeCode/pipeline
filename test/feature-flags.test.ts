@@ -163,6 +163,28 @@ const builds = "/api/builds/v1/";
 const reserve = (body: object, headers: Record<string, string>, caller = h.call) => caller("POST", builds + "reserve", body, headers);
 const release = (sha: string) => ({ repository: api, tag: "v1.0.0", sha });
 
+test("trusted apps discover a first flag without an operator import", async () => {
+  await setup();
+  const sha = h.fake.commit(api, "First declaration");
+  h.fake.flagManifests.set(sha, JSON.stringify({ version: 1, features: [feature] }));
+  expect((await h.call("GET", path + "/repositories")).body.repositories).toContain(api);
+  expect(await read()).toMatchObject({ revision: 1, builds: { dev: ["reader"], distribution: [], internalOnly: [] } });
+});
+
+test("a new declaration defaults to Dev without changing the enabled flag or requiring import", async () => {
+  await candidate();
+  await decide("distribution", 1);
+  const sha = h.fake.commit(api, "Add a feature and rename the first");
+  h.fake.flagManifests.set(sha, JSON.stringify({ version: 1, features: [
+    { ...feature, name: "Offline reader" }, { ...feature, id: "notes", name: "Notes", activationTicket: "APP-3" },
+  ] }));
+  const preview = (await h.call("GET", "/api/releases?repository=" + api)).body.build;
+  expect(preview).toMatchObject({ blocked: [], included: ["reader"], declared: ["notes", "reader"] });
+  expect(await read()).toMatchObject({ revision: 3, status: "current", flags: [
+    { name: "Offline reader", state: "public" }, { id: "notes", state: "dev" },
+  ] });
+});
+
 test("build preflight blocks stale declarations but leaves unreleased and held features out", async () => {
   const { sha } = await candidate();
   const preview = async () => (await h.call("GET", "/api/releases?repository=" + api)).body.build;
