@@ -149,7 +149,7 @@ const TOOLS: Record<string, Tool> = {
   },
   get_feature_flag: {
     route: "GET /api/feature-flags",
-    description: "One feature flag: where it ships, the builds verified to include it (included), its history and its cleanup after an App Store release. Before removing a flag from the code, check that it is still public and has no hold. Needs release or flagOwner.",
+    description: "One feature flag: where it ships, the builds verified to include it (included), its history and its cleanup ticket, opened once the feature is in public TestFlight. Before removing a flag from the code, check that it is still public and has no hold. Needs release or flagOwner.",
     properties: { repository: REPOSITORY, featureId: { type: "string" } },
     required: ["repository", "featureId"],
     readOnly: true,

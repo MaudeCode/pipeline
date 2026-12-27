@@ -315,15 +315,15 @@ test("release history distinguishes reservations from observed flags after a lat
 const projectId = "01234567-89ab-4cde-8012-0123456789ab";
 const cleanupDetail = async () => (await read(api, "&featureId=reader")).cleanup;
 
-async function mapSources(peer: ReturnType<typeof app>) {
+async function mapSources(peer: ReturnType<typeof app>, sha: string) {
   const { repository, appId, platform } = peer.config;
   const records = peer.builds.map(({ id, number }) => ({
-    id: appId + "-" + id, version: peer.version, number, sha: h.fake.head(repository).sha, source: "release ledger",
+    id: appId + "-" + id, version: peer.version, number, sha, source: "release ledger",
   }));
   expect((await h.call("POST", "/api/distribution/import?repository=" + repository, { appId, platform, records })).status).toBe(200);
 }
 
-async function shipment({ mode = "live", second = false, mapped = true, ambiguous = false } = {}) {
+async function shipment({ mode = "live", second = false, ambiguous = false } = {}) {
   const apple = app(api, fixture.reserve.appId, "us");
   Object.assign(apple.config, { bundleId: fixture.reserve.bundleId, cleanup: { mode, projectId, scope: "ios" } });
   apple.live = apple.version = fixture.reserve.version;
@@ -382,12 +382,10 @@ async function shipment({ mode = "live", second = false, mapped = true, ambiguou
     expect((await publish()).status).toBe(200);
   }
   const report = await archive("41", 2, ["reader"]);
-  for (const peer of apps) peer.live = "";
+  // On the App Store alone, until a test adds public testers.
+  for (const peer of apps) Object.assign(peer, { live: "", group: [] });
   await h.tick();
-  for (const peer of apps) {
-    if (mapped) await mapSources(peer);
-    peer.live = peer.version;
-  }
+  for (const peer of apps) peer.live = peer.version;
   h.clock.advance(16 * MINUTE);
   return { apple, created, tracker, archive, report, sha };
 }
@@ -414,7 +412,7 @@ test("Store cleanup uses only the included numbered product and survives a lost 
   h.clock.advance(16 * MINUTE);
   await h.tick();
   expect(created.size).toBe(1);
-  expect(await cleanupDetail()).toMatchObject({ state: "failed", evidence: { number: "41", sha, appleBuildId: "123-old" } });
+  expect(await cleanupDetail()).toMatchObject({ state: "failed", evidence: { channel: "store", number: "41", sha, appleBuildId: "123-old" } });
   expect(structuredClone([...created.values()][0])).toMatchObject({ kind: "chore", difficulty: "med", scopes: ["ios"],
     labels: ["chore", "med", "ios"], automationReady: false, description: expect.stringContaining(sha),
     acceptanceCriteria: expect.stringContaining("rollback") });
@@ -476,7 +474,6 @@ test("shadow shipments leave no tracker work for a later live worker", async () 
   Object.assign(apple.builds[1]!, { id: "later", number: "43" });
   h.clock.advance(16 * MINUTE);
   await h.tick();
-  await mapSources(apple);
   apple.selected = "later";
   h.clock.advance(16 * MINUTE);
   await h.tick();
@@ -548,16 +545,30 @@ test("identical feature and build numbers in two apps keep separate tickets acro
   expect(first.ticket.url).not.toBe(second.ticket.url);
 });
 
-test("a source mapping cannot trigger cleanup until another live Store confirmation", async () => {
-  const { tracker, report, apple } = await shipment({ mapped: false });
+test("public TestFlight opens the one cleanup, before any App Store release", async () => {
+  const { tracker, report, apple } = await shipment();
   expect((await report()).status).toBe(200);
+  // Internal testers have the build, and the group holds only one that Apple approved and nobody can install.
+  Object.assign(apple, { state: "PREPARE_FOR_SUBMISSION", group: ["new"] });
   await h.tick();
-  expect(tracker.writes).toBe(0);
-  expect(await cleanupDetail()).toMatchObject({ state: "quarantined", problem: "Missing source mapping" });
-  await mapSources(apple);
-  await h.tick();
-  expect(tracker.searches).toBe(0);
+  expect(await cleanupDetail()).toBeNull();
+  apple.group = ["old"];
   h.clock.advance(16 * MINUTE);
   await h.tick();
+  const opened = { state: "outstanding", ticket: { key: "APP-51" }, evidence: { channel: "testflight", number: "41", availableAt: new Date(h.clock.now()).toISOString() } };
+  expect(await cleanupDetail()).toMatchObject(opened);
+  apple.state = "READY_FOR_DISTRIBUTION";
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject(opened);
   expect(tracker.writes).toBe(1);
+});
+
+test("a source mapping with another commit stops the cleanup its receipt allows", async () => {
+  const { tracker, report, apple } = await shipment();
+  expect((await report()).status).toBe(200);
+  await mapSources(apple, "f".repeat(40));
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "quarantined", problem: "Ambiguous Apple build" });
+  expect(tracker.searches).toBe(0);
 });

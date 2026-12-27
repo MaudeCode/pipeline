@@ -7,7 +7,9 @@ import { TICKET_KEY } from "./validation";
 
 type Evidence = Pick<AppleApp, "repository" | "appId" | "bundleId" | "platform" | "storefront"> &
   Pick<Archive["snapshot"], "repositoryId" | "version" | "number" | "revision" | "sha" | "runId"> & {
-  featureId: string; appleBuildId: string; storeAt: string; observedAt: string; snapshotId: string; archiveSha256: string | null;
+  featureId: string; appleBuildId: string; snapshotId: string; archiveSha256: string | null;
+  /** Where people could first install it, and since when. */
+  channel: "testflight" | "store"; availableAt: string; observedAt: string;
 };
 
 export type Cleanup = {
@@ -26,7 +28,7 @@ function removalTicket(e: Evidence, flag: Flag, marker: string, scope: string) {
     automationReady: false, holdReason: "Owner review required. Recheck Distribution and the current revision before removal and merge.",
     description: [
       marker, `Owner: ${flag.owner} (${flag.activationTicket})`,
-      `App Store ${e.storefront}: ${e.bundleId} ${e.version} (${e.number}), Apple build ${e.appleBuildId}, available ${e.storeAt}, verified ${e.observedAt}.`,
+      `${e.channel === "store" ? `App Store ${e.storefront}` : "Public TestFlight"}: ${e.bundleId} ${e.version} (${e.number}), Apple build ${e.appleBuildId}, available ${e.availableAt}, verified ${e.observedAt}.`,
       `Source: ${e.repository}@${e.sha}, run ${e.runId}, revision ${e.revision}, snapshot ${e.snapshotId}, archive SHA-256 ${e.archiveSha256}.`,
       "Keep the enabled implementation, resources and dependencies. Remove only this temporary guard, obsolete fallback and declaration in a reviewed PR.",
     ].join("\n"),
@@ -42,36 +44,43 @@ function trustedBuild(config: Config, { appId, platform, repositoryId }: Pick<Ev
   return config.builds?.apps.some(a => a.appId === appId && a.platform === platform && a.repositoryId === repositoryId);
 }
 
-/** Called inside the transaction that accepted the Apple read. Imports and notifications never call this. */
-export async function captureShipment(store: Store, config: Config, app: AppleApp, current: Observation) {
-  const live = current.builds.find(b => b.storeActive);
+/**
+ * Every build people can install now, from the public TestFlight link or the App Store. Called inside the transaction
+ * that accepted the Apple read. Imports and notifications never call this.
+ */
+export async function captureShipments(store: Store, config: Config, app: AppleApp, current: Observation) {
   const { cleanup, repository, appId, bundleId, platform, storefront } = app;
-  if (!live || !cleanup || !config.kanvil || !/^[1-9]\d{0,14}$/.test(live.number)) return;
-  const { version, number } = live;
-  const archive = await store.numberedBuild(appId, platform, version, number);
-  if (!archive || archive.snapshot.variant !== "distribution") return;
-  const { snapshot, receipt } = archive;
-  const { repositoryId, revision, sha, runId } = snapshot;
-  if (snapshot.repository.toLowerCase() !== repository.toLowerCase() || snapshot.bundleId !== bundleId ||
-      !trustedBuild(config, { appId, platform, repositoryId })) return;
-  const item = current.history.find(b => b.id === live.id);
-  if (item?.storeAt === undefined) return;
-  const identities = current.history.filter(b => b.version === version && b.number === number).length;
-  const ambiguous = current.selections.some(s => s.version === version && s.id !== live.id) ||
-    Date.parse(snapshot.reservedAt) > item.storeAt;
-  const quarantine = ambiguous ? "Ambiguous Apple build" : archiveProblem(archive, item.mapping, identities);
-  const frozen = await store.flagRevision(repository, revision);
-  for (const featureId of snapshot.included) {
-    const flag = frozen?.catalog.flags.find(f => f.id === featureId);
-    if (!flag || !enabledForDistribution(flag) || (receipt && !receipt.included.includes(featureId))) continue;
-    const evidence = {
-      repository, repositoryId, appId, bundleId, platform, storefront, featureId, version, number, appleBuildId: live.id,
-      storeAt: new Date(item.storeAt).toISOString(), observedAt: new Date(current.verifiedAt).toISOString(),
-      revision, sha, runId, snapshotId: snapshot.id, archiveSha256: receipt?.archiveSha256 ?? null,
-    };
-    const marker = `Pipeline cleanup ${platform}/${appId}/${featureId}`;
-    const { projectId, scope, mode } = cleanup;
-    await store.recordCleanup({ projectId, scope, mode, evidence, url: config.kanvil.url, marker, body: removalTicket(evidence, flag, marker, scope) }, quarantine);
+  if (!cleanup || !config.kanvil) return;
+  for (const live of current.builds) {
+    const { version, number } = live;
+    if (!(live.publicActive || live.storeActive) || !/^[1-9]\d{0,14}$/.test(number)) continue;
+    const archive = await store.numberedBuild(appId, platform, version, number);
+    if (!archive || archive.snapshot.variant !== "distribution") continue;
+    const { snapshot, receipt } = archive;
+    const { repositoryId, revision, sha, runId } = snapshot;
+    if (snapshot.repository.toLowerCase() !== repository.toLowerCase() || snapshot.bundleId !== bundleId ||
+        !trustedBuild(config, { appId, platform, repositoryId })) continue;
+    const item = current.history.find(b => b.id === live.id);
+    const availableAt = item?.publicAt ?? item?.storeAt;
+    if (!item || availableAt === undefined) continue;
+    const identities = current.history.filter(b => b.version === version && b.number === number).length;
+    const ambiguous = (live.storeActive && current.selections.some(s => s.version === version && s.id !== live.id)) ||
+      Date.parse(snapshot.reservedAt) > availableAt;
+    const quarantine = ambiguous ? "Ambiguous Apple build" : archiveProblem(archive, item.mapping, identities);
+    const frozen = await store.flagRevision(repository, revision);
+    for (const featureId of snapshot.included) {
+      const flag = frozen?.catalog.flags.find(f => f.id === featureId);
+      if (!flag || !enabledForDistribution(flag) || (receipt && !receipt.included.includes(featureId))) continue;
+      const evidence: Evidence = {
+        repository, repositoryId, appId, bundleId, platform, storefront, featureId, version, number, appleBuildId: live.id,
+        channel: item.publicAt === undefined ? "store" : "testflight",
+        availableAt: new Date(availableAt).toISOString(), observedAt: new Date(current.verifiedAt).toISOString(),
+        revision, sha, runId, snapshotId: snapshot.id, archiveSha256: receipt?.archiveSha256 ?? null,
+      };
+      const marker = `Pipeline cleanup ${platform}/${appId}/${featureId}`;
+      const { projectId, scope, mode } = cleanup;
+      await store.recordCleanup({ projectId, scope, mode, evidence, url: config.kanvil.url, marker, body: removalTicket(evidence, flag, marker, scope) }, quarantine);
+    }
   }
 }
 
