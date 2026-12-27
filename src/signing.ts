@@ -67,3 +67,11 @@ export function signedTag(signer: TagSigner, tag: string, sha: string, message: 
   const tagger = { name: signer.name, email: signer.email, date: new Date(Math.floor(now / 1000) * 1000).toISOString().replace(".000Z", "Z") };
   return { tagger, message: `${message}\n${sshSignature(signer, tagPayload(tag, sha, message, tagger))}` };
 }
+
+/** Short-lived app credentials. ES256 JWTs carry the two fixed-width integers, not a DER signature. */
+export function signedJwt(key: KeyObject, claims: object, kid?: string): string {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const unsigned = encode({ alg: kid ? "ES256" : "RS256", typ: "JWT", kid }) + "." + encode(claims);
+  const signature = sign("sha256", Buffer.from(unsigned), kid ? { key, dsaEncoding: "ieee-p1363" } : key);
+  return unsigned + "." + signature.toString("base64url");
+}
