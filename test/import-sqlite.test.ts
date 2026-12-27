@@ -65,6 +65,9 @@ describe.if(Boolean(POSTGRES))("into Postgres", () => {
     const session = { authorization: "", cookie: signedIn.headers.get("set-cookie")!.split(";")[0]! };
     const deleted = await h.createSchedule({ repository: "example-org/api" });
     await h.call("DELETE", `/api/schedules/${deleted.id}`);
+    // Seed a real reminder without enabling outbound delivery in the demo.
+    const { body: catalog } = await h.call("GET", "/api/feature-flags?repository=example-org/mobile");
+    await h.app.store.reviewFlags(catalog.repository, catalog.revision, catalog.flags);
     // What the demo world has none of, with more rows than are sent at once and a character Postgres does not store.
     await h.sql("INSERT INTO deployments (repository, workflow, title, run_id, after_run, created_at) VALUES ('example-org/api', 'deploy.yml', 'It''s \"déployé\"', 29000000001, 1, 1)");
     await h.sql("INSERT INTO starts (id, repository, started_at, number, workflow, tag, sha, known, run_id) VALUES ('s', 'example-org/api', 1, 1, 'release.yml', 'v1.0.0', 'a', '[1]', 29000000002)");
