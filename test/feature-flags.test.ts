@@ -407,12 +407,13 @@ test("Store cleanup uses only the included numbered product and survives a lost 
   h.clock.advance(16 * MINUTE);
   await h.tick();
   expect(tracker.searches).toBe(0);
-  apple.state = "READY_FOR_DISTRIBUTION";
+  // Public testers get it too, but the App Store had it a minute earlier.
+  Object.assign(apple, { state: "READY_FOR_DISTRIBUTION", group: ["old"] });
   tracker.loseReply = true;
   h.clock.advance(16 * MINUTE);
   await h.tick();
   expect(created.size).toBe(1);
-  expect(await cleanupDetail()).toMatchObject({ state: "failed", evidence: { channel: "store", number: "41", sha, appleBuildId: "123-old" } });
+  expect(await cleanupDetail()).toMatchObject({ state: "failed", evidence: { channel: "store", availableAt: new Date(h.clock.now() - MINUTE).toISOString(), number: "41", sha, appleBuildId: "123-old" } });
   expect(structuredClone([...created.values()][0])).toMatchObject({ kind: "chore", difficulty: "med", scopes: ["ios"],
     labels: ["chore", "med", "ios"], automationReady: false, description: expect.stringContaining(sha),
     acceptanceCriteria: expect.stringContaining("rollback") });

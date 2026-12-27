@@ -61,8 +61,9 @@ export async function captureShipments(store: Store, config: Config, app: AppleA
     if (snapshot.repository.toLowerCase() !== repository.toLowerCase() || snapshot.bundleId !== bundleId ||
         !trustedBuild(config, { appId, platform, repositoryId })) continue;
     const item = current.history.find(b => b.id === live.id);
-    const availableAt = item?.publicAt ?? item?.storeAt;
-    if (!item || availableAt === undefined) continue;
+    if (!item || (item.publicAt ?? item.storeAt) === undefined) continue;
+    const { publicAt = Infinity, storeAt = Infinity } = item;
+    const availableAt = Math.min(publicAt, storeAt);
     const identities = current.history.filter(b => b.version === version && b.number === number).length;
     const ambiguous = (live.storeActive && current.selections.some(s => s.version === version && s.id !== live.id)) ||
       Date.parse(snapshot.reservedAt) > availableAt;
@@ -73,7 +74,7 @@ export async function captureShipments(store: Store, config: Config, app: AppleA
       if (!flag || !enabledForDistribution(flag) || (receipt && !receipt.included.includes(featureId))) continue;
       const evidence: Evidence = {
         repository, repositoryId, appId, bundleId, platform, storefront, featureId, version, number, appleBuildId: live.id,
-        channel: item.publicAt === undefined ? "store" : "testflight",
+        channel: storeAt < publicAt ? "store" : "testflight",
         availableAt: new Date(availableAt).toISOString(), observedAt: new Date(current.verifiedAt).toISOString(),
         revision, sha, runId, snapshotId: snapshot.id, archiveSha256: receipt?.archiveSha256 ?? null,
       };
