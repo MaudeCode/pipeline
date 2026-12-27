@@ -6,13 +6,13 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { observeApple } from "./apple";
 import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Identity, type Principal } from "./auth";
-import type { Config } from "./config";
+import type { AppleObserver, Config } from "./config";
 import { DatabaseUnavailable, postgres, sqlite } from "./database";
 import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFLOW, STAGING_WORKFLOW, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, OUTCOMES, announced, buildView, changelogView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
+import { DEPLOY_JOBS, OUTCOMES, announced, buildHistoryView, buildView, changelogView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
@@ -128,7 +128,7 @@ function sessionView(identity: Identity) {
 /** The first letters of up to two words of a name, for someone with no picture. */
 const initials = (name: string) => (name.match(/\p{L}+/gu) ?? []).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
 
-export type AppOptions = { config: Config; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail, Apple and Kanvil. */ fetch?: typeof fetch };
+export type AppOptions = { config: Config; demoObserver?: AppleObserver; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail, Apple and Kanvil. */ fetch?: typeof fetch };
 export type App = Awaited<ReturnType<typeof createApp>>;
 
 class HttpError extends Error {
@@ -209,6 +209,7 @@ export const TOKEN_ROUTES = new Set([
   "GET feature-flags",
   "POST feature-flags/decision",
   "GET releases",
+  "GET releases/builds",
   "POST releases",
   "POST releases/public",
   "POST releases/rebuild",
@@ -251,7 +252,7 @@ function authorize(principal: Principal, actions: Action | Action[], schedule?: 
   if (!scopes.some((s) => covers(s, token, schedule))) throw denied;
 }
 
-export async function createApp({ config, now = Date.now, deadline, log = new Logger(undefined, now), fetch: send = globalThis.fetch }: AppOptions) {
+export async function createApp({ config, demoObserver, now = Date.now, deadline, log = new Logger(undefined, now), fetch: send = globalThis.fetch }: AppOptions) {
   log.addSecret(config.operatorToken);
   if (config.kanvil) log.addSecret(config.kanvil.token);
   log.addSecret(config.github.privateKey);
@@ -625,20 +626,33 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     return { ...view, active, settling: attempt?.run.conclusion === "success" };
   }
 
+  async function buildHistoryFor(repository: string, selected: string | null) {
+    const app = observer(repository);
+    const [saved, archives] = await Promise.all([app && store.appleObservation(app.scope), store.buildHistory(repository)]);
+    return buildHistoryView(repository, app && saved ? distributionView(app, saved, now()) : null, archives, selected);
+  }
+
   async function releaseAnswer(principal: Principal, url: URL) {
     const view = await answerFor(principal, "release", "release", url) as Awaited<ReturnType<typeof readRelease>>;
     const sha = url.searchParams.get("sha") ?? view.head.sha;
     if (url.searchParams.has("sha") && !FULL_SHA.test(sha)) throw new HttpError(400, { error: "Supply a full selected commit SHA" });
-    const build = await releaseBuild(view.repository, view, sha);
-    if (!build) return withPatch(view);
+    const variant = url.searchParams.get("variant") ?? "distribution";
+    if (variant !== "distribution" && variant !== "internalOnly" && variant !== "dev") throw new HttpError(400, { error: "Unknown build variant" });
+    const selected = url.searchParams.get("build");
+    const [build, history] = await Promise.all([
+      releaseBuild(view.repository, view, sha, variant),
+      buildHistoryFor(view.repository, selected),
+    ]);
+    const answer = history.observer || history.builds.length || selected !== null ? { ...view, history } : view;
+    if (!build) return withPatch(answer);
     const rebuild = view.rebuild && { ...view.rebuild };
     if (rebuild) {
       const success = rebuild.run?.conclusion === "success" ? rebuild.run.id : undefined;
       const idle = !view.active;
-      rebuild.available = !build.blocked.length && sha === view.head.sha &&
+      rebuild.available = variant === "distribution" && !build.blocked.length && sha === view.head.sha &&
         (rebuild.available || (idle && !!rebuild.tag && await changedProduct(build, rebuild.tag, success)));
     }
-    return withPatch({ ...view, rebuild, build });
+    return withPatch({ ...answer, rebuild, build });
   }
 
   /**
@@ -1588,7 +1602,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       return json({ error: "Invalid Apple event" }, 400);
     }
     if (!madeStale({ apple: data }, app.repository).length) return new Response(null, { status: 204 });
-    await store.wakeApple(app.scope, createHash("sha256").update(body).digest("hex"));
+    await store.wakeApple(app, createHash("sha256").update(body).digest("hex"));
     return new Response(null, { status: 202 });
   }
 
@@ -1643,27 +1657,30 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
   async function resolveBuild(repository: string, dispatchSha: string, sha: string, variant: BuildRun["variant"], row: { revision: number; catalog: Catalog }) {
     const { revision, catalog } = row;
     const blocked: string[] = [];
-    const [compatible, flags] = await Promise.all([
+    const [compatible, flags, activity] = await Promise.all([
       fromGitHub("build declarations", async () => {
         if (!await github.isAncestor(repository, sha, dispatchSha) || !await github.isAncestor(repository, catalog.sha, dispatchSha)) return false;
         const manifests = await Promise.all([...new Set([dispatchSha, sha])].map(commit => github.flagManifest(repository, commit)));
         return manifests.every(m => manifestStatus(catalog, m) === "current");
       }),
       flagViews(catalog.flags),
+      store.flagActivity(repository, revision),
     ]);
     if (!compatible) blocked.push("Select a compatible default branch commit and review its feature declarations");
-    return { repository, dispatchSha, sha, revision, ...buildView(flags, variant, blocked) };
+    return { repository, dispatchSha, sha, revision, ...buildView(flags, variant, blocked, activity, now()) };
   }
 
-  async function releaseBuild(repository: string, state: Pick<ReleaseState, "head" | "workflow" | "defaultBranch"> & { buildIntent?: boolean }, sha: string) {
+  async function releaseBuild(repository: string, state: Pick<ReleaseState, "head" | "workflow" | "defaultBranch"> & { buildIntent?: boolean }, sha: string, variant: BuildRun["variant"] = "distribution") {
     const row = await store.flagRevision(repository);
-    if (!row) {
-      if (buildApp(repository)) throw new HttpError(409, { error: "Import the reviewed feature declarations before releasing this configured app" });
-      return null;
-    }
-    const build = await resolveBuild(repository, state.head.sha, sha, "distribution", row);
     const app = buildApp(repository);
-    if (!app || !state.workflow || !state.buildIntent || app.branch !== state.defaultBranch || app.workflows[state.workflow] !== "distribution") {
+    if (!row && !app) return null;
+    const build = row ? await resolveBuild(repository, state.head.sha, sha, variant, row) : {
+      repository, dispatchSha: state.head.sha, sha, revision: 0, variant, flags: [], declared: [], included: [],
+      blocked: ["Import the reviewed feature declarations before releasing this configured app"],
+    };
+    if (variant !== "distribution") {
+      if (!app || app.branch !== state.defaultBranch || !Object.values(app.workflows).includes(variant)) build.blocked.push("Configure a trusted workflow for this variant");
+    } else if (!app || !state.workflow || !state.buildIntent || app.branch !== state.defaultBranch || app.workflows[state.workflow] !== "distribution") {
       build.blocked.push("Configure a trusted distribution workflow with a build_intent input");
     }
     return { ...build, appId: app?.appId, bundleId: app?.bundleId, platform: app?.platform };
@@ -1813,8 +1830,9 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     }
   }
 
-  function observer(repository: string) {
-    return config.apple.find(a => a.repository.toLowerCase() === repository.toLowerCase());
+  function observer(repository: string): AppleObserver | undefined {
+    return config.apple.find(a => a.repository.toLowerCase() === repository.toLowerCase()) ??
+      (demoObserver?.repository === repository ? demoObserver : undefined);
   }
 
   async function releaseNotes(req: Request, principal: Principal, url: URL, history: boolean) {
@@ -2082,8 +2100,14 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       if (apply) operatorOnly(principal);
       const records = validateHistory(await readJson(req), app, now());
       if (!records) return json({ error: "Expected this app, platform and 1–500 historical build records" }, 400);
-      const result = await store.appleHistory(app.scope, records, apply);
+      const result = await store.appleHistory(app, records, apply);
       return json(result, apply && result.conflicts.length ? 409 : 200);
+    }
+
+    if (resource === "releases" && method === "GET" && rawId === "builds" && parts.length === 2) {
+      const repository = await repositoryFor(principal, "release", url);
+      const history = await buildHistoryFor(repository, url.searchParams.get("build"));
+      return history.detail === null ? json({ error: "Unknown build for this repository" }, 404) : json(history);
     }
 
     const rebuild = rawId === "rebuild" && parts.length === 2 && method === "POST";

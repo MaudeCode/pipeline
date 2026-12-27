@@ -1,11 +1,11 @@
 import { refreshNotes, type Edition, type Publication } from "./release-notes";
-import type { AppleApp } from "./config";
 import type { Archive } from "./builds";
 import type { Catalog, FlagAudit } from "./feature-flags";
 import type { SQL } from "bun";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { compareHistory, type Observation } from "./apple";
+import type { AppleObserver } from "./config";
 import type { BuildMapping } from "./validation";
 import type { Database, Raw, Rows } from "./database";
 import type { Answer, Cause } from "./github";
@@ -582,7 +582,7 @@ export class Store {
     return rows.map(row => JSON.parse(String(row.edition)) as Edition);
   }
 
-  async appendEdition(app: AppleApp, edit: Edition) {
+  async appendEdition(app: AppleObserver, edit: Edition) {
     await this.run("INSERT INTO note_editions(scope, revision, repository, run_id, request_id, edition) VALUES (?, ?, ?, ?, ?, ?)",
       app.scope, edit.revision, app.repository, edit.runId, edit.requestId, JSON.stringify(edit));
   }
@@ -602,7 +602,7 @@ export class Store {
     return rows.map(row => JSON.parse(String(row.publication)) as Publication);
   }
 
-  async publishNotes(app: AppleApp, publication: Publication) {
+  async publishNotes(app: AppleObserver, publication: Publication) {
     await this.run(`INSERT INTO note_publications(scope, sequence, snapshot_id, channel, publication)
       SELECT ?, COALESCE(MAX(sequence), 0) + 1, ?, ?, ? FROM note_publications WHERE scope = ?`,
       app.scope, publication.snapshotId, publication.channel, JSON.stringify(publication), app.scope);
@@ -611,6 +611,28 @@ export class Store {
 
   private archive(row: Raw | null | undefined): Archive | null {
     return row ? { snapshot: JSON.parse(String(row.snapshot)), receipt: row.receipt ? JSON.parse(String(row.receipt)) : null } : null;
+  }
+
+  async buildHistory(repository: string) {
+    const rows = await this.all("SELECT snapshot, receipt FROM build_archives WHERE repository = ?", repository);
+    return rows.map(row => this.archive(row)!);
+  }
+
+  /** A declaration review or a decision about this flag is evidence of activity. Another flag's decision isn't. */
+  async flagActivity(repository: string, through: number) {
+    const rows = await this.all(`SELECT audit FROM flag_revisions WHERE repository = ? AND revision IN
+      (SELECT MAX(revision) FROM flag_revisions WHERE repository = ? AND revision <= ? GROUP BY feature_id)
+      ORDER BY revision DESC`, repository, repository, through);
+    const activity = new Map<string, string>();
+    for (const row of rows) {
+      const audit = JSON.parse(String(row.audit)) as FlagAudit;
+      if (audit.action === "import") {
+        activity.set("", audit.at);
+        break;
+      }
+      activity.set(audit.featureId, audit.at);
+    }
+    return activity;
   }
 
   async buildForRun(repository: string, runId: string) {
@@ -724,25 +746,30 @@ export class Store {
     return (await this.get(`SELECT 1 AS yes FROM copies WHERE id = ? AND lease = 1 AND expires_at > ${this.on.clock}`, this.copy)) !== null;
   }
 
+  /** Every observer transition, including the start of a refresh, changes the release page's freshness. */
+  private writeDistribution(repository: string, sql: string, ...values: unknown[]) {
+    return this.write([{ resource: "distribution", repository }], sql, ...values);
+  }
+
   /** A signed event only brings the next read forward. Keep a bounded replay window, including across restarts. */
-  async wakeApple(scope: string, digest: string): Promise<void> {
+  async wakeApple({ scope, repository }: AppleObserver, digest: string): Promise<void> {
     await this.locked(async () => {
       const row = await this.get("SELECT deliveries FROM apple_observers WHERE scope = ?", scope);
       const recent: string[] = row ? JSON.parse(String(row.deliveries)) : [];
       if (recent.includes(digest)) return;
-      await this.run(`INSERT INTO apple_observers(scope, deliveries) VALUES (?, ?)
+      await this.writeDistribution(repository, `INSERT INTO apple_observers(scope, deliveries) VALUES (?, ?)
         ON CONFLICT(scope) DO UPDATE SET due_at = 0, deliveries = excluded.deliveries`, scope, JSON.stringify([digest, ...recent.slice(0, 127)]));
     });
   }
 
   /** A read outlives no more than one lease. If the process disappears, another can start when it expires. */
-  async beginApple(scope: string, account: string, ticket: string, now: number): Promise<boolean> {
+  async beginApple({ scope, repository }: AppleObserver, account: string, ticket: string, now: number): Promise<boolean> {
     const row = await this.get("SELECT due_at, reading_until, retry_at FROM apple_observers WHERE scope = ?", scope);
     if (row && Math.max(Number(row.due_at), Number(row.reading_until), Number(row.retry_at)) > now) return false;
     return this.locked(async () => {
       if (await this.get("SELECT 1 FROM apple_observers WHERE account = ? AND problem = 'rate_limited' AND retry_at > ?", account, now)) return false;
       await this.run("INSERT INTO apple_observers(scope) VALUES (?) ON CONFLICT DO NOTHING", scope);
-      return !!await this.run(`UPDATE apple_observers SET account = ?, ticket = ?, reading_until = ?, due_at = ?
+      return !!await this.writeDistribution(repository, `UPDATE apple_observers SET account = ?, ticket = ?, reading_until = ?, due_at = ?
         WHERE scope = ? AND due_at <= ? AND reading_until <= ? AND retry_at <= ?`, account, ticket, now + 120_000, now + 120_000, scope, now, now, now);
     });
   }
@@ -756,30 +783,30 @@ export class Store {
     };
   }
 
-  async finishApple(app: AppleApp, ticket: string, next: number, update: (previous: Observation | null) => Observation): Promise<void> {
+  async finishApple(app: AppleObserver, ticket: string, next: number, update: (previous: Observation | null) => Observation): Promise<void> {
     const { scope } = app;
     await this.locked(async () => {
       const { observation } = await this.appleObservation(scope);
       const current = update(observation);
       // A webhook received after this read began has set due_at back to zero. Leave it due.
-      const saved = await this.run(`UPDATE apple_observers SET observation = ?, ticket = NULL, reading_until = 0, problem = NULL,
+      const saved = await this.writeDistribution(app.repository, `UPDATE apple_observers SET observation = ?, ticket = NULL, reading_until = 0, problem = NULL,
         retry_at = 0, due_at = CASE WHEN due_at = 0 THEN 0 ELSE CAST(? AS BIGINT) END WHERE scope = ? AND ticket = ?`,
         JSON.stringify(current), next, scope, ticket);
       if (saved) await refreshNotes(this, app, current);
     });
   }
 
-  async failApple(scope: string, ticket: string, retry: number, problem: string): Promise<void> {
-    await this.run(`UPDATE apple_observers SET ticket = NULL, reading_until = 0, problem = ?, retry_at = ?, due_at = 0
+  async failApple({ scope, repository }: AppleObserver, ticket: string, retry: number, problem: string): Promise<void> {
+    await this.writeDistribution(repository, `UPDATE apple_observers SET ticket = NULL, reading_until = 0, problem = ?, retry_at = ?, due_at = 0
       WHERE scope = ? AND ticket = ?`, problem, retry, scope, ticket);
   }
 
-  async appleHistory(scope: string, records: BuildMapping[], apply: boolean) {
+  async appleHistory({ scope, repository }: AppleObserver, records: BuildMapping[], apply: boolean) {
     const compare = async () => {
       const { observation } = await this.appleObservation(scope);
       const result = compareHistory(observation, records);
       if (apply && !result.conflicts.length && result.additions.length) {
-        await this.run("UPDATE apple_observers SET observation = ? WHERE scope = ?", JSON.stringify(observation), scope);
+        await this.writeDistribution(repository, "UPDATE apple_observers SET observation = ? WHERE scope = ?", JSON.stringify(observation), scope);
       }
       return result;
     };

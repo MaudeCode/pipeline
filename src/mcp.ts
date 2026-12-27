@@ -33,6 +33,7 @@ type Tool = {
   view?(body: Args): unknown;
 };
 
+const BUILD_KEY = { type: "string", description: "Exact key from history.builds" };
 const releaseTarget = {
   properties: {
     repository: REPOSITORY,
@@ -157,11 +158,17 @@ const TOOLS: Record<string, Tool> = {
     },
     required: ["repository", "featureId", "action", "expectedRevision", "reason", "requestId"],
   },
+  get_build_history: {
+    route: "GET /api/releases/builds",
+    description: "Read Apple channels, verification and build history. Pass a build key for source, frozen flags, notes, receipt and Apple milestones. Needs release permission.",
+    ...repositoryOnly,
+    properties: { ...repositoryOnly.properties, build: BUILD_KEY },
+  },
   get_release: {
     route: "GET /api/releases",
-    description: "Enrolled builds include build.revision, flags and blocking actions for sha (default head). The default branch's head, the latest vX.Y.Z release tag, how many commits are unreleased, suggested next tags, and the latest release's runs. mode says how the repository releases: \"tag\" (the tag starts its workflow) or \"dispatch\" (its release workflow is started and tags last). For dispatch, attempt is the newest release run for a later version that is running or failed ({tag, state, run}), or null. rebuild.available indicates whether to offer a new TestFlight build of rebuild.tag at head.sha. public is null unless the repository has a TestFlight Public workflow (testflight-public.yml taking tag); then it is {workflow, runs}, where runs holds the latest release's newest TestFlight Public run as {tag, state, run}, state being queued, running, succeeded or failed, and is empty when no matching submission run was found. Success describes the workflow, not Apple approval. deployment is null unless the repository has a staging or promotion workflow (deploy-staging.yml or promote-production.yml taking sha); then it is {staging, production, aheadOfProduction, canPromote, promoteBlocked}, where staging and production are each {workflow, deployedSha, latestRun, badge}: deployedSha is the commit that runs there, null when none was found, and latestRun its newest deployment run. canPromote is true when staging runs another commit than production, CI passed on it and no promotion is queued or running. promoteBlocked is {ci, reason} when only CI stands in the way, ci being running, failed or missing, else null. Needs the release permission.",
+    description: "history reports verified Apple availability separately from submission runs. Use get_build_history for details. Preview a variant (cuts and rebuilds always use distribution). Enrolled builds include build.revision, flags and blocking actions for sha (default head). The default branch's head, the latest vX.Y.Z release tag, how many commits are unreleased, suggested next tags, and the latest release's runs. mode says how the repository releases: \"tag\" (the tag starts its workflow) or \"dispatch\" (its release workflow is started and tags last). For dispatch, attempt is the newest release run for a later version that is running or failed ({tag, state, run}), or null. rebuild.available indicates whether to offer a new TestFlight build of rebuild.tag at head.sha. public is null unless the repository has a TestFlight Public workflow (testflight-public.yml taking tag); then it is {workflow, runs}, where runs holds the latest release's newest TestFlight Public run as {tag, state, run}, state being queued, running, succeeded or failed, and is empty when no matching submission run was found. Success describes the workflow, not Apple approval. deployment is null unless the repository has a staging or promotion workflow (deploy-staging.yml or promote-production.yml taking sha); then it is {staging, production, aheadOfProduction, canPromote, promoteBlocked}, where staging and production are each {workflow, deployedSha, latestRun, badge}: deployedSha is the commit that runs there, null when none was found, and latestRun its newest deployment run. canPromote is true when staging runs another commit than production, CI passed on it and no promotion is queued or running. promoteBlocked is {ci, reason} when only CI stands in the way, ci being running, failed or missing, else null. Needs the release permission.",
     ...repositoryOnly,
-    properties: { ...repositoryOnly.properties, sha: releaseTarget.properties.sha },
+    properties: { ...repositoryOnly.properties, sha: releaseTarget.properties.sha, build: BUILD_KEY, variant: { type: "string", enum: ["dev", "internalOnly", "distribution"] }, fresh: { type: "string", enum: ["1"] } },
   },
   cut_release: {
     route: "POST /api/releases",

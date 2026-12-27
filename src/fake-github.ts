@@ -287,6 +287,7 @@ export class FakeGitHub {
     this.setWorkflows(mobile, [...DEMO_WORKFLOWS, TESTFLIGHT_PUBLIC]);
     madePublic(mobile, "v0.8.0", "failure", 4 * 24 * 60);
     this.commit(mobile, "chore: bump the base image", ago(26 * 60));
+    done(mobile, "nightly.yml", "schedule", "main", "success", 60);
 
     const pricing = this.commit(site, "feat: add the pricing page", ago(4 * 60));
     const hero = this.commit(site, "fix: tighten the hero copy", ago(3 * 60));

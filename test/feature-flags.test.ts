@@ -271,3 +271,22 @@ test.each(["accepted", "lost response", "lost response then retry"])("a dispatch
   const result = await reserve({ ...intent, number: input.number, approvedNotes: null }, headers);
   expect(result.body.snapshot).toMatchObject({ sha, dispatchSha: head, included: ["reader"] });
 });
+
+test("release history distinguishes reservations from observed flags after a later hold", async () => {
+  const { input } = await candidate();
+  await decide("internal", 1);
+  const headers = await workflow(39);
+  const first = await reserve(input, headers);
+  const path = "/api/releases/builds?repository=" + api;
+  const rows = (await h.call("GET", path)).body.builds;
+  expect(rows).toMatchObject([{ number: input.number, variant: "internalOnly", verified: false }]);
+  await decide("hold", 2);
+  const product = { ...fixture.receipt, sha: input.sha, snapshotId: first.body.snapshot.id };
+  expect((await h.call("POST", builds + "receipt", product, headers)).status).toBe(200);
+  const view = (await h.call("GET", "/api/releases?repository=" + api + "&variant=internalOnly")).body;
+  expect(view.build).toMatchObject({ variant: "internalOnly", flags: [{ decision: "Held", reason: "Owner decision" }] });
+  expect(view.history.builds[0].verified).toBe(true);
+  const detail = await h.call("GET", path + "&build=" + rows[0].key);
+  expect(detail.body.detail.archive).toMatchObject({ snapshot: { ...input, workflow: "nightly.yml" }, receipt: product });
+  expect((await h.call("GET", path + "&build=missing")).status).toBe(404);
+});

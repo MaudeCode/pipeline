@@ -778,6 +778,23 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
       await page.locator("#status", { hasText: "offline: resolve unknown ticket status" }).waitFor();
       assert.equal(await page.locator("#ask").count(), 0, "unknown build readiness cannot offer a cut");
       await page.locator("#status").click();
+      // A filter inside the scrolling detail can sit at the very bottom of the short landscape viewport.
+      const buildFilter = page.locator("#build-filter-button");
+      await buildFilter.evaluate(button => button.scrollIntoView({ block: "end" }));
+      await buildFilter.click();
+      await page.locator("#build-filters:popover-open").waitFor();
+      await page.waitForFunction(() => document.getElementById("build-filters")?.style.top);
+      await atRest();
+      const bounds = await box(page.locator("#build-filters"));
+      assert(bounds.y >= 0 && bounds.y + bounds.height <= height, `${engine} ${width}: build filters outside viewport`);
+      await page.locator("#build-variant").selectOption("internalOnly");
+      await buildFilter.click();
+      await page.locator("#build-list a").click();
+      await page.locator("#d-build").getByText("Offline reading improvements", { exact: true }).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("build"), "apple-mobile-43");
+      assert(await page.locator("#detail").evaluate(e => e.scrollWidth <= e.clientWidth), `${engine} ${width}: build detail overflows`);
+      await atRest();
+      await page.screenshot({ path: `${out}/${engine}-${width}-archive.png` });
       // The filter narrows the list to the repositories with an automatic patch release.
       await page.goto(origin + "/releases?patch=on");
       await page.locator("#release-list a", { hasText: "mobile" }).waitFor();
@@ -1159,6 +1176,10 @@ async function releases({ engine, origin, page, h, webhookSecret, atRest }) {
   await page.locator("#release-list a", { hasText: "web" }).waitFor();
   await page.locator("#release-list a", { hasText: "api" }).click();
   await page.locator("#d-runs a").first().waitFor();
+  // A cut may still be checking the selected commit. Read the whole list from the opened dialog.
+  /** @param {"dt" | "dd"} field */
+  const confirmationFacts = field => page.locator("#ask[open] .facts").evaluate(
+    (facts, selector) => Array.from(facts.querySelectorAll(selector), item => item.textContent), field);
   // The site's own dialog asks first; Cancel changes nothing.
   await page.locator("#cut-button:not([disabled])").click();
   await page.locator("#ask .dialog-head h2", { hasText: "Cut v1.5.0?" }).waitFor();
@@ -1166,7 +1187,7 @@ async function releases({ engine, origin, page, h, webhookSecret, atRest }) {
   assert.equal(h.fake.taggedCommit("example-org/api", "v1.5.0"), null, "Cancelling the question cuts nothing");
   await page.locator("#cut-button:not([disabled])").click();
   // What is about to be tagged is laid out to check: the repository, then the commit.
-  assert.deepEqual(await page.locator("#ask .facts dt").allTextContents(), ["Repository", "Commit"], `${engine}: the question names what it tags`);
+  assert.deepEqual(await confirmationFacts("dt"), ["Repository", "Commit"], `${engine}: the question names what it tags`);
   assert.equal(await page.locator("#ask .facts dd").first().textContent(), "example-org/api", `${engine}: the question names the repository`);
   await page.screenshot({ path: `${out}/${engine}-1440-confirm.png` });
   // The demo world's tag list trails a new tag, as GitHub's can. Until it catches up the view is still the
@@ -1217,7 +1238,7 @@ async function releases({ engine, origin, page, h, webhookSecret, atRest }) {
     await page.goto(origin + "/releases?repository=" + hosted);
     const { staging } = (await h.call("GET", "/api/releases?repository=" + hosted)).body.deployment;
     await deployment.getByRole("button", { name }).and(page.locator(":enabled")).click();
-    assert.deepEqual(await page.locator("#ask .facts dd").allTextContents(), [hosted, staging.deployedSha], `${engine}: the question names the repository and the commit in full`);
+    assert.deepEqual(await confirmationFacts("dd"), [hosted, staging.deployedSha], `${engine}: the question names the repository and the commit in full`);
     await atRest();
     await page.screenshot({ path: `${out}/${engine}-1440-confirm-${workflow}.png` });
     await page.locator("#ask-submit").click();

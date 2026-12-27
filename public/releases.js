@@ -8,8 +8,8 @@ import { confirmAction } from "./ui/confirm.js";
 import { listFilters } from "./ui/filters.js";
 import { splitPage } from "./ui/split.js";
 import { block, detailHead, factList, hero } from "./ui/detail.js";
-import { api, following, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
-import { pageTitle, plural, repositoryName, repositoryOwner, runHref, sameName } from "./lib/format.js";
+import { api, following, keepAnswer, newer, paintKept, readGroup, recallAnswer, refresh, start } from "./lib/api.js";
+import { pageTitle, plural, repositoryName, repositoryOwner, runHref, sameName, when } from "./lib/format.js";
 import { formDialog } from "./ui/dialog.js";
 import { $, badge, bone, button, el, externalLink, githubLink, relativeEl, show, showCount } from "./ui/elements.js";
 import { keyedList, pickItem, runItem, skeletonList } from "./ui/list.js";
@@ -134,7 +134,10 @@ const shown = () => repositories.filter((r) => (!filters.values.status || STATUS
 
 const split = splitPage({
   param: "repository",
-  params: () => filters.params(),
+  params: (repository) => {
+    const build = selectedBuild(repository);
+    return { ...filters.params(), ...buildFilters.params(), ...(build ? { build } : {}) };
+  },
   back: "Back to releases",
   render,
   changed() {
@@ -143,7 +146,10 @@ const split = splitPage({
   },
 });
 
+const preflight = readGroup();
+
 function resetSelection() {
+  preflight.cancel();
   awaited = { tag: "", rebuild: false, until: 0, after: null };
   offeredRetry = "";
   resetForm();
@@ -209,7 +215,7 @@ function renderRow(r) {
   const v = views[r];
   const error = read.get(r)?.error;
   const status = releaseStatus(v) ?? { label: error ?? "", tone: error && !v ? "error" : "neutral" };
-  show(row, [status, Boolean(v), v?.latest?.tag, v?.unreleased, v?.attempt?.badge.label, v?.patch?.afterDays, v && error, error && v?.checkedAt, split.selected === r, filters.params()], () => {
+  show(row, [status, Boolean(v), v?.latest?.tag, v?.unreleased, v?.attempt?.badge.label, v?.patch?.afterDays, v && error, error && v?.checkedAt, split.selected === r, filters.params(), buildFilters.params()], () => {
     const { a } = pickItem({
       status,
       name: repositoryName(r),
@@ -231,6 +237,128 @@ function renderList() {
   $("releases-none").hidden = !repositories.length || listed.length > 0;
   rows = keyedList($("release-list"), listed, () => el("li"));
   listed.forEach(renderRow);
+}
+
+const buildFilters = listFilters({
+  name: "build",
+  label: "Filter builds",
+  mount: $("build-filter-mount"),
+  fields: [
+    { key: "variant", label: "Variant", kind: "select", any: "All variants", options: [
+      { value: "distribution", label: "Distribution" }, { value: "internalOnly", label: "Internal only" },
+      { value: "dev", label: "Development" }, { value: "unknown", label: "Unknown" },
+    ] },
+    { key: "find", label: "Search", kind: "search", placeholder: "Version, build, commit or workflow" },
+  ],
+  onChange: () => { renderList(); renderBuilds(view()); },
+});
+
+/** A build link belongs to the repository it was opened with. @param {string | null} repository */
+function selectedBuild(repository) {
+  const query = new URLSearchParams(location.search);
+  return query.get("repository") === repository ? query.get("build") : null;
+}
+
+/** @param {any} row */
+const buildName = row => `${row.version} (${row.number})`;
+
+/** @param {any} flag */
+function flagDetail(flag) {
+  const value = el("span", flag.id);
+  const readiness = flag.readiness;
+  const reasons = [flag.reason];
+  if (readiness?.unknown.length) reasons.push("Unknown " + readiness.unknown.join(", "));
+  if (readiness?.outstanding.length) reasons.push("Waiting for " + readiness.outstanding.join(", "));
+  if (flag.unchangedSince) reasons.push("Unchanged since " + when(flag.unchangedSince));
+  value.append(el("span", reasons.join(" · "), "sub"));
+  return value;
+}
+
+/** @param {any} build */
+function renderPreflight(build) {
+  $("d-preflight").hidden = !build;
+  show($("d-preflight"), build, () => {
+    if (!build) return [];
+    const { facts, fact } = factList();
+    for (const flag of build.flags) fact(flag.decision, [flagDetail(flag)]);
+    return [...block(`Build flags · ${build.variant} · ${build.sha.slice(0, 7)} · revision ${build.revision}`).children, facts,
+      ...build.blocked.map((/** @type {string} */ reason) => el("p", reason, "field-error"))];
+  });
+}
+
+/** @param {any} v */
+function renderBuilds(v) {
+  // A failed refresh must never leave an old availability badge on screen.
+  const history = fresh() ? v.history : null;
+  const observer = history?.observer;
+  const key = selectedBuild(split.selected);
+  $("d-availability").hidden = !observer;
+  show($("d-availability"), [observer, history?.channels], () => {
+    if (!observer) return [];
+    const { facts, fact } = factList();
+    for (const channel of history.channels) {
+      const parts = [badge(channel.badge)];
+      if (channel.build) {
+        const link = el("a", buildName(channel.build));
+        link.href = channel.build.href;
+        parts.unshift(link);
+      }
+      fact(channel.label, parts);
+    }
+    const checked = observer.verifiedAt ? `Verified ${when(observer.verifiedAt)}` : "Awaiting verification";
+    const note = [checked, observer.reading && "Refreshing", observer.problem, ...observer.selections
+      .filter((/** @type {any} */ s) => s.uncertainty)
+      .map((/** @type {any} */ s) => `${s.version} · Check Store ${s.uncertainty}`)].filter(Boolean).join(" · ");
+    return [...block(`Apple distribution · ${observer.storefront.toUpperCase()}`, el("span", note, "muted small")).children, facts];
+  });
+
+  const detail = history?.detail;
+  $("d-build").hidden = !key || !!read.get(split.selected ?? "")?.error;
+  show($("d-build"), [key, detail, v?.htmlUrl], () => {
+    if (!key) return [];
+    if (detail === undefined) return [bone("w3")];
+    if (!detail) return [el("p", "Build unavailable for this repository", "error")];
+    const { facts, fact } = factList();
+    const { apple, archive, sha } = detail;
+    fact("Source", [sha ? externalLink(`${v.htmlUrl}/commit/${sha}`, sha.slice(0, 7)) : badge(detail.status)]);
+    /** @param {string} label @param {...(string | null)} values */
+    const fields = (label, ...values) => fact(label, [values.filter(Boolean).join(" · ")]);
+    if (apple) {
+      fields("Apple build", apple.id, apple.processing, apple.expired ? "Expired" : "");
+      if (apple.mapping) fields("Evidence", apple.mapping.source, apple.mapping.tag);
+      for (const { label, first, imported, state } of detail.milestones) {
+        if (first || imported || state) fields(label, state, first && "First seen " + when(first),
+          imported && "Imported " + when(imported));
+      }
+    }
+    if (archive) {
+      const { snapshot, receipt } = archive;
+      const run = el("a", snapshot.workflow + " #" + snapshot.runId);
+      run.href = runHref(v.repository, snapshot.runId);
+      fact("Workflow", [run, snapshot.variant]);
+      fields("Frozen", "Revision " + snapshot.revision, when(snapshot.reservedAt));
+      for (const flag of snapshot.flags) fact(flag.decision, [flagDetail(flag)]);
+      if (receipt) fields("Observed", receipt.included.join(", ") || "No flags", when(receipt.verifiedAt));
+      else fact("Observed", ["Awaiting receipt"]);
+      if (snapshot.approvedNotes) fact("Notes", [snapshot.approvedNotes], "wide");
+    } else fact("Archive", ["No verified product linked"]);
+    return [...block(buildName(detail)).children, facts];
+  });
+
+  $("d-history").hidden = !history;
+  show($("build-list"), [history?.builds, buildFilters.values], () => {
+    if (!history) return [];
+    const items = [];
+    for (const row of history.builds) {
+      if (buildFilters.values.variant && (row.variant ?? "unknown") !== buildFilters.values.variant) continue;
+      if (!buildFilters.matches([row.version, row.number, row.sha, row.workflow].join(" "), "find")) continue;
+      const { a, li } = pickItem({ name: buildName(row), status: row.status, lead: row.status.label,
+        sub: row.workflow ?? "Apple build " + row.appleId, trail: row.sha?.slice(0, 7) });
+      a.href = row.href;
+      items.push(li);
+    }
+    return items.length ? items : [el("li", history.builds.length ? "No matching builds" : "No builds recorded", "muted small")];
+  });
 }
 
 function renderDetail() {
@@ -319,6 +447,9 @@ function renderDetail() {
     fact(`Head of ${v.defaultBranch}`, [v.head.url ? externalLink(v.head.url, v.head.sha.slice(0, 7)) : el("code", v.head.sha.slice(0, 7)), ...(v.head.committedAt ? [" · ", relativeEl(v.head.committedAt)] : [])]);
     return [facts];
   });
+
+  renderBuilds(v);
+  renderPreflight(fresh() ? v.build : null);
 
   const deployment = v?.deployment;
   $("d-deployment").hidden = !deployment;
@@ -414,6 +545,8 @@ async function load(repository, asked) {
   const current = () => loading.get(repository) === request && repositories.includes(repository);
   try {
     const query = new URLSearchParams({ repository });
+    const key = selectedBuild(repository);
+    if (key) query.set("build", key);
     if (asked) query.set("fresh", "1");
     const result = await api("GET", `/api/releases?${query}`);
     if (!current()) return;
@@ -472,7 +605,10 @@ async function readAll(changes, asked) {
     if (split.selected && !due.includes(split.selected)) await load(split.selected, asked);
   }
   // Publish one complete snapshot, including when the last repository was removed.
-  keepAnswer(KEPT, Object.fromEntries(repositories.filter((r) => views[r]).map((r) => [r, views[r]])));
+  keepAnswer(KEPT, Object.fromEntries(repositories.filter((r) => views[r]).map((r) => {
+    const { history, build, ...kept } = views[r];
+    return [r, kept];
+  })));
   return moving(view());
 }
 
@@ -491,26 +627,30 @@ async function cut(at, rebuild = false) {
   const commit = el("span");
   commit.append(el("code", at.sha.slice(0, 7)), ` on ${v.defaultBranch}`, el("span", at.message, "sub"));
   const facts = /** @type {[string, (Node | string)[]][]} */ ([["Repository", [repository]], ["Commit", [commit]]]);
-  let build = v.build;
-  if (build && at.sha !== build.sha) {
-    const query = new URLSearchParams({ repository, sha: at.sha });
-    try {
-      ({ build } = await api("GET", `/api/releases?${query}`));
-    } catch (err) {
-      return notify(/** @type {Error} */ (err).message, true);
-    }
-    if (v !== view() || repository !== split.selected || cutting) return;
+  const query = new URLSearchParams({ repository, sha: at.sha, variant: "distribution", fresh: "1" });
+  let preview;
+  try {
+    preflight.cancel();
+    preview = await preflight.get(`/api/releases?${query}`);
+  } catch (err) {
+    if (repository === split.selected) notify(/** @type {Error} */ (err).message, true);
+    return;
   }
+  if (!preview || repository !== split.selected || cutting || !fresh() || (!rebuild && tag !== chosenTag())) return;
+  const { build } = preview;
+  renderPreflight(build);
   if (build?.blocked.length) return notify(build.blocked[0], true);
-  for (const flag of build?.flags ?? []) {
-    const detail = el("span", flag.id);
-    if (!flag.included) detail.append(el("span", flag.reason, "sub"));
-    facts.push([flag.included ? "Included" : "Excluded", [detail]]);
+  if (preview.mode !== v.mode || (rebuild && (!preview.rebuild?.available || preview.rebuild.tag !== tag)) ||
+      (v.mode !== "dispatch" && at.sha !== preview.head.sha)) {
+    notify("Release changed. Refresh and review the selected commit.", true);
+    return;
   }
+  for (const flag of build?.flags ?? []) facts.push([flag.decision, [flagDetail(flag)]]);
   const dispatch = v.mode === "dispatch";
   const body = rebuild ? "Uploads a new TestFlight build and updates the release notes. The tag stays in place. Public testing is separate." : dispatch ? "Starts the release workflow. The tag is created when it succeeds." : "Starts the release workflow. The tag can't be moved afterwards.";
   const action = rebuild ? "Publish new build" : `Cut ${tag}`;
   if (!(await confirmAction({ title: rebuild ? `Publish another build of ${tag}?` : `${action}?`, facts, body, action }))) return;
+  if (repository !== split.selected || cutting || !fresh()) return;
   cutting = tag;
   syncForm();
   try {
@@ -617,7 +757,8 @@ function openAdder() {
   });
 }
 
-const first = start(following(readAll, () => [...read.values()].some((r) => r.error)));
+// Tracker changes and Apple expiry can occur without a GitHub delivery.
+const first = start(following(readAll, () => Boolean(view()?.build || view()?.history?.observer) || [...read.values()].some((r) => r.error)));
 repositories = first.repositories;
 for (const [r, embedded] of Object.entries(first.known)) views[r] = newer(views[r], embedded);
 settle();

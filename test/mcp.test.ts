@@ -43,6 +43,7 @@ const TOOLS: Record<string, "read" | "destructive" | undefined> = {
   get_feature_flag: "read",
   decide_feature_flag: undefined,
   get_release: "read",
+  get_build_history: "read",
   cut_release: undefined,
   rebuild_release: undefined,
   make_release_public: undefined,
@@ -234,6 +235,19 @@ describe("the current protocol", () => {
     expect(result.isError).toBe(true);
     expect(result.json().build).toEqual(build);
     expect((await tool(client, "get_release", { repository: REPOS[0] })).isError).toBe(true);
+  });
+
+  test("scoped MCP build links open the exact archive without exposing another repository", async () => {
+    h = await harness({ demo: true });
+    const repository = "example-org/mobile";
+    const client = await connect((await issue({ release: true }, [repository])).secret);
+    const { history } = (await tool(client, "get_release", { repository })).json();
+    expect(history?.channels[0].build).toMatchObject({ version: "0.8.1", number: "43" });
+    const build = history.channels[0].build.key;
+    const detail = (await tool(client, "get_build_history", { repository, build })).json().detail;
+    expect(detail).toMatchObject({ apple: { internalActive: true, publicActive: false },
+      archive: { snapshot: { number: "43", approvedNotes: "Offline reading improvements" }, receipt: { included: ["offline"] } } });
+    expect((await tool(client, "get_build_history", { repository: REPOS[0], build })).isError).toBe(true);
   });
 
   test("the release tools cut a release from the head get_release returns, then follow its runs", async () => {

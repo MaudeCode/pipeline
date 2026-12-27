@@ -200,7 +200,10 @@ test("one and 100 populated schedules take the same number of reads for the API 
   await h.call("GET", paths[0]!); // on Postgres, the first since something changed also hears of that
   const baseline = [];
   for (const path of paths) baseline.push((await read(path)).reads);
-  for (let i = 1; i < 100; i++) await populate(await store.insertSchedule({ ...seed, name: `B${i}` }, at, null, at, null));
+  // Seed the larger list in one transaction. Only the reads after it commits are measured.
+  await store.locked(async () => {
+    for (let i = 1; i < 100; i++) await populate(await store.insertSchedule({ ...seed, name: `B${i}` }, at, null, at, null));
+  });
   const detail = (await h.call("GET", `/api/schedules/${seed.id}`)).body.schedule;
   expect(detail.lastOccurrence).toMatchObject({ trigger: "manual", latestAttempt: { dispatch: { state: "pending" } } });
   const actual = [];
