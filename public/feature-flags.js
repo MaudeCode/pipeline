@@ -1,9 +1,9 @@
 // @ts-check
 import { api, following, readGroup, refresh, saveRevision, start } from "./lib/api.js";
 import { pageTitle, sameName, when } from "./lib/format.js";
-import { askFor, askRepository, confirmAction } from "./ui/confirm.js";
+import { askRepository, confirmAction } from "./ui/confirm.js";
 import { block, detailHead, factList } from "./ui/detail.js";
-import { $, badge, bone, button, el, show, showCount } from "./ui/elements.js";
+import { $, badge, bone, button, el, segmented, show, showCount } from "./ui/elements.js";
 import { listFilters } from "./ui/filters.js";
 import { releaseLink } from "./ui/flags.js";
 import { pickItem, skeletonItems } from "./ui/list.js";
@@ -12,12 +12,13 @@ import { installedRepositories, repositoryChoices, repositoryLink } from "./ui/r
 import { splitPage } from "./ui/split.js";
 
 const path = "/api/feature-flags";
-const availability = /** @type {Record<string, string>} */ ({ dev: "Dev only", internal: "Internal only", distribution: "Distribution" });
-const actions = /** @type {Record<string, string>} */ ({ ...availability, hold: "Place hold", release_hold: "Release hold", shipped: "Record shipment", import: "Import" });
-const effects = /** @type {Record<string, string>} */ ({
-  dev: "Future Dev builds only", internal: "Future Dev and verified internal-only builds",
-  distribution: "All future builds, including public beta and App Store", shipped: "Owner report only. Build availability stays the same",
+const audiences = { dev: "Dev", internal: "Internal", distribution: "Public" };
+const reach = /** @type {Record<string, string>} */ ({
+  dev: "Dev builds only", internal: "Dev builds and internal TestFlight", distribution: "Every build, including public TestFlight and the App Store",
 });
+const actions = /** @type {Record<string, string>} */ ({ ...audiences, hold: "Hold", release_hold: "Release hold", shipped: "Shipped", import: "Import",
+});
+const variants = /** @type {Record<string, string>} */ ({ dev: "Dev", internalOnly: "Internal", distribution: "Public" });
 /** @type {any[]} */
 let rows = [];
 let loaded = false;
@@ -31,9 +32,8 @@ const filters = listFilters({
   name: "flag", label: "Filter feature flags", mount: $("flag-filter-mount"),
   fields: [
     { key: "repository", label: "Repository", kind: "select", any: "All repositories" },
-    { key: "availability", label: "Availability", kind: "select", options: Object.entries(availability).map(([value, label]) => ({ value, label })) },
-    { key: "state", label: "State", kind: "select", any: "Active flags" },
-    { key: "q", label: "Search", kind: "search", placeholder: "Feature, owner or ticket" },
+    { key: "state", label: "Ships in", kind: "select", any: "Active flags" },
+    { key: "q", label: "Search", kind: "search", placeholder: "Feature or repository" },
   ],
   sync: () => split.syncUrl(),
   onChange(_values, _key, fromHistory) {
@@ -49,9 +49,9 @@ const split = splitPage({
 });
 
 function shown() {
-  const { repository, state, availability } = filters.values;
+  const { repository, state } = filters.values;
   return rows.filter(f => (state ? f.state === state : !f.retired) && (!repository || sameName(repository, f.repository)) &&
-    (!availability || availability === f.availability) && filters.matches([f.key, f.name, f.owner, f.activationTicket, f.rationale, ...f.prerequisites].join(" ")));
+    filters.matches([f.key, f.name, f.owner, f.rationale].join(" ")));
 }
 
 function selectionError() {
@@ -72,7 +72,7 @@ function render() {
   show($("flag-list"), [loaded, list, split.selected, filters.params()], () => !loaded ? skeletonItems(4) : list.map(f => {
     const { li, a } = pickItem({ name: f.name, sub: f.repository, status: f,
       mark: f.stale ? { icon: "triangle-alert", label: f.stale } : undefined,
-      lead: f.retired ? f.label : availability[f.availability], trail: f.retired ? "" : f.label });
+      lead: f.label });
     split.link(a, f.key);
     return li;
   }));
@@ -107,6 +107,8 @@ function render() {
     }
     lastDetail = { key, data };
     show(detail, [selected, data], () => draw({ ...selected, ...data.flag, cleanup: data.cleanup, status: data.status }, data));
+    if (refocus) /** @type {HTMLElement | null} */ (detail.querySelector(".segmented :checked"))?.focus();
+    refocus = false;
   }).catch(error => {
     if (key !== reading) return;
     reading = "";
@@ -122,31 +124,22 @@ function head(f) {
   return detailHead(f.name, [repositoryLink(f.repository), " · ", f.id], releaseLink(f.repository));
 }
 
-/** @param {string} title */
-async function askReason(title) {
-  const reason = await askFor({ title, label: "Reason", action: "Review" });
-  if (reason && reason.length > 2000) throw new Error("Use a reason of up to 2,000 characters.");
-  return reason;
-}
-
 /** Review what the default branch declares, then record exactly that commit. @param {string} repository */
 async function importFrom(repository) {
   const { sha, revision, status, changes } = await api("GET", path + "/import?" + new URLSearchParams({ repository }));
   if (status === "current") return notify(repository + " is up to date");
-  const reason = await askReason("Import · " + repository);
-  if (!reason) return;
   const named = Object.entries({ added: "Adds", changed: "Changes", retired: "Retires" }).flatMap(([change, term]) => {
     const names = changes.filter((/** @type {any} */ c) => c.change === change).map((/** @type {any} */ c) => c.name).join(", ");
     return names ? [/** @type {[string, string[]]} */ ([term, [names]])] : [];
   });
   if (!await confirmAction({ title: "Import feature flags?", action: "Import", facts: [
-    ["Repository", [repository]], ["Commit", [sha.slice(0, 7)]], ...(named.length ? named : [/** @type {[string, string[]]} */ (["Features", ["No changes"]])]), ["Reason", [reason]],
+    ["Repository", [repository]], ["Commit", [sha.slice(0, 7)]], ...(named.length ? named : [/** @type {[string, string[]]} */ (["Features", ["No changes"]])]),
   ], body: [
     changes.some((/** @type {any} */ c) => c.change === "added") ? "New features start Dev only." : "",
     changes.some((/** @type {any} */ c) => c.change === "retired") ? "A retired ID can never be used again." : "",
     revision ? "" : "Releases of this repository will need a trusted build workflow.",
   ].filter(Boolean).join(" ") || "Existing decisions stay unchanged." })) return;
-  await saveRevision(path + "/import", { repository, sha, reason, expectedRevision: revision });
+  await saveRevision(path + "/import", { repository, sha, expectedRevision: revision });
   notify("Flags imported");
 }
 
@@ -161,69 +154,50 @@ function importButton() {
   }, "primary");
 }
 
-/** @param {any} f @param {string} action */
-async function decide(f, action) {
-  const reason = await askReason(actions[action] + " · " + f.name);
-  if (!reason) return;
-  if (!await confirmAction({ title: actions[action] + "?", action: "Confirm", facts: [
-    ["Feature", [f.key]], ["Revision", [String(f.revision)]], ["Reason", [reason]],
-  ], body: (effects[action] ?? effects.dev) + ". Existing builds stay unchanged. No commit or build will start." })) return;
-  await saveRevision(path + "/decision", { repository: f.repository, featureId: f.id, action, reason, expectedRevision: f.revision });
-  notify("Decision saved");
-}
+/** True while the choice just saved is redrawn, so the keyboard stays on it. */
+let refocus = false;
 
-/** @param {any} f */
-function controls(f) {
-  const tools = el("div", undefined, "flag-tools");
-  if (f.hold) {
-    tools.append(button("Release hold", "play", () => decide(f, "release_hold")), el("span", "Dev only until a separate approval", "muted small"));
-    return tools;
-  }
-  const select = el("select");
-  select.setAttribute("aria-label", "Availability");
-  for (const [value, label] of Object.entries(availability)) {
-    const option = new Option(label, value);
-    const widening = value === "distribution" || (value === "internal" && f.availability === "dev");
-    option.disabled = value !== f.availability && widening && f.status !== "current";
-    select.add(option);
-  }
-  select.value = f.availability;
-  const effect = el("p", effects[select.value], "muted small");
-  select.onchange = () => { effect.textContent = effects[select.value] ?? ""; };
-  tools.append(select, button("Save decision", "save", () => decide(f, select.value), "primary"),
-    button("Place hold", "pause", () => decide(f, "hold")));
-  if (!f.shipped && f.availability === "distribution") tools.append(button("Record shipment", "rocket", () => decide(f, "shipped")));
-  tools.append(effect);
-  return tools;
+/** Where a feature ships: one toggle with three states, saved as it is touched. @param {any} f */
+function audience(f) {
+  const { node, set } = segmented("Ships in", audiences, async action => {
+    set(action, true);
+    refocus = true;
+    try {
+      await saveRevision(path + "/decision", { repository: f.repository, featureId: f.id, action, expectedRevision: f.revision });
+    } catch (error) {
+      refocus = false;
+      reset();
+      notify(/** @type {Error} */ (error).message, true);
+    }
+  });
+  const order = Object.keys(audiences);
+  // Only what the default branch declares now can be added to more builds.
+  const reset = () => set(f.availability, value => f.status !== "current" && order.indexOf(value) > order.indexOf(f.availability));
+  reset();
+  return node;
 }
 
 /** @param {any} f @param {any} data */
 function draw(f, data) {
   const { fact, facts } = factList();
   if (f.stale) fact("Last known", [el("span", f.stale, "field-error")]);
-  fact("State", [badge(f), f.retired ? "" : availability[f.availability] ?? f.availability]);
-  if (f.hold) fact("Owner hold", [f.hold]);
+  if (f.hold) fact("On hold", [f.hold]);
   if (f.status !== "current") fact("Declarations", [f.status, f.status === "inconsistent" ? button("Import declarations", "refresh-cw", () => importFrom(f.repository), "quiet") : ""]);
-  fact("Owner", [f.owner]);
-  fact("Activation", [f.activationTicket]);
-  if (f.prerequisites.length) fact("Prerequisites", [f.prerequisites.join(", ")]);
   const cleanup = f.cleanup;
   if (cleanup) {
     const link = el("a", cleanup.ticket?.key);
     if (cleanup.ticket && /^https?:\/\//.test(cleanup.ticket.url)) link.href = cleanup.ticket.url;
     fact("Cleanup", [cleanup.state, link, cleanup.problem ?? ""]);
   }
-  fact("First seen", [when(data.activity.at(-1)?.at)]);
-  fact("Last activity", [when(data.activity[0]?.at)]);
   const builds = factList();
-  for (const b of data.included) builds.fact(b.variant === "internalOnly" ? "Internal only" : availability[b.variant] ?? b.variant, [releaseLink(f.repository, b), when(b.verifiedAt)]);
-  const audit = factList();
-  for (const a of data.activity) audit.fact("#" + (a.expectedRevision + 1), [actions[a.action] + " · " + a.reason,
-    el("span", `${a.actor} · ${when(a.at)}`, "sub")]);
-  return [head(f), el("p", f.rationale, "flag-rationale"), facts,
-    ...(f.retired || f.stale ? [] : [block("Future builds", undefined, controls(f))]),
-    block("Verified inclusion", undefined, data.included.length ? builds.facts : el("p", "No verified builds", "muted small")),
-    block("Audit trail", undefined, audit.facts)];
+  for (const b of data.included) builds.fact(variants[b.variant] ?? b.variant, [releaseLink(f.repository, b), when(b.verifiedAt)]);
+  const history = factList();
+  for (const a of data.activity) history.fact(actions[a.action] ?? a.action, [when(a.at), el("span", [a.actor, a.reason].filter(Boolean).join(" · "), "sub")]);
+  return [head(f), el("p", f.rationale, "flag-rationale"),
+    f.retired || f.stale ? badge(f) : block("Ships in", undefined, audience(f), el("p", reach[f.availability], "field-hint")),
+    ...(facts.childElementCount ? [facts] : []),
+    ...(data.included.length ? [block("Builds", undefined, builds.facts)] : []),
+    block("History", undefined, history.facts)];
 }
 
 async function load() {
@@ -262,10 +236,10 @@ async function load() {
   if (saved && !rows.some(f => f.key === saved.key && f.revision === saved.data.revision)) lastDetail = undefined;
   $("flag-error").hidden = !failures.length;
   $("flag-error").textContent = failures.join(" · ");
-  const unreleased = rows.filter(f => !f.retired && !f.shipped && f.availability !== "distribution").length;
+  const unreleased = rows.filter(f => !f.retired && f.availability !== "distribution").length;
   const cleanup = rows.filter(f => !f.retired && (f.cleanup ? ["pending", "failed", "outstanding"].includes(f.cleanup.state) : f.shipped && f.availability === "distribution")).length;
   $("flag-counts").hidden = !!failures.length;
-  $("flag-counts").textContent = unreleased + " unreleased · " + cleanup + " for cleanup";
+  $("flag-counts").textContent = [unreleased + " not public", cleanup && cleanup + " for cleanup"].filter(Boolean).join(" · ");
   loaded = true;
   reading = ""; // A new receipt can arrive without advancing the flag revision.
   const selected = rows.find(f => f.key === split.selected);

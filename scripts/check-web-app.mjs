@@ -668,7 +668,7 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
     await page.screenshot({ path: `${out}/${engine}-${width}-${path.slice(1) || "schedules"}.png`, fullPage: true });
     if (path === "/feature-flags") {
       await page.locator("#flag-list a", { hasText: "Cloud sync" }).click();
-      await page.getByRole("button", { name: "Release hold" }).waitFor();
+      await page.locator("#detail", { hasText: "Owner review before the next beta" }).getByRole("radiogroup").waitFor();
       await atRest();
       assert(await page.locator("#detail").evaluate(pane => pane.scrollWidth <= pane.clientWidth), "Hold detail fits");
       await page.screenshot({ path: `${out}/${engine}-${width}-held.png` });

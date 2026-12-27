@@ -1997,7 +1997,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       if (promotes(flag, write.action) && manifestStatus(catalog, await manifestFor(repository)) !== "current") {
         throw new HttpError(409, { error: "Import the current declarations first" });
       }
-      const result = decideFlag(flag, write);
+      const result = decideFlag(flag, write, authority);
       if (!result.after) throw new HttpError(409, { error: result.error });
       Object.assign(flag, result.after);
       values = result;

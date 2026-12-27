@@ -693,9 +693,14 @@ body.login-page { display: block; overflow-y: auto; }
 /* Feature decisions and release notes share the width of the detail pane. */
 .flag-counts, #flag-error { padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
 .flag-rationale { margin: var(--space-3) 0; overflow-wrap: anywhere; }
-.flag-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
-.flag-tools select { width: auto; }
-.flag-tools p { flex-basis: 100%; }
+/* One toggle with a few states. The radio inside each keeps the keyboard and screen readers. */
+.segmented { display: inline-flex; max-width: 100%; padding: 2px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-field); }
+.segmented label { position: relative; display: flex; align-items: center; justify-content: center; min-width: 84px; min-height: calc(var(--control) - 6px); margin: 0; padding: 0 var(--space-3); border-radius: calc(var(--radius) - 2px); font-size: var(--text-md); font-weight: 500; color: var(--fg-muted); cursor: pointer; }
+.segmented input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.segmented label:has(:checked) { background: var(--accent); color: var(--accent-fg); }
+.segmented label:has(:disabled:not(:checked)) { color: var(--fg-faint); cursor: default; }
+.segmented label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+#detail .block:has(.segmented) + .facts { margin-top: var(--space-3); }
 #d-preflight .block-head { flex-wrap: wrap; }
 #d-edition .facts dd > span, .facts dd > span:has(.sub) { min-width: 0; max-width: 100%; }
 #edition .check { display: flex; align-items: center; gap: var(--space-2); }

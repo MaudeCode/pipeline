@@ -151,12 +151,12 @@ const TOOLS: Record<string, Tool> = {
   },
   decide_feature_flag: {
     route: "POST /api/feature-flags/decision",
-    description: "Record an owner decision. Needs flagOwner. Reuse requestId only for an identical retry. Releasing a hold leaves the feature Dev only.",
+    description: "Choose where a feature ships: dev, internal (internal TestFlight) or distribution (public TestFlight and App Store, internal included). A hold needs a reason and blocks these until release_hold, which leaves the feature Dev only. Needs flagOwner. Reuse requestId only for an identical retry.",
     properties: {
       repository: REPOSITORY, featureId: { type: "string" }, action: { type: "string", enum: FLAG_ACTIONS },
       expectedRevision: ID, reason: { type: "string" }, requestId: { type: "string" },
     },
-    required: ["repository", "featureId", "action", "expectedRevision", "reason", "requestId"],
+    required: ["repository", "featureId", "action", "expectedRevision", "requestId"],
   },
   get_build_history: {
     route: "GET /api/releases/builds",

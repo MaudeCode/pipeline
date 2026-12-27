@@ -33,6 +33,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Detail pane: bar with the way back and the actions over the title, hero, properties, titled block | `detailHead`, `hero`, `factList`, `block` | `ui/detail.js` |
 | Dialog frame, dialog holding a form | `dialogChrome`, `formDialog` | `ui/dialog.js` |
 | A question before an action, a request for one value, a request for one repository | `confirmAction`, `askFor`, `askRepository` | `ui/confirm.js` |
+| One choice of a few, all in view, saved as it is touched | `segmented` | `ui/elements.js` |
 | Searchable dropdown | `Combobox` | `ui/combobox.js` |
 | A list's filters: the button, its panel of fields, the chips, the URL | `listFilters` | `ui/filters.js` |
 | A panel opened below its button or above it near the bottom edge | `attachPopover`, `markFilter` | `ui/popover.js` |
@@ -131,11 +132,11 @@ A split page. The list pane uses `listFilters` for repository, status and search
 
 ## Feature Flags page
 
-The split list shows the feature, repository, availability and projected state. Counts above it cover unreleased features and cleanup across the registry. Repository, availability, state and search live in the URL. Retired records have their own state filter. The `flag` selection includes the repository so identical IDs remain distinct.
+The split list shows the feature, its repository and one word for where it ships: Dev, Internal or Public. The count above it says how many are not public, and how many wait for cleanup when any do. Repository, that word and search are the filters and live in the URL. Retired records show only when asked for. The `flag` selection includes the repository so identical IDs remain distinct.
 
-The primary action in the list bar, repeated in the empty state, imports a repository's declarations: `askRepository` picks the organization and then the repository, `askFor` takes the reason, and `confirmAction` lists the commit and the features it adds, changes and retires. A flag whose declarations changed in Git offers the same import beside **Declarations**.
+The primary action in the list bar, repeated in the empty state, imports a repository's declarations: `askRepository` picks the organization and then the repository, and `confirmAction` lists the commit and the features it adds, changes and retires. A flag whose declarations changed in Git offers the same import beside **Declarations**.
 
-The detail starts with the owner, activation ticket, prerequisites and hold. The availability picker describes the next builds before a reason and confirmation. A held flag offers only release of the hold. Verified receipts link to builds on Releases. The audit follows, including imports. Retired flags retain both histories with no controls.
+The detail leads with the toggle, a `segmented` control with those three states. A touch saves it, with no reason or confirmation, because it affects only the next build and a release lists what it includes before it starts. A refused save puts it back and says why. Under it come a hold's reason, changed declarations or a cleanup when there is one, the verified builds and the history. Retired flags have no toggle.
 
 ## Releases page
 

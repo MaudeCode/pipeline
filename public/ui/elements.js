@@ -239,6 +239,35 @@ export function checkbox() {
   return box;
 }
 
+/**
+ * One choice of a few, all in view, taken as it is touched. `set` marks a value and which of the others can be chosen.
+ * @param {string} label @param {Record<string, string>} options value to words @param {(value: string) => void} onChange
+ */
+export function segmented(label, options, onChange) {
+  const node = el("div", undefined, "segmented");
+  node.setAttribute("role", "radiogroup");
+  node.setAttribute("aria-label", label);
+  const inputs = Object.entries(options).map(([value, text]) => {
+    const input = el("input");
+    input.type = "radio";
+    input.name = label;
+    input.value = value;
+    input.onchange = () => onChange(value);
+    const segment = el("label");
+    segment.append(input, text);
+    node.append(segment);
+    return input;
+  });
+  /** @param {string} value @param {boolean | ((value: string) => boolean)} [off] */
+  const set = (value, off = false) => {
+    for (const input of inputs) {
+      input.checked = input.value === value;
+      input.disabled = typeof off === "function" ? off(input.value) : off;
+    }
+  };
+  return { node, set };
+}
+
 const shown = new WeakMap();
 
 /**

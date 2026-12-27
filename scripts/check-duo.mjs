@@ -223,10 +223,10 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await page.locator('.subnav a[href="/feature-flags"]').click();
     await page.waitForFunction(() => location.pathname === "/feature-flags" && window.railState?.tab === "/releases");
     await command("openAction", "filter");
-    await page.waitForFunction(() => window.railState.filters?.fields.some(f => f.key === "availability"));
-    await page.evaluate(() => window.schedulerRail("setFilter", "state", window.railState.filters?.id ?? "", "held", 1));
-    await page.locator("#flag-list a", { hasText: "Cloud sync" }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("state"), "held");
+    await page.waitForFunction(() => window.railState.filters?.fields.some(f => f.key === "state"));
+    await page.evaluate(() => window.schedulerRail("setFilter", "state", window.railState.filters?.id ?? "", "internal", 1));
+    await page.locator("#flag-list a", { hasText: "Offline reading" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("state"), "internal");
     assert.equal(await page.locator("#flag-list a").count(), 1);
     // The shipped 1.8 rail and an unrecognized wrapper both retain reachable web filters.
     for (const version of [1, 0]) {
