@@ -106,6 +106,8 @@ async function check(engine, browser, group, run) {
       await page.goto(origin + "/login");
       await page.locator("#token").fill(OPERATOR_TOKEN);
       await Promise.all([page.waitForURL(origin + "/"), page.getByRole("button", { name: "Sign in", exact: true }).click()]);
+      // WebKit can still be selecting the default schedule and loading its detail after the login redirect.
+      await page.waitForFunction(() => document.querySelector("#schedule-list a[aria-current]") && !document.querySelector("#detail .skeleton"));
       /** @param {string} selector */
       const retainedAfterRefresh = selector => page.evaluate(async selector => {
         const script = document.querySelector('script[type="module"]');

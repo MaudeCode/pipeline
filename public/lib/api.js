@@ -64,7 +64,8 @@ async function request(method, path, body, signal, read) {
   if (res.status === 204) return {};
   // A job log is the one plain-text answer.
   if (res.headers.get("content-type")?.startsWith("text/plain")) return res.text();
-  const result = await res.json();
+  // Headers can arrive before the connection drops. The server may already have committed the write.
+  const result = await res.json().catch(() => { throw unavailable("incomplete response"); });
   // GitHub did not answer for some repositories, so the list may be missing what changed.
   if (result.unavailable?.length) read?.revisions.push("");
   return result;
@@ -78,7 +79,7 @@ export async function saveRevision(path, change) {
     try {
       return await api("POST", path, body);
     } catch (error) {
-      if (!/** @type {any} */ (error).uncertain && !(error instanceof SyntaxError)) throw error;
+      if (!/** @type {any} */ (error).uncertain) throw error;
       return await api("POST", path, body);
     }
   } finally {

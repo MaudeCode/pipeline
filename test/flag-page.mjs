@@ -8,6 +8,18 @@ export async function checkFlags(page, origin) {
   assert.equal(response?.status(), 200, "open a filtered decision directly");
   const detail = page.locator("#detail");
   await detail.getByRole("heading", { name: "Reader mode" }).waitFor();
+  await detail.getByLabel("Availability").waitFor();
+  const selected = page.url();
+  const resume = () => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await page.route(url => url.pathname === "/api/feature-flags" && !url.searchParams.has("featureId"),
+    route => route.fulfill({ status: 502, json: { error: "Catalog unavailable" } }), { times: 1 });
+  await resume();
+  await page.locator("#flag-error", { hasText: "Catalog unavailable" }).waitFor();
+  assert.equal(page.url(), selected, "a failed refresh preserves the filtered deep link");
+  assert.equal(await detail.locator("h2").textContent(), "Reader mode");
+  assert.equal(await detail.getByRole("button", { name: "Save decision" }).count(), 0);
+  await resume();
+  await page.locator("#flag-error").waitFor({ state: "hidden" });
   const decisions = "**/api/feature-flags/decision";
   // Let the server commit, then lose just its first reply.
   await page.route(decisions, async route => {

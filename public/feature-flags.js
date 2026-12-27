@@ -23,6 +23,10 @@ let rows = [];
 let loaded = false;
 const reads = readGroup();
 let reading = "";
+/** @type {{key: string, data: any} | undefined} */
+let lastDetail;
+/** @type {Map<string, string>} */
+let unavailable = new Map();
 const filters = listFilters({
   name: "flag", label: "Filter feature flags", mount: $("flag-filter-mount"),
   fields: [
@@ -41,8 +45,12 @@ function shown() {
     (!availability || availability === f.availability) && filters.matches([f.key, f.name, f.owner, f.activationTicket, f.rationale, ...f.prerequisites].join(" ")));
 }
 
+function selectionError() {
+  return unavailable.get(split.selected?.split("/").slice(0, 2).join("/") ?? "");
+}
+
 function settle() {
-  split.settle(shown().map(f => f.key), loaded);
+  split.settle(shown().map(f => f.key), loaded && !selectionError());
   split.render();
 }
 
@@ -53,7 +61,9 @@ function render() {
   empty.hidden = !loaded || !!list.length || !$("flag-error").hidden;
   empty.textContent = rows.length ? "No matching flags" : "No features enrolled";
   show($("flag-list"), [loaded, list, split.selected, filters.params()], () => !loaded ? skeletonItems(4) : list.map(f => {
-    const { li, a } = pickItem({ name: f.name, sub: f.repository, status: f, lead: f.retired ? f.label : availability[f.availability], trail: f.retired ? "" : f.label });
+    const { li, a } = pickItem({ name: f.name, sub: f.repository, status: f,
+      mark: f.stale ? { icon: "triangle-alert", label: f.stale } : undefined,
+      lead: f.retired ? f.label : availability[f.availability], trail: f.retired ? "" : f.label });
     split.link(a, f.key);
     return li;
   }));
@@ -66,7 +76,15 @@ function render() {
   const detail = $("detail");
   if (!selected) {
     delete detail.dataset.key;
-    show(detail, [split.selected], () => split.selected ? [detailHead("Feature Flags", [bone("w3")])] : []);
+    const problem = selectionError() ?? ($("flag-error").hidden ? null : $("flag-error").textContent);
+    show(detail, [split.selected, problem], () => split.selected ?
+      [detailHead("Feature Flags", problem ?? [bone("w3")])] : []);
+    return;
+  }
+  if (selected.stale) {
+    const saved = lastDetail && lastDetail.key === key ? lastDetail.data : null;
+    show(detail, [selected, saved], () => saved ? draw(selected, saved) :
+      [head(selected), el("p", selected.stale, "field-error")]);
     return;
   }
   if (detail.dataset.key !== selected.key) show(detail, [key, "loading"], () => [head(selected), bone("w3")]);
@@ -78,11 +96,15 @@ function render() {
       void refresh();
       return;
     }
-    show(detail, [selected, data], () => draw({ ...selected, ...data.flag, status: data.status }, data));
+    lastDetail = { key, data };
+    show(detail, [selected, data], () => draw({ ...selected, ...data.flag, cleanup: data.cleanup, status: data.status }, data));
   }).catch(error => {
     if (key !== reading) return;
     reading = "";
-    show(detail, [key, error.message], () => [head(selected), el("p", error.message, "field-error")]);
+    if (!error.retryable) lastDetail = undefined;
+    const saved = lastDetail && lastDetail.key === key ? lastDetail.data : null;
+    show(detail, [key, error.message, saved], () => saved ? draw({ ...selected, stale: error.message }, saved) :
+      [head(selected), el("p", error.message, "field-error")]);
   });
 }
 
@@ -131,6 +153,7 @@ function controls(f) {
 /** @param {any} f @param {any} data */
 function draw(f, data) {
   const { fact, facts } = factList();
+  if (f.stale) fact("Last known", [el("span", f.stale, "field-error")]);
   fact("State", [badge(f), f.retired ? "" : availability[f.availability] ?? f.availability]);
   if (f.hold) fact("Owner hold", [f.hold]);
   if (f.status !== "current") fact("Declarations", [f.status]);
@@ -156,30 +179,45 @@ function draw(f, data) {
   for (const a of data.activity) audit.fact("#" + (a.expectedRevision + 1), [actions[a.action] + " · " + a.reason,
     el("span", `${a.actor} · ${when(a.at)}`, "sub")]);
   return [head(f), el("p", f.rationale, "flag-rationale"), facts,
-    ...(f.retired ? [] : [block("Future builds", undefined, controls(f))]),
+    ...(f.retired || f.stale ? [] : [block("Future builds", undefined, controls(f))]),
     block("Verified inclusion", undefined, data.included.length ? builds.facts : el("p", "No verified builds", "muted small")),
     block("Audit trail", undefined, audit.facts)];
 }
 
 async function load() {
   const { repositories } = await api("GET", path + "/repositories").catch(error => {
-    if (!loaded) show($("flag-list"), null, () => []);
+    if (!error.retryable) {
+      rows = [];
+      lastDetail = undefined;
+    }
+    unavailable = new Map(rows.map(f => [f.repository, error.message]));
+    rows = rows.map(f => ({ ...f, stale: error.message }));
+    reading = "";
+    loaded = true;
     $("flag-counts").hidden = true;
     $("flag-error").hidden = false;
     $("flag-error").textContent = error.message;
+    split.render();
     throw error;
   });
   filters.setOptions("repository", repositoryChoices(repositories));
   const failures = /** @type {string[]} */ ([]);
+  const transient = new Map();
   rows = (await Promise.all(repositories.map(async (/** @type {string} */ repository) => {
     try {
       const data = await api("GET", path + "?" + new URLSearchParams({ repository }));
       return data.flags.map((/** @type {any} */ f) => ({ ...f, repository, key: repository + "/" + f.id, revision: data.revision, status: data.status }));
     } catch (error) {
-      failures.push(repository + " · " + /** @type {Error} */ (error).message);
-      return [];
+      const { message, retryable } = /** @type {any} */ (error);
+      failures.push(repository + " · " + message);
+      if (!retryable) return [];
+      transient.set(repository, message);
+      return rows.filter(f => f.repository === repository).map(f => ({ ...f, stale: message }));
     }
   }))).flat();
+  unavailable = transient;
+  const saved = lastDetail;
+  if (saved && !rows.some(f => f.key === saved.key && f.revision === saved.data.revision)) lastDetail = undefined;
   $("flag-error").hidden = !failures.length;
   $("flag-error").textContent = failures.join(" · ");
   const decisions = rows.filter(f => f.decisionRequired && f.status === "current").length;
