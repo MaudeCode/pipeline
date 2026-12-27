@@ -95,8 +95,11 @@ export const PROMOTE_PRODUCTION = deploys("Promote Production", "promote-product
  */
 export class FakeGitHub {
   readonly appId = "12345";
+  // Every fixture models the same App. Share only its immutable signing material,
+  // generated on first use, and keep installation tokens and requests per server.
+  private static keys: { privateKey: KeyObject; publicKey: KeyObject };
   readonly privateKeyPem: string;
-  private publicKey: KeyObject;
+  private readonly publicKey: KeyObject;
   private server!: ReturnType<typeof Bun.serve>;
   /** As long as GitHub's own run numbers are now, so a layout that holds here holds there. */
   private nextRunId = 43_800_000_001;
@@ -188,7 +191,7 @@ export class FakeGitHub {
     /** Demo mode: runs report in_progress, then completed/success after this long. */
     private autoCompleteMs?: number,
   ) {
-    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const { privateKey, publicKey } = FakeGitHub.keys ??= generateKeyPairSync("rsa", { modulusLength: 2048 });
     this.privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     this.publicKey = publicKey;
     for (const r of repositories) this.install(r);

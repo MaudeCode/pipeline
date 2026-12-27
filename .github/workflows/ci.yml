@@ -64,10 +64,8 @@ jobs:
             echo 'Wait for the observed state with until() in two-copy scenarios.'
             exit 1
           fi
-      - run: bun run typecheck
-      - run: bun test
-      - name: The same tests on Postgres
-        run: scripts/with-postgres.sh bun test
+      - name: Typecheck and run both database suites
+        run: bun run --parallel --no-exit-on-error typecheck test test:postgres
 
   web:
     name: Browser checks
@@ -80,23 +78,13 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - name: Require signals instead of sleeps in browser checks
-        run: |
-          bun -e '
-            for (const path of Bun.argv.slice(1)) {
-              const source = await Bun.file(path).text();
-              for (const match of source.matchAll(/\b(?:waitForTimeout|Bun\s*\.\s*sleep|setTimeout)\s*\(/g)) {
-                const line = source.slice(0, match.index).split("\n").length;
-                console.error(path + ":" + line + " Await a request, a page update or a controlled clock tick instead of sleeping");
-                process.exitCode = 1;
-              }
-            }
-          ' scripts/check-*.mjs test/*.mjs
+      - name: Reject sleeps and network-idle waits before installing browsers
+        run: bun scripts/check-browser-rules.mjs
       # Under a minute as a rule. --with-deps downloads some 140 system packages for WebKit from the runner's Ubuntu
       # mirror, and a slow mirror once kept this going until the job's limit cancelled it, so it fails here instead.
       - name: Install the browsers the pinned Playwright drives
         timeout-minutes: 5
-        run: bunx playwright-core install --with-deps chromium webkit
+        run: bunx playwright-core install --with-deps --only-shell chromium webkit
       - name: Every page, at every viewport, against a slow fake GitHub
         run: bun run check:web "$RUNNER_TEMP/web"
       - if: failure()

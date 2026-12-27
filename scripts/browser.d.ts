@@ -14,6 +14,7 @@ type RailState = {
 };
 
 interface Window {
+  pendingReads: number;
   listReads: number;
   releaseWrites: number;
   refreshing: boolean;

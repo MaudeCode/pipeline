@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { createApp, type App } from "../src/app";
 import { loadConfig } from "../src/config";
 import { demoObserver, seedDemo } from "../src/demo";
+import { postgres } from "../src/database";
+import { Store } from "../src/store";
 import { FakeGitHub } from "../src/fake-github";
 import { Logger } from "../src/log";
 
@@ -27,11 +29,34 @@ export async function onServer(statement: string, url = POSTGRES!): Promise<void
   }
 }
 
-/** An empty Postgres database. */
-export async function emptyDatabase() {
+// The disposable container owns this schema-only template until teardown.
+// External servers and explicit emptyDatabase() callers still start from scratch.
+let template: Promise<string> | undefined;
+async function migrateTemplate(): Promise<string> {
+  const blank = await emptyDatabase();
+  const store = await Store.open(postgres(blank.url));
+  await store.close();
+  return blank.name;
+}
+
+/** Give each test its own database, including its own change-log identity. */
+export async function emptyDatabase({ migrated = false } = {}) {
   const name = `pipeline_test_${randomBytes(6).toString("hex")}`;
-  await onServer(`CREATE DATABASE ${name}`);
-  return { url: Object.assign(new URL(POSTGRES!), { pathname: `/${name}` }).href, drop: () => onServer(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`) };
+  const url = Object.assign(new URL(POSTGRES!), { pathname: `/${name}` }).href;
+  const drop = () => onServer(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+  if (migrated && process.env.POSTGRES_CONTAINER) {
+    const schema = await (template ??= migrateTemplate());
+    await onServer(`CREATE DATABASE ${name} TEMPLATE ${schema}`);
+    try {
+      await onServer("UPDATE change_counter SET database = gen_random_uuid()::text", url);
+    } catch (error) {
+      await drop();
+      throw error;
+    }
+  } else {
+    await onServer(`CREATE DATABASE ${name}`);
+  }
+  return { name, url, drop };
 }
 
 /** Fail a missing signal at its source, even if the test has stopped the application's timers. */
@@ -90,7 +115,7 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
   const repositories = opts.repositories ?? REPOS;
   const fake = opts.demo ? FakeGitHub.demo(now) : FakeGitHub.start(repositories, now);
   const dir = mkdtempSync(join(tmpdir(), "pipeline-test-"));
-  const postgres = POSTGRES && !opts.sqlite ? await emptyDatabase() : null;
+  const postgres = POSTGRES && !opts.sqlite ? await emptyDatabase({ migrated: true }) : null;
   const logs: string[] = [];
   const env = {
     OPERATOR_TOKEN,
