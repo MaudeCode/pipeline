@@ -1,6 +1,8 @@
 import type { SQL } from "bun";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { compareHistory, type Observation } from "./apple";
+import type { BuildMapping } from "./validation";
 import type { Database, Raw, Rows } from "./database";
 import type { Answer, Cause } from "./github";
 
@@ -307,6 +309,10 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
    CREATE UNIQUE INDEX IF NOT EXISTS starts_turn ON starts (repository) WHERE copy_id IS NOT NULL;`,
   // Until when GitHub refuses an installation's requests, for every copy. Installation 0 is the App itself.
   `CREATE TABLE IF NOT EXISTS rate_limits (installation BIGINT PRIMARY KEY, ends_at BIGINT NOT NULL);`,
+  `CREATE TABLE IF NOT EXISTS apple_observers (
+     scope TEXT PRIMARY KEY, account TEXT, observation TEXT, problem TEXT, deliveries TEXT NOT NULL DEFAULT '[]',
+     ticket TEXT, reading_until BIGINT NOT NULL DEFAULT 0, due_at BIGINT NOT NULL DEFAULT 0, retry_at BIGINT NOT NULL DEFAULT 0
+   );`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -543,7 +549,14 @@ export class Store {
   private async logChanges(entries: string[]): Promise<void> {
     if (!entries.length) return;
     const { revision } = (await this.get("UPDATE change_counter SET revision = revision + ? RETURNING revision", entries.length)) as { revision: number };
-    for (const [i, entry] of entries.entries()) await this.run("INSERT INTO changes (revision, change) VALUES (?, ?)", revision - entries.length + 1 + i, entry);
+    // Bound parameters on both databases without holding the writer for a round trip per change.
+    const batchSize = 250;
+    for (let offset = 0; offset < entries.length; offset += batchSize) {
+      const batch = entries.slice(offset, offset + batchSize);
+      const first = revision - entries.length + 1 + offset;
+      await this.run(`INSERT INTO changes (revision, change) VALUES ${batch.map(() => "(?, ?)").join(", ")}`,
+        ...batch.flatMap((entry, i) => [first + i, entry]));
+    }
     await this.run("DELETE FROM changes WHERE revision <= ?", revision - CHANGES_KEPT);
     await this.on.ring(this.transaction.getStore()!.sql, `${revision} ${this.copy}`);
   }
@@ -601,6 +614,65 @@ export class Store {
   /** Whether the background work is this copy's to do now. Asked before each piece of it: a copy that was paused, or cut off, may have lost it meanwhile. */
   async leads(): Promise<boolean> {
     return (await this.get(`SELECT 1 AS yes FROM copies WHERE id = ? AND lease = 1 AND expires_at > ${this.on.clock}`, this.copy)) !== null;
+  }
+
+  /** A signed event only brings the next read forward. Keep a bounded replay window, including across restarts. */
+  async wakeApple(scope: string, digest: string): Promise<void> {
+    await this.locked(async () => {
+      const row = await this.get("SELECT deliveries FROM apple_observers WHERE scope = ?", scope);
+      const recent: string[] = row ? JSON.parse(String(row.deliveries)) : [];
+      if (recent.includes(digest)) return;
+      await this.run(`INSERT INTO apple_observers(scope, deliveries) VALUES (?, ?)
+        ON CONFLICT(scope) DO UPDATE SET due_at = 0, deliveries = excluded.deliveries`, scope, JSON.stringify([digest, ...recent.slice(0, 127)]));
+    });
+  }
+
+  /** A read outlives no more than one lease. If the process disappears, another can start when it expires. */
+  async beginApple(scope: string, account: string, ticket: string, now: number): Promise<boolean> {
+    const row = await this.get("SELECT due_at, reading_until, retry_at FROM apple_observers WHERE scope = ?", scope);
+    if (row && Math.max(Number(row.due_at), Number(row.reading_until), Number(row.retry_at)) > now) return false;
+    return this.locked(async () => {
+      if (await this.get("SELECT 1 FROM apple_observers WHERE account = ? AND problem = 'rate_limited' AND retry_at > ?", account, now)) return false;
+      await this.run("INSERT INTO apple_observers(scope) VALUES (?) ON CONFLICT DO NOTHING", scope);
+      return !!await this.run(`UPDATE apple_observers SET account = ?, ticket = ?, reading_until = ?, due_at = ?
+        WHERE scope = ? AND due_at <= ? AND reading_until <= ? AND retry_at <= ?`, account, ticket, now + 120_000, now + 120_000, scope, now, now, now);
+    });
+  }
+
+  async appleObservation(scope: string) {
+    const row = await this.get("SELECT observation, problem, due_at, retry_at, ticket FROM apple_observers WHERE scope = ?", scope);
+    const observation: Observation | null = row?.observation ? JSON.parse(String(row.observation)) : null;
+    return {
+      observation, problem: row?.problem ?? null, reading: !!row?.ticket,
+      dueAt: Math.max(Number(row?.due_at ?? 0), Number(row?.retry_at ?? 0)),
+    };
+  }
+
+  async finishApple(scope: string, ticket: string, next: number, update: (previous: Observation | null) => Observation): Promise<void> {
+    await this.locked(async () => {
+      const { observation } = await this.appleObservation(scope);
+      // A webhook received after this read began has set due_at back to zero. Leave it due.
+      await this.run(`UPDATE apple_observers SET observation = ?, ticket = NULL, reading_until = 0, problem = NULL,
+        retry_at = 0, due_at = CASE WHEN due_at = 0 THEN 0 ELSE CAST(? AS BIGINT) END WHERE scope = ? AND ticket = ?`,
+        JSON.stringify(update(observation)), next, scope, ticket);
+    });
+  }
+
+  async failApple(scope: string, ticket: string, retry: number, problem: string): Promise<void> {
+    await this.run(`UPDATE apple_observers SET ticket = NULL, reading_until = 0, problem = ?, retry_at = ?, due_at = 0
+      WHERE scope = ? AND ticket = ?`, problem, retry, scope, ticket);
+  }
+
+  async appleHistory(scope: string, records: BuildMapping[], apply: boolean) {
+    const compare = async () => {
+      const { observation } = await this.appleObservation(scope);
+      const result = compareHistory(observation, records);
+      if (apply && !result.conflicts.length && result.additions.length) {
+        await this.run("UPDATE apple_observers SET observation = ? WHERE scope = ?", JSON.stringify(observation), scope);
+      }
+      return result;
+    };
+    return apply ? this.locked(compare) : compare();
   }
 
   // Starts of releases, promotions and deployments

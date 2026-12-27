@@ -75,8 +75,16 @@ export class Clock {
 
 export type Harness = Awaited<ReturnType<typeof harness>>;
 
+/** One turn of each copy's loop, and what it finds to do. */
+export async function tickCopies(...copies: App[]) {
+  for (const copy of copies) {
+    await copy.tick();
+    await copy.drain();
+  }
+}
+
 /** A disposable database, a fake GitHub API, and a running app wired to both. */
-export async function harness(opts: { start?: string; realTime?: boolean; repositories?: string[]; env?: Record<string, string>; /** Use the demo world (`FakeGitHub.demo`) and its Releases list. */ demo?: boolean; /** Reaches Cowtail. */ fetch?: typeof fetch; /** Always SQLite, for what is about a database of an earlier release. */ sqlite?: boolean } = {}) {
+export async function harness(opts: { start?: string; realTime?: boolean; repositories?: string[]; env?: Record<string, string>; /** Use the demo world (`FakeGitHub.demo`) and its Releases list. */ demo?: boolean; /** Reaches Cowtail and Apple. */ fetch?: typeof fetch; /** Always SQLite, for what is about a database of an earlier release. */ sqlite?: boolean } = {}) {
   const clock = new Clock(opts.start ?? "2026-11-02T12:00:00Z");
   const now = opts.realTime ? Date.now : clock.now;
   const repositories = opts.repositories ?? REPOS;

@@ -1,3 +1,4 @@
+import { createPrivateKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSshKey, type TagSigner } from "./signing";
@@ -27,6 +28,7 @@ export type Config = {
   cowtail: CowtailConfig | null;
   /** Pocket ID (or any OIDC provider) sign-in; null when OIDC_ISSUER_URL is unset. */
   oidc: OidcConfig | null;
+  apple: AppleApp[];
   github: {
     apiUrl: string;
     appId: string;
@@ -208,6 +210,7 @@ export function loadConfig(env: Env = process.env): Config {
     fakeGitHub,
     fakeGitHubLatencyMs: Math.max(Number(env.FAKE_GITHUB_LATENCY_MS) || 0, 0),
     cowtail: loadCowtail(env, errors),
+    apple: fakeGitHub ? [] : loadApple(env, errors),
     oidc: loadOidc(env, errors),
     github: {
       apiUrl: (env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/$/, ""),
@@ -218,4 +221,42 @@ export function loadConfig(env: Env = process.env): Config {
   };
   if (errors.length) throw new ConfigError(`Invalid configuration:\n- ${errors.join("\n- ")}`);
   return config;
+}
+
+export type AppleApp = {
+  repository: string; appId: string; bundleId: string; platform: "IOS"; storefront: string;
+  groupId: string; publicLink: string; webhookSecret: string;
+  issuerId: string; keyId: string; key: KeyObject;
+  /** Persisted observations of another app, group or country must never answer this configuration. */
+  scope: string;
+};
+
+function loadApple(env: Env, errors: string[]): AppleApp[] {
+  const raw = secret(env, "APPLE_APPS");
+  if (raw === undefined) return [];
+  try {
+    const apps = JSON.parse(raw);
+    const accounts = JSON.parse(secret(env, "APPLE_ACCOUNTS") ?? "");
+    const unique = new Set<string>();
+    if (!Array.isArray(apps)) throw new Error();
+    return apps.map(({ repository, appId, bundleId, platform, storefront, account, groupId, publicLink, webhookSecret }) => {
+      const { issuerId, keyId, privateKey } = accounts[account];
+      if (![repository, appId, bundleId, storefront, account, groupId, publicLink, webhookSecret, issuerId, keyId, privateKey]
+        .every(value => typeof value === "string" && value.trim() && !value.includes("\0")) ||
+        !/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^\d+$/.test(appId) || platform !== "IOS" ||
+        !/^[a-z]{2}$/.test(storefront) || !/^[\w-]+$/.test(groupId) || !/^https:\/\/testflight\.apple\.com\/join\/[\w-]+$/.test(publicLink) ||
+        webhookSecret.length < 16 || ((bundleId === "dev.kil.xenon" || repository.toLowerCase() === "xenonbrowser/browser") && storefront !== "us")) throw new Error();
+      for (const id of [repository.toLowerCase(), appId, webhookSecret]) {
+        if (unique.has(id)) throw new Error();
+        unique.add(id);
+      }
+      const key = createPrivateKey(privateKey);
+      if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw new Error();
+      const scope = JSON.stringify([repository.toLowerCase(), appId, bundleId, platform, storefront, groupId, publicLink]);
+      return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecret, issuerId, keyId, key, scope };
+    });
+  } catch {
+    errors.push("Invalid APPLE_APPS or APPLE_ACCOUNTS. Check app identities, unique repositories and secrets, storefronts, groups and P-256 account keys");
+    return [];
+  }
 }
