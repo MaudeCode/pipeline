@@ -19,6 +19,15 @@ test("Duo CI reserves pull requests for native inputs and checks shared integrat
   }
 });
 
+test("Duo PRs take the simulator-free job and never produce a release verification pass", () => {
+  const { pr, build } = ios.jobs;
+  expect(pr?.if).toBe("github.event_name == 'pull_request'");
+  expect(build.if).toBe("github.event_name != 'pull_request'");
+  expect(pr.needs).toBe("guard");
+  expect(build.needs).toBe("guard");
+  expect(ios.jobs.guard["runs-on"]).toBe("ubuntu-24.04");
+});
+
 test("TestFlight depends on the Duo workflow at the commit being archived", () => {
   const jobs = release.jobs;
   const upload = jobs["publish-ios"];

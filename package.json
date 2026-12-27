@@ -10,7 +10,8 @@
     "test": "bun test",
     "test:postgres": "scripts/with-postgres.sh bun test",
     "check": "bun run --parallel --no-exit-on-error typecheck test test:postgres check:web",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun scripts/check-ios-tests.ts && tsc --noEmit",
+    "test:ios": "swift test --package-path ios",
     "check:web": "bun scripts/check-web-app.mjs"
   },
   "dependencies": {

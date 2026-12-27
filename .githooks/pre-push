@@ -1,0 +1,15 @@
+#!/bin/sh
+# Check the exact tree being pushed, even when this checkout has other edits.
+set -eu
+while read -r _ sha ref _; do
+  case "$ref" in refs/heads/*) ;; *) continue ;; esac
+  case "$sha" in *[!0]*) ;; *) continue ;; esac
+  git cat-file -e "$sha:scripts/check-ios-tests.ts" 2>/dev/null || continue
+  (
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    git archive "$sha" scripts/check-ios-tests.ts .github/ui-tests.json ios/SchedulerUITests > "$dir/files.tar"
+    tar -xf "$dir/files.tar" -C "$dir"
+    bun "$dir/scripts/check-ios-tests.ts"
+  )
+done

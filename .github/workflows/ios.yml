@@ -43,17 +43,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: xcode-27
-    timeout-minutes: 15
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - &bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version-file: .bun-version }
-      - run: bun install --frozen-lockfile
+      - run: bun scripts/check-ios-tests.ts
       - name: Check native test fixtures and main-actor waits
         run: |
           awk '
@@ -74,10 +76,38 @@ jobs:
               failed = 1
             }
             END { exit failed }
-          ' ios/simulator-site.ts ios/SchedulerTests/*.swift ios/SchedulerUITests/*.swift
+          ' ios/simulator-site.ts ios/HostedTests/*.swift ios/SchedulerUITests/*.swift
+
+  pr:
+    if: github.event_name == 'pull_request'
+    needs: guard
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env: &xcode
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - *checkout
+      - &core
+        name: Test SchedulerCore on macOS
+        run: swift test --package-path ios
+      - name: Compile the app and both test bundles without booting a simulator
+        run: |
+          xcodebuild build-for-testing -project ios/Scheduler.xcodeproj -scheme Scheduler \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+
+  # Only the full Duo run can satisfy the release preflight's "ios.yml: build".
+  build:
+    if: github.event_name != 'pull_request'
+    needs: guard
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env: *xcode
+    steps:
+      - *checkout
+      - *core
+      - *bun
+      - run: bun install --frozen-lockfile
       - name: Recover, sign in and navigate on a fresh Duo
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
         run: |
           set -euo pipefail
           device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-Duo

@@ -1,0 +1,12 @@
+{
+  "tests": {
+    "RailNavigationTests/testBackgroundReturnRefreshesTheSelectedSchedule": {
+      "boundary": "system-ui",
+      "reason": "Switching to Settings and back proves a real background transition refreshes the signed-in WebKit selection."
+    },
+    "RailNavigationTests/testRetryAndSystemSignInReturnToTheSchedulingTools": {
+      "boundary": "system-ui",
+      "reason": "The system sign-in sheet must return to the app and a real WebKit pull gesture must refresh the filtered list."
+    }
+  }
+}

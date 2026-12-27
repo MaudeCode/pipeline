@@ -69,8 +69,12 @@ if (testing) {
   try {
     const device = process.env.SCHEDULER_TEST_DEVICE;
     if (!device) throw new Error("Set SCHEDULER_TEST_DEVICE to a fresh Duo simulator ID");
+    const deviceSet = process.env.SIMLOCK_IOS_DEVICE_SET;
+    const selected = Bun.argv.slice(Bun.argv.indexOf("--test") + 1);
     const result = Bun.spawn(["xcodebuild", "test", "-project", "ios/Scheduler.xcodeproj", "-scheme", "Scheduler",
-      "-destination", `id=${device}`, "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO",
+      ...(deviceSet ? [`-DVTSimulatorSetLocation=${deviceSet}`] : []),
+      "-destination", `platform=iOS Simulator,id=${device}`, "-parallel-testing-enabled", "NO", "CODE_SIGNING_ALLOWED=NO",
+      ...selected.map(test => `-only-testing:${test}`),
       `SCHEDULER_HOST=localhost:${server.port}`], {
       env: { ...process.env, TEST_RUNNER_SCHEDULER_FIXTURE: origin },
       stdout: "inherit", stderr: "inherit",
