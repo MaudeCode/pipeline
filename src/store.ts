@@ -341,7 +341,7 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
    );`,
   `CREATE TABLE IF NOT EXISTS flag_cleanups (
      app_id TEXT NOT NULL, platform TEXT NOT NULL, feature_id TEXT NOT NULL, repository TEXT COLLATE nocase NOT NULL,
-     shipment TEXT NOT NULL, shadow_snapshot TEXT, quarantine TEXT, ticket TEXT, problem TEXT, attempt TEXT, due_at BIGINT NOT NULL DEFAULT 0,
+     shipment TEXT NOT NULL, shadow_snapshots TEXT, quarantine TEXT, ticket TEXT, problem TEXT, attempt TEXT, due_at BIGINT NOT NULL DEFAULT 0,
      PRIMARY KEY (app_id, platform, feature_id)
    );
    CREATE INDEX IF NOT EXISTS cleanup_history ON flag_cleanups (repository, feature_id);`,
@@ -652,24 +652,32 @@ export class Store {
       appId, platform, version, Number(number)));
   }
 
-  /** A shadow snapshot cannot become live. The first verified live shipment freezes even the retry body. */
+  /** Remember every preview until a different live shipment freezes the request permanently. */
   async recordCleanup(shipment: Cleanup["shipment"], quarantine: string | null) {
-    const { repository, appId, platform, featureId } = shipment.evidence;
-    await this.write([{ resource: "feature-flags", repository }],
-      `INSERT INTO flag_cleanups (app_id, platform, feature_id, repository, shipment, quarantine, shadow_snapshot)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (app_id, platform, feature_id) DO UPDATE
-       SET shipment = excluded.shipment, quarantine = NULL, shadow_snapshot = excluded.shadow_snapshot
-       WHERE flag_cleanups.repository = excluded.repository AND excluded.quarantine IS NULL AND
-         ((flag_cleanups.quarantine IS NOT NULL AND flag_cleanups.shadow_snapshot IS NULL) OR
-          (flag_cleanups.shadow_snapshot <> ? AND excluded.shadow_snapshot IS NULL))`,
-      appId, platform, featureId, repository, JSON.stringify(shipment), quarantine,
-      shipment.mode === "shadow" ? shipment.evidence.snapshotId : null, shipment.evidence.snapshotId);
+    const { repository, appId, platform, featureId, snapshotId } = shipment.evidence;
+    await this.locked(async () => {
+      const previous = await this.get(
+        "SELECT shadow_snapshots, quarantine FROM flag_cleanups WHERE app_id = ? AND platform = ? AND feature_id = ?",
+        appId, platform, featureId);
+      if (previous && !previous.shadow_snapshots && !previous.quarantine) return;
+      const previews: string[] = previous?.shadow_snapshots ? JSON.parse(String(previous.shadow_snapshots)) : [];
+      if (previews.includes(snapshotId)) return;
+      if (shipment.mode === "shadow") previews.push(snapshotId);
+      await this.write([{ resource: "feature-flags", repository }],
+        `INSERT INTO flag_cleanups (app_id, platform, feature_id, repository, shipment, quarantine, shadow_snapshots)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (app_id, platform, feature_id) DO UPDATE
+         SET shipment = excluded.shipment, quarantine = excluded.quarantine, shadow_snapshots = excluded.shadow_snapshots
+         WHERE flag_cleanups.repository = excluded.repository AND
+           (flag_cleanups.quarantine IS NOT NULL OR flag_cleanups.shadow_snapshots IS NOT NULL)`,
+        appId, platform, featureId, repository, JSON.stringify(shipment), quarantine,
+        previews.length && (quarantine || shipment.mode === "shadow") ? JSON.stringify(previews) : null);
+    });
   }
 
   async cleanups(repository: string, due?: number): Promise<Cleanup[]> {
     const rows = await this.all(`SELECT shipment, quarantine, ticket, problem FROM flag_cleanups WHERE repository = ?
-      ${due === undefined ? "" : "AND ticket IS NULL AND shadow_snapshot IS NULL AND quarantine IS NULL AND due_at <= ?"}`, repository, ...(due === undefined ? [] : [due]));
+      ${due === undefined ? "" : "AND ticket IS NULL AND shadow_snapshots IS NULL AND quarantine IS NULL AND due_at <= ?"}`, repository, ...(due === undefined ? [] : [due]));
     return rows.map(r => ({
       shipment: JSON.parse(String(r.shipment)), quarantine: r.quarantine as string | null,
       ticket: r.ticket ? JSON.parse(String(r.ticket)) : null, problem: r.problem as string | null,
@@ -679,7 +687,7 @@ export class Store {
   async beginCleanup({ appId, platform, featureId }: Cleanup["shipment"]["evidence"], now: number) {
     const attempt = randomUUID();
     const won = await this.run(`UPDATE flag_cleanups SET attempt = ?, due_at = ?
-      WHERE app_id = ? AND platform = ? AND feature_id = ? AND ticket IS NULL AND shadow_snapshot IS NULL AND quarantine IS NULL AND due_at <= ?`,
+      WHERE app_id = ? AND platform = ? AND feature_id = ? AND ticket IS NULL AND shadow_snapshots IS NULL AND quarantine IS NULL AND due_at <= ?`,
       attempt, now + 60_000, appId, platform, featureId, now);
     return won ? attempt : null;
   }

@@ -423,17 +423,27 @@ test("shadow shipments leave no tracker work for a later live worker", async () 
   await report();
   await h.tick();
   expect(await cleanupDetail()).toMatchObject({ state: "shadow" });
-  await h.restart({ APPLE_APPS: (h.env as Record<string, string>).APPLE_APPS!.replace('"shadow"', '"live"') });
-  h.clock.advance(16 * MINUTE);
-  await h.tick();
-  expect(tracker.searches).toBe(0);
-  expect(tracker.writes).toBe(0);
-  const later = await archive("42", 2, ["reader"]);
-  expect((await later()).status).toBe(200);
+  const second = await archive("42", 2, ["reader"]);
+  expect((await second()).status).toBe(200);
   apple.selected = "new";
   h.clock.advance(16 * MINUTE);
   await h.tick();
-  expect(await cleanupDetail()).toMatchObject({ state: "outstanding", evidence: { number: "42" } });
+  expect((await h.call("GET", "/api/distribution?repository=" + api)).body.selections[0]).toMatchObject({ live: true, number: "42" });
+  await h.restart({ APPLE_APPS: (h.env as Record<string, string>).APPLE_APPS!.replace('"shadow"', '"live"') });
+  for (const selected of ["new", "old"]) {
+    apple.selected = selected;
+    h.clock.advance(16 * MINUTE);
+    await h.tick();
+    expect(tracker.searches).toBe(0);
+    expect(tracker.writes).toBe(0);
+  }
+  const later = await archive("43", 2, ["reader"]);
+  expect((await later()).status).toBe(200);
+  Object.assign(apple.builds[1]!, { id: "later", number: "43" });
+  apple.selected = "later";
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "outstanding", evidence: { number: "43" } });
   expect(tracker.writes).toBe(1);
 });
 

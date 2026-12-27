@@ -694,7 +694,7 @@ Supply 1–500 records, each with the exact observed build identity, full commit
 
 To opt in, add a `cleanup` object to one entry in `APPLE_APPS`, for example `{"mode":"shadow","projectId":"01234567-89ab-4cde-8012-0123456789ab","scope":"ios"}`. Use the destination Kanvil project UUID and its owner scope (a lowercase letter followed by up to 39 lowercase letters, digits, underscores or hyphens). Configure matching [build trust](#frozen-builds-v1) and give the Kanvil reader access to that project. Use the same configuration on every copy. Keep the same Kanvil writer identity across retries and failover because request receipts belong to that actor.
 
-- `shadow` records a preview locally. Switching to `live` skips that snapshot. A later qualifying build can open the ticket.
+- `shadow` records a preview locally. Switching to `live` skips every previewed snapshot, even if an earlier one becomes available again. A later qualifying build can open the ticket.
 - `live` also requires `KANVIL_CLEANUP_TOKEN` with permission to create tickets. Pipeline opens one To do chore per app, platform and permanent feature ID. It sets medium difficulty, the owner scope and matching labels, disables automation and requires owner review. It never removes code, dispatches work or merges.
 
 Only a fresh Apple read confirming Store availability in the configured country can qualify a build. Pipeline joins the Apple app, platform, version and build number to the trusted repository, bundle, frozen Distribution snapshot and inspected product receipt. The feature must be included in both. A matching commit alone, a release workflow, TestFlight, approval, an owner's shipment report and historical imports cannot create work.
