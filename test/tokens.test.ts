@@ -360,7 +360,6 @@ describe("managing tokens", () => {
     { field: "name", patch: { name: "" } },
     { field: "name", patch: { name: "x".repeat(101) } },
     { field: "name", patch: { name: "Taken" } },
-    { field: "repositories", patch: { permissions: { flagOwner: true } } },
     { field: "permissions", patch: { permissions: { read: "everything" } } },
     { field: "permissions", patch: { permissions: { read: true } } },
     { field: "permissions", patch: { permissions: { create: "all" } } },

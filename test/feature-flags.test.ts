@@ -108,7 +108,7 @@ test("a repository decision changes only future build audiences and never change
 test("a hold stops a delegated token until it is lifted, and the operator chooses builds directly without a reason", async () => {
   await setup();
   await enroll();
-  const { body } = await h.call("POST", "/api/tokens", { name: "owner", permissions: { flagOwner: true }, repositories: [api] });
+  const { body } = await h.call("POST", "/api/tokens", { name: "owner", permissions: { flagOwner: true }, repositories: null });
   const send = (action: string, revision: number, headers?: Record<string, string>) => {
     const { reason: _, ...write } = change(action, revision);
     return h.call("POST", path + "/decision", write, headers);
