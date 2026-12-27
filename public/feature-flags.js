@@ -157,13 +157,16 @@ function importButton() {
 /** True while the choice just saved is redrawn, so the keyboard stays on it. */
 let refocus = false;
 
+/** @param {any} f @param {string} action */
+const decide = (f, action) => saveRevision(path + "/decision", { repository: f.repository, featureId: f.id, action, expectedRevision: f.revision });
+
 /** Where a feature ships: one toggle with three states, saved as it is touched. @param {any} f */
 function audience(f) {
   const { node, set } = segmented("Ships in", audiences, async action => {
     set(action, true);
     refocus = true;
     try {
-      await saveRevision(path + "/decision", { repository: f.repository, featureId: f.id, action, expectedRevision: f.revision });
+      await decide(f, action);
     } catch (error) {
       refocus = false;
       reset();
@@ -181,7 +184,7 @@ function audience(f) {
 function draw(f, data) {
   const { fact, facts } = factList();
   if (f.stale) fact("Last known", [el("span", f.stale, "field-error")]);
-  if (f.hold) fact("On hold", [f.hold]);
+  if (f.hold) fact("On hold", [f.hold, button("Release hold", "x", () => decide(f, "release_hold"), "quiet")], "held");
   if (f.status !== "current") fact("Declarations", [f.status, f.status === "inconsistent" ? button("Import declarations", "refresh-cw", () => importFrom(f.repository), "quiet") : ""]);
   const cleanup = f.cleanup;
   if (cleanup) {

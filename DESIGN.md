@@ -136,7 +136,7 @@ The split list shows the feature, its repository and one word for where it ships
 
 The primary action in the list bar, repeated in the empty state, imports a repository's declarations: `askRepository` picks the organization and then the repository, and `confirmAction` lists the commit and the features it adds, changes and retires. A flag whose declarations changed in Git offers the same import beside **Declarations**.
 
-The detail leads with the toggle, a `segmented` control with those three states. A touch saves it, with no reason or confirmation, because it affects only the next build and a release lists what it includes before it starts. A refused save puts it back and says why. Under it come a hold's reason, changed declarations or a cleanup when there is one, the verified builds and the history. Retired flags have no toggle.
+The detail leads with the toggle, a `segmented` control with those three states. A touch saves it, with no reason or confirmation, because it affects only the next build and a release lists what it includes before it starts. A refused save puts it back and says why. Under it come a hold's reason with a button that releases it (Dev is already chosen, so the toggle cannot), changed declarations or a cleanup when there is one, the verified builds and the history. Retired flags have no toggle.
 
 ## Releases page
 

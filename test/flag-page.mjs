@@ -42,6 +42,11 @@ export async function checkFlags(page, origin) {
   await toggle.getByText("Public", { exact: true }).click();
   await page.locator("#status", { hasText: "Changed elsewhere" }).waitFor();
   await detail.locator("input[value=internal]:checked:enabled").waitFor();
+  // A held flag is Dev already, so the toggle alone could not lift its hold.
+  await page.goto(origin + "/feature-flags?flag=example-org/mobile/sync");
+  await detail.getByRole("button", { name: "Release hold" }).click();
+  await detail.locator("dt", { hasText: "On hold" }).waitFor({ state: "detached" });
+  assert(await choice("Dev").isChecked(), "releasing a hold adds the flag to no build");
   await page.goto(origin + "/feature-flags?flag=example-org/mobile/offline");
   await detail.getByRole("link", { name: "0.8.1 (43)" }).click();
   const edit = page.getByRole("button", { name: "Edit launch for offline" });
