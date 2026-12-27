@@ -1,12 +1,12 @@
 // @ts-check
 // The filters of a list: one small button that opens a panel of fields, chips naming what is narrowing the list,
 // and the URL holding it all. Every list page makes one with `listFilters`; none builds filter controls itself.
-import { button as iconButton, el, svgIcon } from "./elements.js";
+import { button as iconButton, choiceOptions, el, svgIcon } from "./elements.js";
 import { attachPopover, markFilter } from "./popover.js";
 
 /**
- * @typedef {{ value: string, label: string }} Choice
- * @typedef {{ group: string, options: Choice[] }} ChoiceGroup
+ * @typedef {import("./elements.js").Choice} Choice
+ * @typedef {import("./elements.js").ChoiceGroup} ChoiceGroup
  * @typedef {object} Field
  * @property {string} key the URL parameter, and the name in `values`
  * @property {string} label
@@ -52,17 +52,7 @@ export function listFilters({ name, label, mount, fields, onChange, sync }) {
     const signature = JSON.stringify([options, values[field.key]]);
     if (filled.get(select) === signature) return;
     filled.set(select, signature);
-    const option = (/** @type {Choice} */ c) => new Option(c.label, c.value);
-    select.replaceChildren(
-      new Option(field.any ?? "Any", ""),
-      ...options.map((o) => {
-        if (!("group" in o)) return option(o);
-        const group = document.createElement("optgroup");
-        group.label = o.group;
-        group.append(...o.options.map(option));
-        return group;
-      }),
-    );
+    select.replaceChildren(new Option(field.any ?? "Any", ""), ...choiceOptions(options));
     // A value from a link may not be among the choices, or not yet: it stays selected, as itself.
     const value = values[field.key] ?? "";
     if (value && ![...select.options].some((o) => o.value === value)) select.add(new Option(value, value));

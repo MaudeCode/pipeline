@@ -1,7 +1,7 @@
 import { prepareEdition, notesFor, refreshNotes, type Edition, type Publication } from "./release-notes";
 import { deliverCleanups } from "./cleanup";
 import { matches, workflowAuth, type BuildRun } from "./builds";
-import { buildFlags, decideFlag, enabledForDistribution, flagReadiness, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
+import { buildFlags, decideFlag, enabledForDistribution, flagReadiness, importChanges, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -1953,6 +1953,36 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     });
   }
 
+  /** The same reading and refusals for the preview an operator reviews and for the import itself. */
+  async function importable(repository: string, previous: Catalog | null) {
+    const manifest = await manifestFor(repository);
+    const result = importFlags(previous, manifest);
+    if (!result.catalog) throw new HttpError(result.status, { error: result.error });
+    return { manifest, catalog: result.catalog };
+  }
+
+  async function checkRetirement(repository: string, previous: Catalog, catalog: Catalog) {
+    const removed = previous.flags.filter(f => !f.retired && catalog.flags.some(next => next.id === f.id && next.retired));
+    if (!removed.length) return;
+    const { app, records } = await cleanupHistory(repository);
+    for (const flag of removed) {
+      const record = records.get(flag.id);
+      if (!record && !app?.cleanup) continue;
+      if (!enabledForDistribution(flag) || !record?.ticket || record.quarantine || record.shipment.evidence.appId !== app?.appId) {
+        throw new HttpError(409, { error: `Retiring ${flag.id} requires Distribution and a verified Store cleanup ticket` });
+      }
+    }
+  }
+
+  async function previewImport(repository: string) {
+    const row = await store.flagRevision(repository);
+    const previous = row?.catalog ?? null;
+    const { manifest, catalog } = await importable(repository, previous);
+    if (previous) await checkRetirement(repository, previous, catalog);
+    return json({ repository, revision: row?.revision ?? 0, sha: manifest.sha,
+      status: previous ? manifestStatus(previous, manifest) : "unregistered", changes: importChanges(previous, catalog) });
+  }
+
   async function writeFlags(req: Request, principal: Principal, importing: boolean) {
     if (importing) operatorOnly(principal);
     else authorize(principal, "flagOwner");
@@ -1987,11 +2017,9 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     let catalog: Catalog;
     let values: Pick<FlagAudit, "before" | "after">;
     if (write.action === "import") {
-      const manifest = await manifestFor(repository);
-      if (manifest.sha !== write.sha) throw new HttpError(409, { error: "Import the current default branch commit" });
-      const result = importFlags(row?.catalog ?? null, manifest);
-      if (!result.catalog) throw new HttpError(result.status, { error: result.error });
-      catalog = result.catalog;
+      const next = await importable(repository, row?.catalog ?? null);
+      if (next.manifest.sha !== write.sha) throw new HttpError(409, { error: "Import the current default branch commit" });
+      catalog = next.catalog;
       values = { before: row?.catalog.sha ?? null, after: catalog.sha };
     } else {
       const flag = row?.catalog.flags.find(f => f.id === write.featureId);
@@ -2011,19 +2039,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       await checkOwner(principal, repository);
       const retried = await current();
       if (retried.saved) return retried.saved;
-      if (write.action === "import" && row) {
-        const removed = row.catalog.flags.filter(f => !f.retired && catalog.flags.some(next => next.id === f.id && next.retired));
-        if (removed.length) {
-          const { app, records } = await cleanupHistory(repository);
-          for (const flag of removed) {
-            const record = records.get(flag.id);
-            if (!record && !app?.cleanup) continue;
-            if (!enabledForDistribution(flag) || !record?.ticket || record.quarantine || record.shipment.evidence.appId !== app?.appId) {
-              throw new HttpError(409, { error: `Retiring ${flag.id} requires Distribution and a verified Store cleanup ticket` });
-            }
-          }
-        }
-      }
+      if (write.action === "import" && row) await checkRetirement(repository, row.catalog, catalog);
       const audit: FlagAudit = { ...write, ...values, actor, authority, at: new Date(now()).toISOString() };
       await store.appendFlags(repository, catalog, audit);
       return receipt(audit);
@@ -2137,6 +2153,10 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       if (method === "GET" && parts.length === 2 && rawId === "repositories") {
         operatorOnly(principal);
         return json({ repositories: await store.flagRepositories() });
+      }
+      if (method === "GET" && parts.length === 2 && rawId === "import") {
+        operatorOnly(principal);
+        return previewImport(await repositoryFor(principal, "flagOwner", url));
       }
       if (method === "GET" && parts.length === 1) return flagsFor(await repositoryFor(principal, ["release", "flagOwner"], url), url.searchParams);
       if (method === "POST" && parts.length === 2 && (rawId === "import" || rawId === "decision")) return writeFlags(req, principal, rawId === "import");

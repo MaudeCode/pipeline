@@ -23,6 +23,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Copy a field's value to the clipboard | `copyValue` | `ui/elements.js` |
 | Stable list membership and per-row updates | `keyedList`, `updateRows` | `ui/list.js` |
 | Placeholder bar while loading | `bone` | `ui/elements.js` |
+| Grouped options of a select | `choiceOptions` | `ui/elements.js` |
 | Fill a node only when its data changed | `show` | `ui/elements.js` |
 | Change the page inside a transition, sliding into an item and back out where one pane shows at a time | `transition` | `ui/elements.js` |
 | Notification | `notify` (action and connection messages) | `ui/notify.js` |
@@ -31,7 +32,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Placeholder rows, a whole placeholder list | `skeletonItems`, `skeletonList` | `ui/list.js` |
 | Detail pane: bar with the way back and the actions over the title, hero, properties, titled block | `detailHead`, `hero`, `factList`, `block` | `ui/detail.js` |
 | Dialog frame, dialog holding a form | `dialogChrome`, `formDialog` | `ui/dialog.js` |
-| A question before an action, a request for one value | `confirmAction`, `askFor` | `ui/confirm.js` |
+| A question before an action, a request for one value, typed or picked | `confirmAction`, `askFor` | `ui/confirm.js` |
 | Searchable dropdown | `Combobox` | `ui/combobox.js` |
 | A list's filters: the button, its panel of fields, the chips, the URL | `listFilters` | `ui/filters.js` |
 | A panel opened below its button or above it near the bottom edge | `attachPopover`, `markFilter` | `ui/popover.js` |
@@ -131,6 +132,8 @@ A split page. The list pane uses `listFilters` for repository, status and search
 ## Feature Flags page
 
 The split list shows the feature, repository, availability and projected state. Counts above it cover decisions and cleanup across the registry. Repository, availability, state and search live in the URL. Retired records have their own state filter. The `flag` selection includes the repository so identical IDs remain distinct.
+
+The primary action in the list bar, repeated in the empty state, imports a repository's declarations: `askFor` picks the repository, then takes the reason, and `confirmAction` lists the commit and the features it adds, changes and retires. A flag whose declarations changed in Git offers the same import beside **Declarations**.
 
 The detail starts with the owner, activation ticket, readiness and hold. The availability picker describes the next builds before a reason and confirmation. A held flag offers only release of the hold. Verified receipts link to builds on Releases. The audit follows, including imports. Retired flags retain both histories with no controls.
 

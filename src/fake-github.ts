@@ -329,6 +329,10 @@ export class FakeGitHub {
       { id: "search", name: "Smart search", rationale: "Find related pages", owner: "Search", activationTicket: "APP-5", prerequisites: ["APP-6"] },
       { id: "themes", name: "Custom themes", rationale: "Choose a reading palette", owner: "Mobile", activationTicket: "APP-7", prerequisites: [] },
     ] }));
+    // Declared in Git and not imported yet, so an operator has something to enroll.
+    this.flagManifests.set(this.head(web).sha, JSON.stringify({ version: 1, features: [
+      { id: "checkout", name: "One-page checkout", rationale: "Pay without leaving the cart", owner: "Web", activationTicket: "APP-11", prerequisites: ["APP-12"] },
+    ] }));
     headAt(worker, 60);
     this.setRefs(worker, { defaultBranch: "main", branches: ["main"], tags: ["v2.3.0", "v2.3.1"] });
     done(worker, "release.yml", "push", "v2.3.0", "success", 6 * 24 * 60);

@@ -2,7 +2,7 @@
 // Asking before doing: the site's own dialog in place of the browser's confirm() and prompt().
 import { dialogChrome } from "./dialog.js";
 import { factList } from "./detail.js";
-import { el } from "./elements.js";
+import { choiceOptions, el } from "./elements.js";
 
 /**
  * Open a small dialog with a title, some content and the usual Cancel and submit. Resolves with what `result`
@@ -53,13 +53,14 @@ export async function confirmAction({ body, facts = [], ...options }) {
 }
 
 /**
- * Ask for one value. Resolves with the trimmed text, or null when cancelled or left empty.
- * @param {{ title: string, label: string, action: string, inputMode?: string }} options
+ * Ask for one value, typed or, given `choices`, picked. Resolves with the trimmed text, or null when cancelled or left empty.
+ * @param {{ title: string, label: string, action: string, inputMode?: string, choices?: Parameters<typeof choiceOptions>[0] }} options
  */
-export async function askFor({ label, inputMode = "text", ...options }) {
-  const input = el("input");
+export async function askFor({ label, inputMode = "text", choices, ...options }) {
+  const input = el(choices ? "select" : "input");
   input.id = "ask-value";
-  input.inputMode = inputMode;
+  if (input instanceof HTMLSelectElement) input.append(...choiceOptions(choices ?? []));
+  else input.inputMode = inputMode;
   input.autocomplete = "off";
   input.setAttribute("data-1p-ignore", "");
   const name = el("label", label);

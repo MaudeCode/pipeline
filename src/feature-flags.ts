@@ -24,7 +24,8 @@ const initial: Decision = { availability: "dev", hold: null, shipped: false, ret
 
 /** A removed declaration becomes a permanent tombstone. Git may neither replace its identity nor clear a hold. */
 export function importFlags(previous: Catalog | null, manifest: Manifest) {
-  const rows = manifest.contents && declarations(manifest.contents);
+  if (manifest.contents === null) return { error: "No .github/feature-flags.json on the default branch", status: 422 };
+  const rows = declarations(manifest.contents);
   if (!rows || !manifest.blob || !FULL_SHA.test(manifest.blob)) return { error: "Missing or invalid feature declaration", status: 422 };
   const remaining = new Map(previous?.flags.map(f => [f.id, f]));
   const flags: Flag[] = [];
@@ -39,6 +40,16 @@ export function importFlags(previous: Catalog | null, manifest: Manifest) {
     flags.push({ ...old, retired: true });
   }
   return { catalog: { sha: manifest.sha, blob: manifest.blob, flags } };
+}
+
+/** What an operator reviews before an import. A declaration that stays as it was is left out. */
+export function importChanges(previous: Catalog | null, next: Catalog) {
+  const before = new Map(previous?.flags.map(f => [f.id, f]));
+  return next.flags.flatMap(flag => {
+    const old = before.get(flag.id);
+    const change = !old ? "added" : flag.retired && !old.retired ? "retired" : Bun.deepEquals(old, flag) ? null : "changed";
+    return change ? [{ id: flag.id, name: flag.name, change }] : [];
+  });
 }
 
 type Ticket = { key: string; status: string; archived: boolean; holdReason?: string | null };

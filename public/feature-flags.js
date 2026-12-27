@@ -8,7 +8,7 @@ import { listFilters } from "./ui/filters.js";
 import { releaseLink } from "./ui/flags.js";
 import { pickItem, skeletonItems } from "./ui/list.js";
 import { notify } from "./ui/notify.js";
-import { repositoryChoices, repositoryLink } from "./ui/repositories.js";
+import { installedRepositories, repositoryChoices, repositoryLink } from "./ui/repositories.js";
 import { splitPage } from "./ui/split.js";
 
 const path = "/api/feature-flags";
@@ -68,7 +68,7 @@ function render() {
   showCount("flags-count", list.length);
   const empty = $("flag-empty");
   empty.hidden = !loaded || !!list.length || !$("flag-error").hidden;
-  empty.textContent = rows.length ? "No matching flags" : "No features enrolled";
+  show(empty, !rows.length, () => rows.length ? [el("p", "No matching flags")] : [el("p", "No features enrolled"), importButton()]);
   show($("flag-list"), [loaded, list, split.selected, filters.params()], () => !loaded ? skeletonItems(4) : list.map(f => {
     const { li, a } = pickItem({ name: f.name, sub: f.repository, status: f,
       mark: f.stale ? { icon: "triangle-alert", label: f.stale } : undefined,
@@ -122,11 +122,49 @@ function head(f) {
   return detailHead(f.name, [repositoryLink(f.repository), " · ", f.id], releaseLink(f.repository));
 }
 
+/** @param {string} title */
+async function askReason(title) {
+  const reason = await askFor({ title, label: "Reason", action: "Review" });
+  if (reason && reason.length > 2000) throw new Error("Use a reason of up to 2,000 characters.");
+  return reason;
+}
+
+/** Review what the default branch declares, then record exactly that commit. @param {string} repository */
+async function importFrom(repository) {
+  const { sha, revision, status, changes } = await api("GET", path + "/import?" + new URLSearchParams({ repository }));
+  if (status === "current") return notify(repository + " is up to date");
+  const reason = await askReason("Import · " + repository);
+  if (!reason) return;
+  const named = Object.entries({ added: "Adds", changed: "Changes", retired: "Retires" }).flatMap(([change, term]) => {
+    const names = changes.filter((/** @type {any} */ c) => c.change === change).map((/** @type {any} */ c) => c.name).join(", ");
+    return names ? [/** @type {[string, string[]]} */ ([term, [names]])] : [];
+  });
+  if (!await confirmAction({ title: "Import feature flags?", action: "Import", facts: [
+    ["Repository", [repository]], ["Commit", [sha.slice(0, 7)]], ...(named.length ? named : [/** @type {[string, string[]]} */ (["Features", ["No changes"]])]), ["Reason", [reason]],
+  ], body: [
+    changes.some((/** @type {any} */ c) => c.change === "added") ? "New features start Dev only." : "",
+    changes.some((/** @type {any} */ c) => c.change === "retired") ? "A retired ID can never be used again." : "",
+    revision ? "" : "Releases of this repository will need a trusted build workflow.",
+  ].filter(Boolean).join(" ") || "Existing decisions stay unchanged." })) return;
+  await saveRevision(path + "/import", { repository, sha, reason, expectedRevision: revision });
+  notify("Flags imported");
+}
+
+function importButton() {
+  return button("Import feature flags", "plus", async () => {
+    /** @type {string[]} */
+    let installed = [];
+    await installedRepositories(listed => { installed = listed; });
+    if (!installed.length) throw new Error("No repositories to choose from");
+    const repository = await askFor({ title: "Import feature flags", label: "Repository", action: "Review", choices: repositoryChoices(installed) });
+    if (repository) await importFrom(repository);
+  }, "primary");
+}
+
 /** @param {any} f @param {string} action */
 async function decide(f, action) {
-  const reason = await askFor({ title: actions[action] + " · " + f.name, label: "Reason", action: "Review" });
+  const reason = await askReason(actions[action] + " · " + f.name);
   if (!reason) return;
-  if (reason.length > 2000) throw new Error("Use a reason of up to 2,000 characters.");
   if (!await confirmAction({ title: actions[action] + "?", action: "Confirm", facts: [
     ["Feature", [f.key]], ["Revision", [String(f.revision)]], ["Reason", [reason]],
   ], body: (effects[action] ?? effects.dev) + ". Existing builds stay unchanged. No commit or build will start." })) return;
@@ -165,7 +203,7 @@ function draw(f, data) {
   if (f.stale) fact("Last known", [el("span", f.stale, "field-error")]);
   fact("State", [badge(f), f.retired ? "" : availability[f.availability] ?? f.availability]);
   if (f.hold) fact("Owner hold", [f.hold]);
-  if (f.status !== "current") fact("Declarations", [f.status]);
+  if (f.status !== "current") fact("Declarations", [f.status, f.status === "inconsistent" ? button("Import declarations", "refresh-cw", () => importFrom(f.repository), "quiet") : ""]);
   fact("Owner", [f.owner]);
   fact("Activation", [f.activationTicket]);
   if (f.readiness) {
@@ -241,6 +279,9 @@ async function load() {
   return false;
 }
 
+const importer = importButton();
+importer.dataset.railTool = "add";
+$("flag-import-mount").append(importer);
 const first = start(following(load, () => true));
 filters.setOptions("repository", repositoryChoices(first.repositories));
 filters.setOptions("state", Object.entries(first.states).map(([value, state]) => ({ value, label: /** @type {any} */ (state).label })));
