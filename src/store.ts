@@ -309,7 +309,7 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
   // Until when GitHub refuses an installation's requests, for every copy. Installation 0 is the App itself.
   `CREATE TABLE IF NOT EXISTS rate_limits (installation BIGINT PRIMARY KEY, ends_at BIGINT NOT NULL);`,
   // Each accepted change is both the next immutable catalog and the receipt for a retry.
-  `CREATE TABLE flag_revisions (
+  `CREATE TABLE IF NOT EXISTS flag_revisions (
      repository TEXT COLLATE nocase NOT NULL, revision BIGINT NOT NULL, request_id TEXT NOT NULL,
      feature_id TEXT, catalog TEXT NOT NULL, audit TEXT NOT NULL,
      PRIMARY KEY (repository, revision), UNIQUE (repository, request_id)

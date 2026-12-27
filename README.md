@@ -511,7 +511,7 @@ Add `featureId=offline` for one flag and its decision history, newest first. Add
 
 The three lists in `builds` are `dev`, `internalOnly` and `distribution`. Retired IDs appear in none. Use the internal preview only for a verified internal-only build that cannot be promoted. There is no separate App Store switch.
 
-The operator may delegate decisions by issuing an API token with `permissions: {"flagOwner":true}` and an explicit repository list. Manage that grant through the token API. Replacing permissions without it removes the grant. A release token can read flags in its repositories. It cannot import declarations, grant itself authority or approve a change.
+The operator may delegate decisions by issuing an API token with `permissions: {"flagOwner":true}` and an explicit repository list. In the token editor, choose **Approve build flags and holds** and select the repositories. Replacing permissions without it removes the grant. A release token can read flags in its repositories. It cannot import declarations, grant itself authority or approve a change.
 
 Call `POST /api/feature-flags/decision` with a body such as
 

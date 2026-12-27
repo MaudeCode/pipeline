@@ -3,7 +3,8 @@ import { DEMO_REPOSITORIES, tagList } from "../src/fake-github";
 import { deliver, harness, OPERATOR_TOKEN, within } from "./harness";
 
 const MINUTE = 60_000;
-const UNREADABLE = tagList(/** @type {string} */ (DEMO_REPOSITORIES.at(-1)));
+const WORKER = /** @type {string} */ (DEMO_REPOSITORIES.at(-1));
+const UNREADABLE = tagList(WORKER);
 
 /**
  * What webhooks that are working change in the browser: the Webhook page says whether they are, and why not, and an
@@ -45,7 +46,7 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
 
     // Idle pages. Their clock stands still, so what they ask for is what a timer had them ask.
     h.fake.refusedReads.delete(UNREADABLE);
-    /** @param {string} path @param {string} read @param {(tab: import("playwright-core").Page, asked: (ms: number) => Promise<number>) => Promise<void>} check */
+    /** @param {string} path @param {string} read @param {(tab: import("playwright-core").Page, asked: (ms: number, expectRead?: true | string) => Promise<number>) => Promise<void>} check */
     const idle = async (path, read, check) => {
       const tab = await context.newPage();
       try {
@@ -57,11 +58,17 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
         await tab.waitForLoadState("networkidle");
         let reads = 0;
         tab.on("request", (r) => void (new URL(r.url()).pathname === read && reads++));
-        await check(tab, async (ms) => {
+        await check(tab, async (ms, expectRead) => {
           reads = 0;
+          // Releases can await its inventory before reading rows. Network idle alone can precede the row request.
+          const expected = expectRead && tab.waitForRequest(request => {
+            const url = new URL(request.url());
+            return url.pathname === read && (expectRead === true || url.searchParams.get("repository") === expectRead);
+          });
           await tab.clock.fastForward(ms);
-          await tab.evaluate(() => fetch("/api/meta").then((r) => r.text())); // after whatever the timer started
+          await tab.evaluate(() => fetch("/api/meta").then((r) => r.text()));
           await tab.waitForLoadState("networkidle");
+          await expected;
           return reads;
         });
       } finally {
@@ -75,7 +82,7 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
         await tab.route("**/api/events*", (route) => retry.resolve(route), { times: 1 });
         h.app.endStreams();
         await tab.locator("#live-status", { hasText: "Reconnecting" }).waitFor({ state: "attached" });
-        assert(await asked(MINUTE) > 0, `${path}: without its stream it asks within a minute`);
+        assert(await asked(MINUTE, true) > 0, `${path}: without its stream it asks within a minute`);
         const route = await within(retry.promise, `${path} to retry its event stream`, 30_000);
         await route.continue();
         await tab.locator("#live-status").waitFor({ state: "detached" });
@@ -84,10 +91,11 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
       });
     }
     h.fake.refusedReads.add(UNREADABLE);
-    await h.call("GET", `/api/releases?repository=${DEMO_REPOSITORIES.at(-1)}&fresh=1`);
+    await h.call("GET", `/api/releases?repository=${WORKER}&fresh=1`);
     await h.sql("UPDATE page_snapshots SET checked_at = 1 WHERE kind = 'release'");
-    await idle("/releases?repository=example-org/api", "/api/releases", async (_, asked) => {
-      assert(await asked(MINUTE) > 0, "a page with a row that could not be read keeps asking");
+    await idle("/releases?repository=example-org/api", "/api/releases", async (tab, asked) => {
+      await tab.locator("#release-list a", { hasText: WORKER.split("/")[1] }).locator(".lead .mark").waitFor({ state: "attached" });
+      assert(await asked(MINUTE, WORKER) > 0, "a page with a row that could not be read keeps asking");
     });
 
     await h.restart();
