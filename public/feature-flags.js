@@ -35,9 +35,18 @@ const filters = listFilters({
     { key: "state", label: "State", kind: "select", any: "Active flags" },
     { key: "q", label: "Search", kind: "search", placeholder: "Feature, owner or ticket" },
   ],
-  sync: () => split.syncUrl(), onChange: () => settle(),
+  sync: () => split.syncUrl(),
+  onChange(_values, _key, fromHistory) {
+    if (!fromHistory) settle();
+  },
 });
-const split = splitPage({ param: "flag", back: "Back to flags", render, params: () => filters.params() });
+const split = splitPage({
+  param: "flag", back: "Back to flags", render, params: () => filters.params(),
+  changed(_id, fromHistory) {
+    // The filters restore first. Wait for the destination selection before choosing a fallback.
+    if (fromHistory) settle(false);
+  },
+});
 
 function shown() {
   const { repository, state, availability } = filters.values;
@@ -49,9 +58,9 @@ function selectionError() {
   return unavailable.get(split.selected?.split("/").slice(0, 2).join("/") ?? "");
 }
 
-function settle() {
+function settle(redraw = true) {
   split.settle(shown().map(f => f.key), loaded && !selectionError());
-  split.render();
+  if (redraw) split.render();
 }
 
 function render() {

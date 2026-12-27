@@ -52,3 +52,23 @@ export async function checkFlags(page, origin) {
   await page.locator("#ask-submit").click();
   await page.locator("#d-edition").getByText("Read on flights", { exact: false }).first().waitFor();
 }
+
+/** Back restores a non-default selection even when the current flag is excluded by the previous filters.
+ * @param {import("playwright-core").Page} page @param {string} origin */
+export async function checkFlagHistory(page, origin) {
+  const selected = "example-org/mobile/reader";
+  await page.goto(origin + "/feature-flags?" + new URLSearchParams({ flag: selected }));
+  const detail = page.locator("#detail h2");
+  await detail.getByText("Reader mode").waitFor();
+  await page.locator("#flag-list a", { hasText: "Cloud sync" }).click();
+  await page.waitForURL(url => url.searchParams.get("flag") === "example-org/mobile/sync");
+  await page.locator("#flag-filter-button").click();
+  await page.locator("#flag-state").selectOption("retired");
+  await page.keyboard.press("Escape");
+  await page.waitForURL(url => url.searchParams.get("flag") === "example-org/mobile/legacy");
+  await detail.getByText("Classic layout").waitFor();
+  await page.goBack();
+  await page.locator("#flag-list a", { hasText: "Reader mode" }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("flag"), selected);
+  assert.equal(await detail.textContent(), "Reader mode");
+}

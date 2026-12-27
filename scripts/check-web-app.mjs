@@ -5,7 +5,7 @@ import { checkAnswerAge } from "../test/answer-age.mjs";
 import { checkLiveRetry } from "../test/live-retry.mjs";
 import { checkReturnReads } from "../test/return-reads.mjs";
 import { checkWebhooksWorking } from "../test/webhooks-working.mjs";
-import { checkFlags } from "../test/flag-page.mjs";
+import { checkFlagHistory, checkFlags } from "../test/flag-page.mjs";
 import { checkDuo } from "./check-duo.mjs";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -1286,6 +1286,7 @@ for (const size of sizes) {
 }
 // Keep short cases at the end to fill gaps as workers finish the viewport tour.
 cases.set("releases", releases);
+cases.set("flag-history", ({ page, origin }) => checkFlagHistory(page, origin));
 cases.set("flags", ({ page, origin }) => checkFlags(page, origin));
 cases.set("duo", ({ context, origin, engine, h }) => checkDuo(context, origin, sizes, out, engine, h));
 cases.set("refreshes", refreshes);
