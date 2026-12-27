@@ -42,7 +42,8 @@ test("a database from the release before the change log opens with every row", a
   h = await harness({ demo: true, sqlite: true });
   const tables = (await h.sql("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT IN ('changes', 'change_counter', 'copies') ORDER BY name")).map((t) => t.name as string);
   const rows = async () => Object.fromEntries(await Promise.all(tables.map(async (table) => [table, await h.sql(`SELECT * FROM "${table}"`)])));
-  await h.sql("DROP TABLE changes; DROP TABLE change_counter; DROP TABLE copies; ALTER TABLE attempts DROP COLUMN copy_id; ALTER TABLE webhook DROP COLUMN every_event; ALTER TABLE sessions DROP COLUMN renewing_until; PRAGMA user_version = 17;");
+  await h.sql("DROP TABLE changes; DROP TABLE change_counter; DROP TABLE copies;");
+  await h.rewindSqlite(17);
   const before = await rows();
   expect(before.schedules!.length).toBeGreaterThan(0);
   await h.restart();

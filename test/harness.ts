@@ -146,6 +146,17 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
     at: (copy: App) => ({ app: copy, call: caller(() => copy) }),
     /** Run SQL on the app's database as it stands, while the app has nothing of its own running. */
     sql: async (text: string, ...values: unknown[]): Promise<any[]> => [...(await app.store.query(text, values))],
+    /** Undo later column additions once for all SQLite fixtures that replay old migrations. */
+    async rewindSqlite(version: 2 | 3 | 13 | 17) {
+      if (postgres) throw new Error("Only an SQLite fixture can replay SQLite migrations");
+      await app.store.query(`
+        ALTER TABLE starts DROP COLUMN build_intent;
+        ALTER TABLE sessions DROP COLUMN renewing_until;
+        ALTER TABLE attempts DROP COLUMN copy_id;
+        ${version >= 13 ? "ALTER TABLE webhook DROP COLUMN every_event;" : ""}
+        PRAGMA user_version = ${version};
+      `, []);
+    },
     /** Differs once anything has been written to the database, but for a copy saying that it is there. */
     async writes(): Promise<unknown> {
       if (!postgres) return (await app.store.query("SELECT total_changes() AS n", []))[0]!.n;
