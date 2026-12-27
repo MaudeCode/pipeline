@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AppleApp } from "./config";
+import { captureShipment } from "./cleanup";
+import type { AppleApp, Config } from "./config";
 import { signedJwt } from "./signing";
 import type { Store } from "./store";
 import type { BuildMapping } from "./validation";
@@ -186,14 +187,17 @@ export function compareHistory(observation: Observation | null, records: BuildMa
 }
 
 /** One attempt per scope across ticks and leaders. No network access while holding a database lock. */
-export async function observeApple(store: Store, apps: AppleApp[], send: typeof fetch, now: () => number, deadline = AbortSignal.timeout) {
-  for (const app of apps) {
+export async function observeApple(store: Store, config: Config, send: typeof fetch, now: () => number, deadline = AbortSignal.timeout) {
+  for (const app of config.apple) {
     if (!await store.leads()) return;
     const ticket = randomUUID();
     if (!await store.beginApple(app, createHash("sha256").update(app.issuerId).digest("hex"), ticket, now())) continue;
     try {
       const result = await snapshot(app, send, now, deadline);
-      await store.finishApple(app, ticket, result.verifiedAt + INTERVAL, previous => reconcile(previous, result));
+      await store.locked(async () => {
+        const current = await store.finishApple(app, ticket, result.verifiedAt + INTERVAL, previous => reconcile(previous, result));
+        if (current && app.cleanup) await captureShipment(store, config, app, current);
+      });
     } catch (error) {
       const limited = error instanceof RateLimited;
       await store.failApple(app, ticket, limited ? error.until : now() + 60_000, limited ? "rate_limited" : "unavailable");

@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import fixture from "../docs/build-v1.json";
 import { REBUILD_RELEASE } from "../src/fake-github";
-import { harness, REPOS, type Harness } from "./harness";
+import { app, appleEvent, applePeer } from "./apple-peer";
+import { harness, MINUTE, REPOS, within, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -23,20 +24,21 @@ async function enroll(repository = api, features = [feature], expectedRevision =
 const keys = generateKeyPair("RS256");
 const issuer = "https://token.actions.githubusercontent.com";
 /** The HTTP ticket and relation resources change independently of the Git manifest. */
-async function setup() {
+async function setup(extra?: { env: Record<string, string>; fetch: (req: Request) => Promise<Response> }) {
   const done = new Set(["APP-1", "APP-2"]);
   const blockers = new Set(["APP-2"]);
   const tickets = new Set(["APP-1", "APP-2", "APP-3"]);
   const peer: typeof fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
     if (req.url === issuer + "/.well-known/jwks") return Response.json({ keys: [{ ...await exportJWK((await keys).publicKey), kid: "test" }] });
+    if (extra && !req.url.startsWith("https://tracker.example/api/v1/projects/APP/")) return extra.fetch(req);
     const match = new URL(req.url).pathname.match(/^\/api\/v1\/projects\/APP\/tickets\/(APP-\d+)(\/relations)?$/);
     const key = match?.[1];
     if (req.headers.get("authorization") !== "Bearer synthetic" || !key || !tickets.has(key)) return new Response(null, { status: 404 });
     if (match[2]) return Response.json([...blockers].map((sourceKey) => ({ sourceKey, targetKey: key, type: "blocks", restricted: false })));
     return Response.json({ ticket: { key, status: done.has(key) ? "done" : "todo", archived: false } });
   }, { preconnect: fetch.preconnect });
-  h = await harness({ env: { BUILD_WORKFLOWS: JSON.stringify(fixture.trust), KANVIL_URL: "https://tracker.example", KANVIL_TOKEN: "synthetic" }, fetch: peer });
+  h = await harness({ env: { BUILD_WORKFLOWS: JSON.stringify(fixture.trust), KANVIL_URL: "https://tracker.example", KANVIL_TOKEN: "synthetic", ...extra?.env }, fetch: peer });
   return { done, blockers, tickets };
 }
 
@@ -119,12 +121,12 @@ async function candidate() {
   return { ...tracker, sha, input: { ...fixture.reserve, sha, dispatchSha: sha } };
 }
 
-async function workflow(run: number, file = "nightly.yml", claims = {}) {
-  const sha = h.fake.head(api).sha;
+async function workflow(run: number, file = "nightly.yml", claims = {}, repository = api) {
+  const sha = h.fake.head(repository).sha;
   const token = await new SignJWT({
-    repository: api, repository_id: "12345", run_id: String(run), sha, ref: "refs/heads/main",
+    repository, repository_id: "12345", run_id: String(run), sha, ref: "refs/heads/main",
     event_name: file === "nightly.yml" ? "schedule" : "workflow_dispatch",
-    workflow_ref: `${api}/.github/workflows/${file}@refs/heads/main`, workflow_sha: sha, ...claims,
+    workflow_ref: `${repository}/.github/workflows/${file}@refs/heads/main`, workflow_sha: sha, ...claims,
   }).setProtectedHeader({ alg: "RS256", kid: "test" }).setIssuer(issuer).setAudience(fixture.trust.audience)
     .setIssuedAt(h.clock.t / 1000).setExpirationTime(h.clock.t / 1000 + 300).sign((await keys).privateKey);
   return { authorization: "Bearer " + token };
@@ -289,4 +291,254 @@ test("release history distinguishes reservations from observed flags after a lat
   const detail = await h.call("GET", path + "&build=" + rows[0].key);
   expect(detail.body.detail.archive).toMatchObject({ snapshot: { ...input, workflow: "nightly.yml" }, receipt: product });
   expect((await h.call("GET", path + "&build=missing")).status).toBe(404);
+});
+
+const projectId = "01234567-89ab-4cde-8012-0123456789ab";
+const cleanupDetail = async () => (await read(api, "&featureId=reader")).cleanup;
+
+async function mapSources(peer: ReturnType<typeof app>) {
+  const { repository, appId, platform } = peer.config;
+  const records = peer.builds.map(({ id, number }) => ({
+    id: appId + "-" + id, version: peer.version, number, sha: h.fake.head(repository).sha, source: "release ledger",
+  }));
+  expect((await h.call("POST", "/api/distribution/import?repository=" + repository, { appId, platform, records })).status).toBe(200);
+}
+
+async function shipment({ mode = "live", second = false, mapped = true, ambiguous = false } = {}) {
+  const apple = app(api, fixture.reserve.appId, "us");
+  Object.assign(apple.config, { bundleId: fixture.reserve.bundleId, cleanup: { mode, projectId, scope: "ios" } });
+  apple.live = apple.version = fixture.reserve.version;
+  apple.builds[0]!.number = "41";
+  apple.builds[1]!.number = ambiguous ? "41" : "42";
+  const other = app(web, "456", "gb");
+  Object.assign(other.config, { cleanup: { mode, projectId, scope: "ios" } });
+  other.live = other.version = apple.version;
+  other.builds[0]!.number = "41";
+  const trust = structuredClone(fixture.trust);
+  const webApp = { ...trust.apps[0]!, repository: web, repositoryId: "67890", appId: other.config.appId, bundleId: other.config.bundleId };
+  if (second) trust.apps.push(webApp);
+  const apps = second ? [apple, other] : [apple];
+  const { env, fetchApple } = applePeer(apps, () => h.clock.now());
+  const created = new Map<string, Record<string, unknown>>();
+  const tracker = { beforeSearch: async () => {}, unavailable: false, loseReply: false, writes: 0, searches: 0, hide: false };
+  await setup({ env: { ...env, BUILD_WORKFLOWS: JSON.stringify(trust), KANVIL_CLEANUP_TOKEN: "writer" }, async fetch(req) {
+    const url = new URL(req.url);
+    if (url.origin !== "https://tracker.example") return fetchApple(url, { headers: req.headers, method: req.method });
+    if (url.pathname !== "/api/v1/projects/" + projectId + "/tickets") return new Response(null, { status: 404 });
+    if (req.method === "GET" && req.headers.get("authorization") === "Bearer synthetic") {
+      tracker.searches++;
+      await tracker.beforeSearch();
+      if (tracker.unavailable) return new Response(null, { status: 503 });
+      const items = tracker.hide ? [] : [...created.values()].filter(t => String(t.description).includes(url.searchParams.get("q")!));
+      return Response.json({ items, total: items.length });
+    }
+    if (req.method !== "POST" || req.headers.get("authorization") !== "Bearer writer") return new Response(null, { status: 403 });
+    tracker.writes++;
+    const body = await req.json() as Record<string, string>;
+    const id = body.requestId!;
+    if (!id || id.length !== 36) return new Response(null, { status: 400 });
+    const saved = created.get(id);
+    const ticket = { ...body, id: saved?.id ?? crypto.randomUUID(), projectId, key: saved?.key ?? "APP-" + (51 + created.size) };
+    if (created.has(id) && !Bun.deepEquals(created.get(id), ticket)) return new Response(null, { status: 409 });
+    created.set(id, ticket);
+    if (tracker.loseReply) throw new Error("lost response");
+    return Response.json(ticket);
+  } });
+  expect((await enroll()).status).toBe(200);
+  expect((await decide("distribution", 1)).status).toBe(200);
+  const sha = h.fake.head(api).sha;
+  async function archive(number: string, revision: number, included: string[], target = trust.apps[0]!) {
+    const { repository, repositoryId, appId, bundleId } = target;
+    const credentials = () => workflow(Number(number), "release.yml", { repository_id: repositoryId }, repository);
+    const fields = { number, appId, bundleId, sha: h.fake.head(repository).sha, variant: "distribution", included };
+    const saved = await reserve({ ...fixture.reserve, ...fields, repository, dispatchSha: fields.sha, revision }, await credentials());
+    expect(saved.status).toBe(200);
+    const product = { ...fixture.receipt, ...fields, snapshotId: saved.body.snapshot.id, exportMethod: "app-store-connect" };
+    return async () => h.call("POST", builds + "receipt", product, await credentials());
+  }
+  if (second) {
+    expect((await enroll(web)).status).toBe(200);
+    expect((await h.call("POST", path + "/decision", { ...change("distribution", 1), repository: web })).status).toBe(200);
+    const publish = await archive("41", 2, ["reader"], webApp);
+    expect((await publish()).status).toBe(200);
+  }
+  const report = await archive("41", 2, ["reader"]);
+  for (const peer of apps) peer.live = "";
+  await h.tick();
+  for (const peer of apps) {
+    if (mapped) await mapSources(peer);
+    peer.live = peer.version;
+  }
+  h.clock.advance(16 * MINUTE);
+  return { apple, created, tracker, archive, report, sha };
+}
+
+test("Store cleanup uses only the included numbered product and survives a lost Kanvil reply", async () => {
+  const { apple, tracker, created, archive, report, sha } = await shipment();
+  expect((await report()).status).toBe(200);
+  expect((await decide("hold", 2)).status).toBe(200);
+  const excluded = await archive("42", 3, []);
+  expect((await excluded()).status).toBe(200);
+  expect((await decide("release_hold", 3)).status).toBe(200);
+  expect((await decide("distribution", 4)).status).toBe(200);
+  apple.selected = "new";
+  await h.tick();
+  expect((await h.call("GET", "/api/distribution?repository=" + api)).body.selections[0]).toMatchObject({ live: true, number: "42" });
+  expect(tracker.searches).toBe(0);
+  apple.selected = "old";
+  apple.state = "PENDING_DEVELOPER_RELEASE";
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect(tracker.searches).toBe(0);
+  apple.state = "READY_FOR_DISTRIBUTION";
+  tracker.loseReply = true;
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect(created.size).toBe(1);
+  expect(await cleanupDetail()).toMatchObject({ state: "failed", evidence: { number: "41", sha, appleBuildId: "123-old" } });
+  expect(structuredClone([...created.values()][0])).toMatchObject({ kind: "chore", difficulty: "med", scopes: ["ios"],
+    labels: ["chore", "med", "ios"], automationReady: false, description: expect.stringContaining(sha),
+    acceptanceCriteria: expect.stringContaining("rollback") });
+  tracker.loseReply = false;
+  tracker.hide = true; // A list read may lag a committed write. The request receipt still owns the result.
+  await h.restart();
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  expect(tracker.writes).toBe(2);
+  expect(created.size).toBe(1);
+  expect(await cleanupDetail()).toMatchObject({ state: "outstanding", ticket: { key: "APP-51", url: expect.stringContaining(projectId) } });
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect(tracker.writes).toBe(2);
+});
+
+test("a rollback suspends outstanding cleanup and rejects retirement from the default branch", async () => {
+  const { tracker, report } = await shipment();
+  await report();
+  tracker.unavailable = true;
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "failed", problem: "Kanvil unavailable" });
+  expect(tracker.writes).toBe(0);
+  tracker.unavailable = false;
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  expect((await decide("dev", 2)).status).toBe(200);
+  expect(await cleanupDetail()).toMatchObject({ state: "suspended", ticket: { key: "APP-51" } });
+  expect((await enroll(api, [], 3)).status).toBe(409);
+  expect((await enroll(api, [feature], 3)).status).toBe(200);
+  expect((await decide("distribution", 4)).status).toBe(200);
+  expect((await enroll(api, [], 5)).status).toBe(200);
+  expect(await cleanupDetail()).toMatchObject({ state: "archived", evidence: { revision: 2 }, ticket: { key: "APP-51" } });
+  expect((await read(api, "&revision=3")).flags[0]).toMatchObject({ availability: "dev", retired: false });
+  expect((await enroll(api, [feature], 6)).status).toBe(409);
+});
+
+test("shadow shipments leave no tracker work for a later live worker", async () => {
+  const { tracker, report, archive, apple } = await shipment({ mode: "shadow" });
+  await report();
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "shadow" });
+  const second = await archive("42", 2, ["reader"]);
+  expect((await second()).status).toBe(200);
+  apple.selected = "new";
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect((await h.call("GET", "/api/distribution?repository=" + api)).body.selections[0]).toMatchObject({ live: true, number: "42" });
+  await h.restart({ APPLE_APPS: (h.env as Record<string, string>).APPLE_APPS!.replace('"shadow"', '"live"') });
+  for (const selected of ["new", "old"]) {
+    apple.selected = selected;
+    h.clock.advance(16 * MINUTE);
+    await h.tick();
+    expect(tracker.searches).toBe(0);
+    expect(tracker.writes).toBe(0);
+  }
+  const later = await archive("43", 2, ["reader"]);
+  expect((await later()).status).toBe(200);
+  Object.assign(apple.builds[1]!, { id: "later", number: "43" });
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  await mapSources(apple);
+  apple.selected = "later";
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "outstanding", evidence: { number: "43" } });
+  expect(tracker.writes).toBe(1);
+});
+
+test("ambiguous Apple identities quarantine an otherwise matching receipt", async () => {
+  const { tracker, report } = await shipment({ ambiguous: true });
+  await report();
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "quarantined", problem: "Ambiguous Apple build" });
+  expect(tracker.searches).toBe(0);
+  expect((await enroll(api, [], 2)).status).toBe(409);
+});
+
+test("missing archive proof waits for a fresh Apple observation and adopts an existing cleanup", async () => {
+  const { report, created, tracker } = await shipment();
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "quarantined", problem: "Missing product receipt" });
+  expect(tracker.searches).toBe(0);
+  created.set("existing", { projectId, id: "a6781eb2-c8de-40da-940a-e028a7751ff8", key: "APP-77", description: "Pipeline cleanup IOS/123/reader" });
+  expect((await report()).status).toBe(200);
+  await h.tick();
+  expect(tracker.searches).toBe(0);
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "outstanding", ticket: { key: "APP-77" } });
+  expect(tracker.writes).toBe(0);
+});
+
+test("a rollback on a second worker during Kanvil search stops ticket creation", async () => {
+  const { report, tracker } = await shipment();
+  expect((await report()).status).toBe(200);
+  const searching = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  tracker.beforeSearch = () => {
+    searching.resolve();
+    return within(release.promise, "release the tracker search");
+  };
+  const delivery = h.tick();
+  try {
+    await within(searching.promise, "Kanvil cleanup search");
+    const other = h.at(await h.start());
+    expect((await other.call("POST", path + "/decision", change("dev", 2))).status).toBe(200);
+    await other.app.tick();
+  } finally {
+    release.resolve();
+    await delivery;
+  }
+  expect(tracker.writes).toBe(0);
+  expect(await cleanupDetail()).toMatchObject({ state: "suspended", ticket: null });
+});
+
+test("identical feature and build numbers in two apps keep separate tickets across duplicate callbacks", async () => {
+  const { apple, tracker, report, created } = await shipment({ second: true });
+  expect((await report()).status).toBe(200);
+  await h.tick();
+  for (const delivery of ["same", "same", "another"]) {
+    expect((await appleEvent(h.call, apple, delivery)).status).toBe(202);
+    await h.tick();
+  }
+  expect(tracker.writes).toBe(2);
+  expect(created.size).toBe(2);
+  const first = await cleanupDetail();
+  const second = (await read(web)).flags[0].cleanup;
+  expect(first.evidence.appId).toBe("123");
+  expect(second.evidence.appId).toBe("456");
+  expect(first.ticket.url).not.toBe(second.ticket.url);
+});
+
+test("a source mapping cannot trigger cleanup until another live Store confirmation", async () => {
+  const { tracker, report, apple } = await shipment({ mapped: false });
+  expect((await report()).status).toBe(200);
+  await h.tick();
+  expect(tracker.writes).toBe(0);
+  expect(await cleanupDetail()).toMatchObject({ state: "quarantined", problem: "Missing source mapping" });
+  await mapSources(apple);
+  await h.tick();
+  expect(tracker.searches).toBe(0);
+  h.clock.advance(16 * MINUTE);
+  await h.tick();
+  expect(tracker.writes).toBe(1);
 });

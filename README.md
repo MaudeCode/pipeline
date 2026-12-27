@@ -114,11 +114,12 @@ Every secret can be given directly or as `<NAME>_FILE` pointing at a file.
 | `PUBLIC_URL` | — | External base URL, e.g. `https://pipeline.example.com`. The redirect URI is `PUBLIC_URL/auth/oidc/callback`, and Cowtail notifications link back to it. |
 | `BUILD_WORKFLOWS` / `_FILE` | unset | JSON trust settings for [frozen builds](#frozen-builds-v1). |
 | `KANVIL_URL` | unset | Kanvil base URL for [flag readiness](#readiness), HTTPS or loopback HTTP. Set both Kanvil settings or neither. |
-| `KANVIL_TOKEN` / `_FILE` | — | Read-only bearer credential limited to the projects needed for activation tickets and prerequisites. |
+| `KANVIL_TOKEN` / `_FILE` | — | Read-only bearer credential limited to activation tickets, prerequisites and any configured cleanup projects. |
+| `KANVIL_CLEANUP_TOKEN` / `_FILE` | unset | Separate ticket creation credential for [live cleanup](#retiring-shipped-flags). Limit it to the configured projects. |
 | `COWTAIL_URL` | unset | Cowtail's base URL, e.g. `https://cowtail.example.com`. With `COWTAIL_TOKEN`, it turns on [notifications](#notifications). Set both or neither. |
 | `COWTAIL_TOKEN` / `_FILE` | — | The Cowtail source token Pipeline posts with (`cowtail sources add pipeline`). Required with `COWTAIL_URL`. |
 
-Logs are JSON lines on stdout. Registered secrets (operator token, private key, App JWTs, installation tokens, OIDC client secret, Kanvil token, Cowtail token), anything shaped like an API token secret, and credential-named fields are redacted before writing.
+Logs are JSON lines on stdout. Registered secrets (operator token, private key, App JWTs, installation tokens, OIDC client secret, Kanvil tokens, Cowtail token), anything shaped like an API token secret, and credential-named fields are redacted before writing.
 
 ### Notifications
 
@@ -515,7 +516,7 @@ Commit `.github/feature-flags.json` to the default branch of a repository the Gi
 
 Use exactly those fields. IDs start with a lower-case ASCII letter and contain up to 100 lower-case letters, digits, dots, underscores or hyphens. Use current Kanvil ticket keys, unique prerequisites and a separate activation ticket. Each file holds at most 100 features and 256,000 characters, each feature up to 50 prerequisites. An empty features array is valid.
 
-The operator calls `POST /api/feature-flags/import` with `{repository, sha, expectedRevision, requestId, reason}`. Use the full current default-branch SHA and revision zero for the first import. Pipeline resolves the head and reads that exact commit. The first successful import enrolls the repository. Reimport after changing the file. Existing IDs retain their decisions. A new ID starts Dev only. An ID stays bound to its activation ticket. Omitting an ID on import retires it permanently, so review removals before importing. A held ID cannot be removed. A missing or malformed file never retires anything.
+The operator calls `POST /api/feature-flags/import` with `{repository, sha, expectedRevision, requestId, reason}`. Use the full current default-branch SHA and revision zero for the first import. Pipeline resolves the head and reads that exact commit. The first successful import enrolls the repository. Reimport after changing the file. Existing IDs retain their decisions. A new ID starts Dev only. An ID stays bound to its activation ticket. Omitting an ID on import retires it permanently. Repositories configured for [cleanup](#retiring-shipped-flags) also require a verified shipment, linked ticket and current Distribution decision. A held ID cannot be removed. A missing or malformed file never retires anything.
 
 `GET /api/feature-flags?repository=owner/repo` returns the repository revision and status. An `unregistered` repository has revision zero. An enrolled repository has an imported `sha` and the current `head`. Even when those differ, an identical declaration blob is `current`. A `missing` file or an `inconsistent` blob leaves the saved flags visible with `builds: null`. A GitHub read failure returns 502. Only an unregistered repository can follow an unenrolled build path.
 
@@ -665,7 +666,7 @@ To opt in, set `"changelog":"books"` on an `APPLE_APPS` entry on every copy. Cho
 
 ### Observing Apple distribution
 
-Observation is optional and read-only towards Apple and GitHub. It can run alongside an existing publisher before cutover. It never promotes a build, changes flags, sends external notifications or opens tickets. Confirmations can publish [release notes](#release-notes-and-public-changelogs) for builds with editorial revisions. The demo ignores Apple settings. Configure all server copies alike using two server-only JSON files.
+Observation is optional and read-only towards Apple and GitHub. It can run alongside an existing publisher before cutover. It never promotes a build, changes flags or sends external notifications. Opening cleanup tickets requires [separate enrollment](#retiring-shipped-flags). Confirmations can publish [release notes](#release-notes-and-public-changelogs) for builds with editorial revisions. The demo ignores Apple settings. Configure all server copies alike using two server-only JSON files.
 
 - `APPLE_APPS_FILE` holds an array with one entry per repository. For example, `[{"repository":"example-org/mobile","appId":"123456789","bundleId":"org.example.mobile","platform":"IOS","account":"mobile","groupId":"external-group-id","publicLink":"https://testflight.apple.com/join/Example1","storefront":"gb","webhookSecret":"replace-with-a-unique-random-secret"}]`. Use the numeric App Store ID as a string, the external beta group's ID and exact invite link, a lowercase two-letter storefront and a different secret of at least 16 characters per app. This observer supports iOS. Xenon requires `us`. App IDs and repository names must be unique. Changing the app, platform, bundle, group, link or storefront starts a separate observation history.
 - `APPLE_ACCOUNTS_FILE` maps those account names to App Store Connect team API credentials, for example `{"mobile":{"issuerId":"issuer","keyId":"key","privateKey":"PEM contents with escaped newlines"}}`. Grant read access to the configured apps, builds, groups and Store versions. Pipeline signs short-lived tokens on the server. The public storefront lookup receives no token.
@@ -688,6 +689,22 @@ To compare historical evidence, send this JSON to `POST /api/distribution/compar
 ```
 
 Supply 1–500 records, each with the exact observed build identity, full commit SHA and a non-secret provenance reference. Only `tag`, `publicAt` and `storeAt` are optional. Imported evidence stays under `mapping`, separate from Apple confirmations and current availability. Both routes return proposed `additions` by ID and `conflicts` with reasons. Repeating identical evidence adds nothing. Unknown or conflicting identities, contradictory Store evidence or a changed mapping prevent the entire import (409). Malformed input gets 400. Comparison writes no evidence.
+
+### Retiring shipped flags
+
+To opt in, add a `cleanup` object to one entry in `APPLE_APPS`, for example `{"mode":"shadow","projectId":"01234567-89ab-4cde-8012-0123456789ab","scope":"ios"}`. Use the destination Kanvil project UUID and its owner scope (a lowercase letter followed by up to 39 lowercase letters, digits, underscores or hyphens). Configure matching [build trust](#frozen-builds-v1) and give the Kanvil reader access to that project. Use the same configuration on every copy. Keep the same Kanvil writer identity across retries and failover because request receipts belong to that actor.
+
+- `shadow` records a preview locally. Switching to `live` skips every previewed snapshot, even if an earlier one becomes available again. A later qualifying build can open the ticket.
+- `live` also requires `KANVIL_CLEANUP_TOKEN` with permission to create tickets. Pipeline opens one To do chore per app, platform and permanent feature ID. It sets medium difficulty, the owner scope and matching labels, disables automation and requires owner review. It never removes code, dispatches work or merges.
+
+Only a fresh Apple read confirming Store availability in the configured country can qualify a build. Pipeline joins the Apple app, platform, version and build number to the trusted repository, bundle, frozen Distribution snapshot and inspected product receipt. The feature must be included in both. As in build history, the Apple build must have a source mapping for that same commit. A matching commit alone, a release workflow, TestFlight, approval, an owner's shipment report and historical imports cannot create work.
+
+Read `GET /api/feature-flags` or `list_feature_flags` for each flag's `cleanup`. With `featureId` or `get_feature_flag`, it appears beside the decision history. The existing repository grant applies. A null value means no candidate. Otherwise inspect `state`, `evidence`, `ticket` (key and URL when linked) and `problem`.
+
+- For `quarantined`, reconcile the exact Apple identity and source. Import a missing source mapping through `POST /api/distribution/import`, or supply a missing receipt through the original trusted run. A fresh observation can accept corrected proof or a subsequent unambiguous shipment. Never edit the database or infer inclusion from another build.
+- For `pending` or `failed`, check tracker access and project configuration. Restore the original Kanvil URL and project if changed. The leader retries after a minute with the saved request UUID and payload. After failover it can reclaim an expired attempt. The project search includes archived tickets. To link an existing ticket, keep the exact line `Pipeline cleanup IOS/123/reader` in its description, substituting the app ID and flag ID. If several tickets match, keep that line only on the intended ticket. A timeout needs no manual duplicate.
+- For `outstanding`, check the current revision, Distribution decision, shipment and ticket before editing and again before merging the cleanup PR. Use a hold or reduce availability to roll back future builds. This suspends removal, including when a ticket is already linked. Leave the guard in place or restore it if necessary. Resume only after a fresh Distribution decision.
+- After the reviewed PR lands, import the current default-branch SHA with the declaration removed and the latest expected revision. A rollback, hold, stale revision or missing ticket blocks retirement. `archived` keeps the ID reserved, the ticket and evidence visible, and the original approvals, build receipts and historical revisions intact.
 
 ### Staging and production
 

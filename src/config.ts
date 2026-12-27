@@ -26,6 +26,7 @@ export type Config = {
   fakeGitHubLatencyMs: number;
   /** Where failed, missed and unclear runs are reported; null when Cowtail is not set up. */
   cowtail: CowtailConfig | null;
+  cleanupToken?: string;
   kanvil: { url: string; token: string } | null;
   /** Pocket ID (or any OIDC provider) sign-in; null when OIDC_ISSUER_URL is unset. */
   oidc: OidcConfig | null;
@@ -220,6 +221,7 @@ export function loadConfig(env: Env = process.env): Config {
     cowtail: loadCowtail(env, errors),
     builds: loadBuilds(env, errors),
     apple: fakeGitHub ? [] : loadApple(env, errors),
+    cleanupToken: secret(env, "KANVIL_CLEANUP_TOKEN"),
     kanvil: service(env, errors, "KANVIL"),
     oidc: loadOidc(env, errors),
     github: {
@@ -231,6 +233,9 @@ export function loadConfig(env: Env = process.env): Config {
   };
   for (const app of config.apple) {
     const build = config.builds?.apps.find(b => b.repository.toLowerCase() === app.repository.toLowerCase() || b.appId === app.appId);
+    if (app.cleanup && (!build || !config.kanvil || (app.cleanup.mode === "live" && !config.cleanupToken))) {
+      errors.push("Apple cleanup requires matching BUILD_WORKFLOWS, Kanvil access and a KANVIL_CLEANUP_TOKEN for live delivery");
+    }
     if (build && (build.repository.toLowerCase() !== app.repository.toLowerCase() || build.appId !== app.appId ||
         build.bundleId !== app.bundleId || build.platform !== app.platform)) errors.push("BUILD_WORKFLOWS must agree with APPLE_APPS");
   }
@@ -238,7 +243,10 @@ export function loadConfig(env: Env = process.env): Config {
   return config;
 }
 
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 export type AppleApp = {
+  cleanup?: { projectId: string; mode: "shadow" | "live"; scope: string };
   repository: string; appId: string; bundleId: string; platform: "IOS"; storefront: string;
   groupId: string; publicLink: string; webhookSecret: string; changelog?: string;
   issuerId: string; keyId: string; key: KeyObject;
@@ -247,7 +255,7 @@ export type AppleApp = {
 };
 
 /** Persisted distribution and release notes need the app identity, never the credentials for polling Apple. */
-export type AppleObserver = Pick<AppleApp, "repository" | "scope" | "appId" | "bundleId" | "platform" | "storefront" | "groupId" | "changelog">;
+export type AppleObserver = Pick<AppleApp, "repository" | "scope" | "appId" | "bundleId" | "platform" | "storefront" | "groupId" | "changelog" | "cleanup">;
 
 function loadApple(env: Env, errors: string[]): AppleApp[] {
   const raw = secret(env, "APPLE_APPS");
@@ -257,7 +265,10 @@ function loadApple(env: Env, errors: string[]): AppleApp[] {
     const accounts = JSON.parse(secret(env, "APPLE_ACCOUNTS") ?? "");
     const unique = new Set<string>();
     if (!Array.isArray(apps)) throw new Error();
-    return apps.map(({ repository, appId, bundleId, platform, storefront, account, groupId, publicLink, webhookSecret, changelog }) => {
+    return apps.map(({ repository, appId, bundleId, platform, storefront, account, groupId, publicLink, webhookSecret, changelog, cleanup }) => {
+      if (cleanup !== undefined && (!cleanup || typeof cleanup.projectId !== "string" || !UUID.test(cleanup.projectId) ||
+          (cleanup.mode !== "shadow" && cleanup.mode !== "live") || typeof cleanup.scope !== "string" ||
+          !/^[a-z][a-z0-9_-]{0,39}$/.test(cleanup.scope))) throw new Error();
       const { issuerId, keyId, privateKey } = accounts[account];
       if (![repository, appId, bundleId, storefront, account, groupId, publicLink, webhookSecret, issuerId, keyId, privateKey]
         .every(value => typeof value === "string" && value.trim() && !value.includes("\0")) ||
@@ -275,7 +286,7 @@ function loadApple(env: Env, errors: string[]): AppleApp[] {
       const key = createPrivateKey(privateKey);
       if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw new Error();
       const scope = JSON.stringify([repository.toLowerCase(), appId, bundleId, platform, storefront, groupId, publicLink]);
-      return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecret, issuerId, keyId, key, scope, changelog };
+      return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecret, issuerId, keyId, key, scope, changelog, cleanup };
     });
   } catch {
     errors.push("Invalid APPLE_APPS or APPLE_ACCOUNTS. Check app identities, unique repositories, changelog names and secrets, storefronts, groups and P-256 account keys");

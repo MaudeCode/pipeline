@@ -121,8 +121,12 @@ export function decideFlag(flag: Flag, write: Exclude<FlagWrite, { action: "impo
   return { before, after };
 }
 
+export function enabledForDistribution(flag: Flag) {
+  return !flag.retired && !flag.hold && flag.availability === "distribution";
+}
+
 /** Only a verified internal-only target can add internal flags to a promotable build. */
 export function buildFlags(flags: Flag[], target: "dev" | "internalOnly" | "distribution") {
-  return flags.filter(f => !f.retired && (target === "dev" || (!f.hold &&
-    (f.availability === "distribution" || (target === "internalOnly" && f.availability === "internal"))))).map(f => f.id);
+  return flags.filter(f => enabledForDistribution(f) || (!f.retired &&
+    (target === "dev" || (target === "internalOnly" && !f.hold && f.availability === "internal")))).map(f => f.id);
 }

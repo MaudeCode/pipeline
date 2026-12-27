@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { compareBuilds, type Publication } from "./release-notes";
-import type { Archive } from "./builds";
+import type { Cleanup } from "./cleanup";
+import { archiveProblem, type Archive } from "./builds";
 import type { AppleApp, AppleObserver } from "./config";
-import { buildFlags, type Flag, type Readiness } from "./feature-flags";
+import { buildFlags, enabledForDistribution, type Flag, type Readiness } from "./feature-flags";
 import { formatLocal } from "./cron";
 import type { WorkflowJob, WorkflowRun } from "./github";
 import type { AttemptRow, AttemptState, CatchUp, OccurrenceRow, ScheduleRow, Store, TokenRow, WebhookRow } from "./store";
@@ -328,7 +329,7 @@ export function buildHistoryView(repository: string, distribution: ReturnType<ty
   archives: Archive[], selected: string | null) {
   const { builds: observed = [], ...observer } = distribution ?? {};
   const productKey = (b: { version: string; number: string }) => JSON.stringify([b.version, b.number]);
-  const products = new Map(archives.filter(({ snapshot: s, receipt }) => receipt && s.variant !== "dev" &&
+  const products = new Map(archives.filter(({ snapshot: s }) => s.variant !== "dev" &&
     s.appId === distribution?.appId && s.platform === distribution.platform && s.bundleId === distribution.bundleId)
     .map(archive => [productKey(archive.snapshot), archive]));
   const linked = new Set<Archive>();
@@ -337,8 +338,8 @@ export function buildHistoryView(repository: string, distribution: ReturnType<ty
   for (const apple of observed) counts.set(productKey(apple), (counts.get(productKey(apple)) ?? 0) + 1);
   const rows = observed.map(apple => {
     const candidate = products.get(productKey(apple));
-    const archive = candidate && counts.get(productKey(apple)) === 1 && apple.mapping?.sha === candidate.snapshot.sha &&
-      (candidate.snapshot.variant === "distribution" || !(apple.publicAt || apple.storeAt || apple.mapping.publicAt || apple.mapping.storeAt))
+    const archive = candidate && !archiveProblem(candidate, apple.mapping, counts.get(productKey(apple))!) &&
+      (candidate.snapshot.variant === "distribution" || !(apple.publicAt || apple.storeAt || apple.mapping?.publicAt || apple.mapping?.storeAt))
       ? candidate : null;
     if (archive) linked.add(archive);
     return { apple, archive };
@@ -400,6 +401,14 @@ const FLAG_STATES = {
   shipped: { label: "Shipped", tone: "ok" },
   retired: { label: "Retired", tone: "neutral" },
 } satisfies Record<string, { label: string; tone: Tone }>;
+
+export function cleanupView(flag: Flag, cleanup: Cleanup | undefined) {
+  if (!cleanup) return null;
+  const { shipment, ticket, problem, quarantine } = cleanup;
+  const state = flag.retired ? "archived" : quarantine ? "quarantined" : shipment.mode === "shadow" ? "shadow" :
+    !enabledForDistribution(flag) ? "suspended" : problem ? "failed" : ticket ? "outstanding" : "pending";
+  return { state, evidence: shipment.evidence, ticket, problem: quarantine ?? problem };
+}
 
 export function flagView(flag: Flag, readiness: Readiness | null) {
   const state = flag.retired ? "retired" : flag.hold ? "held" : flag.shipped ? "shipped" :

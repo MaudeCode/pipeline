@@ -138,13 +138,13 @@ const TOOLS: Record<string, Tool> = {
   },
   list_feature_flags: {
     route: "GET /api/feature-flags",
-    description: "Build audiences, feature availability, holds and live prerequisites. Pass revision for a historical snapshot. Needs release or flagOwner.",
+    description: "Build audiences, feature availability, holds, live prerequisites and cleanup status. Pass revision for a historical snapshot. Needs release or flagOwner.",
     ...repositoryOnly,
     properties: { repository: REPOSITORY, revision: ID },
   },
   get_feature_flag: {
     route: "GET /api/feature-flags",
-    description: "One feature with its decision history and the repository revision. Needs release or flagOwner.",
+    description: "One feature with its decision history, repository revision and cleanup (Store evidence, status, ticket link and failure). Stop removal on rollback or hold. Needs release or flagOwner.",
     properties: { repository: REPOSITORY, featureId: { type: "string" } },
     required: ["repository", "featureId"],
     readOnly: true,
