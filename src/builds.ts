@@ -13,10 +13,9 @@ export type Archive = {
   receipt: (Product & { verifiedAt: string }) | null;
 };
 
-/** The numbered build must have a unique Apple identity, a matching source and an inspected product. */
+/** The numbered build must have a unique Apple identity and an inspected product, whose receipt proves its source. */
 export function archiveProblem({ snapshot, receipt }: Archive, mapping: BuildMapping | null | undefined, identities: number) {
   if (identities !== 1 || (mapping && mapping.sha !== snapshot.sha)) return "Ambiguous Apple build";
-  if (!mapping) return "Missing source mapping";
   return receipt ? null : "Missing product receipt";
 }
 

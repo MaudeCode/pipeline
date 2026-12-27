@@ -323,8 +323,8 @@ export function distributionView(app: AppleObserver, saved: Awaited<ReturnType<S
   };
 }
 
-/** Workflow products and Apple observations have independent identities. Only imported source evidence
- * plus an exact verified product can join them. A run, tag or matching version alone proves nothing. */
+/** Workflow products and Apple observations have independent identities. Only an exact verified product can join
+ * them, unless imported source evidence contradicts it. A run, tag or matching version alone proves nothing. */
 export function buildHistoryView(repository: string, distribution: ReturnType<typeof distributionView> | null,
   archives: Archive[], selected: string | null) {
   const { builds: observed = [], ...observer } = distribution ?? {};
@@ -351,7 +351,7 @@ export function buildHistoryView(repository: string, distribution: ReturnType<ty
     const { appId, platform } = apple ? distribution! : snapshot!;
     const key = apple ? "apple-" + apple.id : "run-" + snapshot!.runId;
     const sha = apple?.mapping?.sha ?? snapshot?.sha ?? null;
-    const status = apple && !apple.mapping ? { label: "Source unknown", tone: "warn" } :
+    const status = !sha ? { label: "Source unknown", tone: "warn" } :
       !archive ? { label: "No archive", tone: "neutral" } :
       archive.receipt ? { label: "Verified archive", tone: "ok" } : { label: "Reserved", tone: "pending" };
     const summary = { key, version, number, appId, platform, appleId: apple?.id ?? null, sha, status, verified: !!archive?.receipt,

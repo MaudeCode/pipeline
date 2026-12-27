@@ -1941,7 +1941,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       const record = records.get(flag.id);
       if (!record && !app?.cleanup) continue;
       if (!enabledForDistribution(flag) || !record?.ticket || record.quarantine || record.shipment.evidence.appId !== app?.appId) {
-        throw new HttpError(409, { error: `Retiring ${flag.id} requires Distribution and a verified Store cleanup ticket` });
+        throw new HttpError(409, { error: `Retiring ${flag.id} requires Distribution and a verified cleanup ticket` });
       }
     }
   }

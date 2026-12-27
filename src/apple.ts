@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { captureShipment } from "./cleanup";
+import { captureShipments } from "./cleanup";
 import type { AppleApp, Config } from "./config";
 import { signedJwt } from "./signing";
 import type { Store } from "./store";
@@ -196,7 +196,7 @@ export async function observeApple(store: Store, config: Config, send: typeof fe
       const result = await snapshot(app, send, now, deadline);
       await store.locked(async () => {
         const current = await store.finishApple(app, ticket, result.verifiedAt + INTERVAL, previous => reconcile(previous, result));
-        if (current && app.cleanup) await captureShipment(store, config, app, current);
+        if (current && app.cleanup) await captureShipments(store, config, app, current);
       });
     } catch (error) {
       const limited = error instanceof RateLimited;
