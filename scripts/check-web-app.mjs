@@ -715,6 +715,22 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             await page.locator("#status", { hasText: "offline: resolve unknown ticket status" }).waitFor();
             assert.equal(await page.locator("#ask").count(), 0, "unknown build readiness cannot offer a cut");
             await page.locator("#status").click();
+            // A filter inside the scrolling detail can sit at the very bottom of the short landscape viewport.
+            const buildFilter = page.locator("#build-filter-button");
+            await buildFilter.evaluate(button => button.scrollIntoView({ block: "end" }));
+            await buildFilter.click();
+            await page.locator("#build-filters:popover-open").waitFor();
+            await page.waitForFunction(() => document.getElementById("build-filters")?.style.top);
+            await atRest();
+            const bounds = await box(page.locator("#build-filters"));
+            assert(bounds.y >= 0 && bounds.y + bounds.height <= height, `${engine} ${width}: build filters outside viewport`);
+            await page.locator("#build-variant").selectOption("internalOnly");
+            await buildFilter.click();
+            await page.locator("#build-list a").click();
+            await page.locator("#d-build").getByText("Offline reading improvements", { exact: true }).waitFor();
+            assert.equal(new URL(page.url()).searchParams.get("build"), "apple-mobile-43");
+            assert(await page.locator("#detail").evaluate(e => e.scrollWidth <= e.clientWidth), `${engine} ${width}: build detail overflows`);
+            await page.screenshot({ path: `${out}/${engine}-${width}-archive.png` });
             // The filter narrows the list to the repositories with an automatic patch release.
             await page.goto(origin + "/releases?patch=on");
             await page.locator("#release-list a", { hasText: "mobile" }).waitFor();

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { compareBuilds, type Publication } from "./release-notes";
-import type { AppleApp } from "./config";
+import type { Archive } from "./builds";
+import type { AppleApp, AppleObserver } from "./config";
 import { buildFlags, type Flag, type Readiness } from "./feature-flags";
 import { formatLocal } from "./cron";
 import type { WorkflowJob, WorkflowRun } from "./github";
@@ -295,7 +296,7 @@ export function webhookView(w: WebhookRow | null) {
 }
 
 /** The last complete Apple answer, with its age. A stale answer must never advertise a current install. */
-export function distributionView(app: AppleApp, saved: Awaited<ReturnType<Store["appleObservation"]>>, now: number) {
+export function distributionView(app: AppleObserver, saved: Awaited<ReturnType<Store["appleObservation"]>>, now: number) {
   const { observation, dueAt, problem, reading } = saved;
   const { repository, appId, bundleId, platform, storefront, groupId } = app;
   const fresh = !!observation && !problem && !reading && dueAt > now;
@@ -321,6 +322,76 @@ export function distributionView(app: AppleApp, saved: Awaited<ReturnType<Store[
   };
 }
 
+/** Workflow products and Apple observations have independent identities. Only imported source evidence
+ * plus an exact verified product can join them. A run, tag or matching version alone proves nothing. */
+export function buildHistoryView(repository: string, distribution: ReturnType<typeof distributionView> | null,
+  archives: Archive[], selected: string | null) {
+  const { builds: observed = [], ...observer } = distribution ?? {};
+  const productKey = (b: { version: string; number: string }) => JSON.stringify([b.version, b.number]);
+  const products = new Map(archives.filter(({ snapshot: s, receipt }) => receipt && s.variant !== "dev" &&
+    s.appId === distribution?.appId && s.platform === distribution.platform && s.bundleId === distribution.bundleId)
+    .map(archive => [productKey(archive.snapshot), archive]));
+  const linked = new Set<Archive>();
+  // Duplicate provider IDs for a numbered product would make attribution ambiguous.
+  const counts = new Map<string, number>();
+  for (const apple of observed) counts.set(productKey(apple), (counts.get(productKey(apple)) ?? 0) + 1);
+  const rows = observed.map(apple => {
+    const candidate = products.get(productKey(apple));
+    const archive = candidate && counts.get(productKey(apple)) === 1 && apple.mapping?.sha === candidate.snapshot.sha &&
+      (candidate.snapshot.variant === "distribution" || !(apple.publicAt || apple.storeAt || apple.mapping.publicAt || apple.mapping.storeAt))
+      ? candidate : null;
+    if (archive) linked.add(archive);
+    return { apple, archive };
+  });
+  const entries = [...rows, ...archives.filter(a => !linked.has(a)).map(archive => ({ apple: null, archive }))];
+  const details = entries.map(({ apple, archive }) => {
+    const snapshot = archive?.snapshot;
+    const { version, number } = apple ?? snapshot!;
+    const { appId, platform } = apple ? distribution! : snapshot!;
+    const key = apple ? "apple-" + apple.id : "run-" + snapshot!.runId;
+    const sha = apple?.mapping?.sha ?? snapshot?.sha ?? null;
+    const status = apple && !apple.mapping ? { label: "Source unknown", tone: "warn" } :
+      !archive ? { label: "No archive", tone: "neutral" } :
+      archive.receipt ? { label: "Verified archive", tone: "ok" } : { label: "Reserved", tone: "pending" };
+    const summary = { key, version, number, appId, platform, appleId: apple?.id ?? null, sha, status, verified: !!archive?.receipt,
+      variant: snapshot?.variant ?? null, workflow: snapshot?.workflow ?? null,
+      href: "/releases?" + new URLSearchParams({ repository, build: key }) };
+    return { ...summary, apple, archive };
+  }).sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }) ||
+    b.number.localeCompare(a.number, "en", { numeric: true }) || a.key.localeCompare(b.key));
+  const builds = details.map(({ apple: _, archive: __, ...summary }) => summary);
+  const detail = selected === null ? undefined : details.find(d => d.key === selected ||
+    (d.archive && "run-" + d.archive.snapshot.runId === selected)) ?? null;
+  const channels = distribution && (["internal", "public", "store"] as const).map(channel => {
+    const label = { internal: "Internal", public: "Public beta", store: "App Store" }[channel];
+    const active = details.findIndex(d => d.apple?.[`${channel}Active`]);
+    const last = details.findIndex(d => d.apple?.lastVerified?.[channel]);
+    const historical = details.findIndex(d => d.apple?.[`${channel}At`]);
+    const available = active >= 0;
+    const build = builds[active] ?? builds[last] ?? builds[historical] ?? null;
+    const uncertain = channel === "store" && distribution.selections.some(s => s.uncertainty);
+    const badge = !distribution.fresh || (!available && uncertain) ? { label: "Unverified", tone: "warn" } :
+      available ? { label: "Available", tone: "ok" } : { label: "Unavailable", tone: "neutral" };
+    return { channel, label, available, badge, build };
+  });
+  const milestones = detail?.apple && channels?.map(({ channel, label }) => {
+    const apple = detail?.apple;
+    const state = channel === "store" ? apple?.storeState : channel === "public" ? apple?.external : apple?.internal;
+    return { label, state: state?.replaceAll("_", " ") ?? null, first: apple?.[`${channel}At`] ?? null,
+      imported: channel === "internal" ? null : apple?.mapping?.[`${channel}At`] ?? null };
+  });
+  if (detail?.archive) {
+    // Snapshots from earlier releases predate the decision label. Never consult today's catalog.
+    for (const flag of detail.archive.snapshot.flags) flag.decision ??= flagDecision(flag.included, flag.hold);
+  }
+  return { repository, observer: distribution ? observer : null, channels, builds,
+    detail: detail ? { ...detail, milestones } : detail };
+}
+
+function flagDecision(included: boolean, hold: string | null) {
+  return included ? "Included" : hold ? "Held" : "Excluded";
+}
+
 const FLAG_STATES = {
   development: { label: "In development", tone: "neutral" },
   ready: { label: "Ready for decision", tone: "pending" },
@@ -337,7 +408,7 @@ export function flagView(flag: Flag, readiness: Readiness | null) {
 }
 
 /** Use the same owner decisions and live readiness projection for a preview and a reservation. */
-export function buildView(rows: ReturnType<typeof flagView>[], variant: Parameters<typeof buildFlags>[1], blocked: string[]) {
+export function buildView(rows: ReturnType<typeof flagView>[], variant: Parameters<typeof buildFlags>[1], blocked: string[], activity: Map<string, string>, now: number) {
   const included = buildFlags(rows, variant).sort();
   const flags = rows.filter(f => !f.retired).map(({ id, availability, hold, decisionRequired, state, label, tone, readiness }) => {
     const compiled = included.includes(id);
@@ -347,7 +418,10 @@ export function buildView(rows: ReturnType<typeof flagView>[], variant: Paramete
       else if (compiled && !readiness.ready) blocked.push(`${id}: resolve outstanding prerequisites or withdraw approval`);
     }
     const reason = hold ?? (availability === "internal" ? "Internal builds only" : label);
-    return { id, availability, hold, state, label, tone, readiness, included: compiled, reason };
+    const decision = flagDecision(compiled, hold);
+    const since = activity.get(id) ?? activity.get("");
+    const unchangedSince = !compiled && since && Date.parse(since) <= now - 86_400_000 ? since : null;
+    return { id, availability, hold, state, label, tone, readiness, decisionRequired, decision, unchangedSince, included: compiled, reason };
   });
   return { variant, declared: flags.map(f => f.id).sort(), included, flags, blocked };
 }

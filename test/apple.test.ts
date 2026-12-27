@@ -383,3 +383,22 @@ test("rebuilds keep installed notes and introduce a newly included flag once per
   expect(changed.status).toBe(409);
   expect((await h.call("POST", notesPath, second)).body.revision).toBe(2);
 });
+
+test("release channels keep manual Apple builds distinct and withdraw availability on a stale read", async () => {
+  const { a } = await observe();
+  const query = "?repository=" + a.config.repository;
+  const release = async () => (await h.call("GET", "/api/releases" + query)).body.history;
+  const history = await release();
+  expect(history?.channels).toMatchObject([
+    { label: "Internal", build: { number: "2" }, available: true },
+    { label: "Public beta", build: { number: "1" }, available: true },
+    { label: "App Store", build: { number: "1" }, available: true },
+  ]);
+  const detail = await h.call("GET", "/api/releases/builds" + query + "&build=" + history.channels[1].build.key);
+  expect(detail.body.detail).toMatchObject({ apple: { id: "100-old", publicAt: expect.any(String) }, archive: null, sha: null });
+  await event(a, "changed");
+  expect((await release()).channels[1]).toMatchObject({ available: false, badge: { label: "Unverified" } });
+  a.group = [];
+  await h.tick();
+  expect((await release()).channels[1]).toMatchObject({ available: false, badge: { label: "Unavailable" } });
+});
