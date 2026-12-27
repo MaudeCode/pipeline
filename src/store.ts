@@ -349,6 +349,8 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
   `CREATE TABLE IF NOT EXISTS flag_reminders (
      repository TEXT COLLATE nocase NOT NULL, feature_id TEXT NOT NULL, PRIMARY KEY(repository, feature_id)
    );`,
+  // App Store Connect and Kanvil as the operator connected them, sealed with a key made from the operator token.
+  `CREATE TABLE IF NOT EXISTS connections (id BIGINT PRIMARY KEY CHECK (id = 1), contents TEXT NOT NULL);`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -697,19 +699,21 @@ export class Store {
   }
 
   async cleanups(repository: string, due?: number): Promise<Cleanup[]> {
-    const rows = await this.all(`SELECT shipment, quarantine, ticket, problem FROM flag_cleanups WHERE repository = ?
+    const rows = await this.all(`SELECT shipment, quarantine, ticket, problem, attempt FROM flag_cleanups WHERE repository = ?
       ${due === undefined ? "" : "AND ticket IS NULL AND shadow_snapshots IS NULL AND quarantine IS NULL AND due_at <= ?"}`, repository, ...(due === undefined ? [] : [due]));
     return rows.map(r => ({
       shipment: JSON.parse(String(r.shipment)), quarantine: r.quarantine as string | null,
       ticket: r.ticket ? JSON.parse(String(r.ticket)) : null, problem: r.problem as string | null,
+      interrupted: r.attempt !== null,
     }));
   }
 
-  async beginCleanup({ appId, platform, featureId }: Cleanup["shipment"]["evidence"], now: number) {
+  async beginCleanup(shipment: Cleanup["shipment"], now: number) {
+    const { appId, platform, featureId } = shipment.evidence;
     const attempt = randomUUID();
-    const won = await this.run(`UPDATE flag_cleanups SET attempt = ?, due_at = ?
+    const won = await this.run(`UPDATE flag_cleanups SET attempt = ?, due_at = ?, shipment = ?
       WHERE app_id = ? AND platform = ? AND feature_id = ? AND ticket IS NULL AND shadow_snapshots IS NULL AND quarantine IS NULL AND due_at <= ?`,
-      attempt, now + 60_000, appId, platform, featureId, now);
+      attempt, now + 60_000, JSON.stringify(shipment), appId, platform, featureId, now);
     return won ? attempt : null;
   }
 
@@ -1263,6 +1267,15 @@ export class Store {
     const { leader, everyEvent, ...rest } = row;
     const catchUp = JSON.parse((row.catchUp as string | null) ?? "null") as CatchUp | null;
     return { ...rest, catchUp, caughtUp: leader !== null && catchUp?.copy === leader, everyEvent: everyEvent === null ? null : everyEvent === 1 } as WebhookRow;
+  }
+
+  async getConnections(): Promise<string | null> {
+    return ((await this.get("SELECT contents FROM connections")) as Raw | null)?.contents as string ?? null;
+  }
+
+  async setConnections(contents: string): Promise<void> {
+    await this.write([{ resource: "connections" }, { resource: "connections", by: this.copy }],
+      "INSERT INTO connections (id, contents) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET contents = excluded.contents", contents);
   }
 
   async deleteWebhook(): Promise<void> {

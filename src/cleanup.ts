@@ -19,6 +19,8 @@ export type Cleanup = {
   quarantine: string | null;
   ticket: { key: string; url: string } | null;
   problem: string | null;
+  /** A delivery began and never said how it ended. */
+  interrupted: boolean;
 };
 
 function removalTicket(e: Evidence, flag: Flag, marker: string, scope: string) {
@@ -85,6 +87,12 @@ export async function captureShipments(store: Store, config: Config, app: AppleA
   }
 }
 
+/** Nothing was asked of Kanvil, or it refused, so no ticket was opened. */
+const UNREACHABLE = "Kanvil unavailable";
+/** It was asked for a ticket and may have opened it. */
+const UNCONFIRMED = "Kanvil did not confirm the ticket";
+const REFUSED = [400, 401, 403, 404, 422, 429];
+
 type Ticket = { id: string; projectId: string; key: string; description: string };
 
 /** Search even archived tickets before writing. A partial or ambiguous answer must not cause a create. */
@@ -92,25 +100,29 @@ async function deliver({ url, projectId, marker, body }: Cleanup["shipment"], re
                        send: typeof fetch, signal: AbortSignal, stillEnabled: () => Promise<boolean>) {
   const path = url + "/api/v1/projects/" + projectId + "/tickets";
   async function request(token: string, query: string, data?: object) {
-    const response = await send(path + query, {
-      method: data ? "POST" : "GET", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-      body: data && JSON.stringify(data), signal, redirect: "error", cache: "no-store",
-    });
-    if (response.ok) return response.json();
-    await response.body?.cancel();
-    throw new Error("Kanvil unavailable");
+    let refused = !data;
+    try {
+      const response = await send(path + query, {
+        method: data ? "POST" : "GET", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: data && JSON.stringify(data), signal, redirect: "error", cache: "no-store",
+      });
+      if (response.ok) return await response.json();
+      refused ||= REFUSED.includes(response.status);
+      await response.body?.cancel();
+    } catch {}
+    throw new Error(refused ? UNREACHABLE : UNCONFIRMED);
   }
   const query = new URLSearchParams({ q: marker, archived: "include", view: "full" });
   const { items, total } = await request(reader, "?" + query) as { items: Ticket[]; total: number };
   if (!Array.isArray(items) || total !== items.length || items.some(t => typeof t.description !== "string")) {
-    throw new Error("Incomplete search");
+    throw new Error(UNREACHABLE);
   }
   const matches = items.filter(t => t.description.split("\n").includes(marker));
   if (matches.length > 1) return null;
   if (!matches.length && !await stillEnabled()) return undefined;
   const ticket = matches[0] ?? await request(writer, "", body) as Ticket;
   if (!UUID.test(ticket.id) || ticket.projectId !== projectId || !TICKET_KEY.test(ticket.key) ||
-      !ticket.description.split("\n").includes(marker)) throw new Error("Unconfirmed ticket");
+      !ticket.description.split("\n").includes(marker)) throw new Error(UNCONFIRMED);
   return { key: ticket.key, url: url + "/projects/" + projectId + "/tickets/" + ticket.id };
 }
 
@@ -120,25 +132,32 @@ export async function deliverCleanups(store: Store, config: Config, send: typeof
   if (!kanvil || !cleanupToken) return;
   for (const { cleanup, repository, appId, platform, bundleId } of config.apple) {
     if (cleanup?.mode !== "live") continue;
-    for (const { shipment } of await store.cleanups(repository, now())) {
+    const { url } = kanvil;
+    const { projectId } = cleanup;
+    for (const { shipment: saved, problem: last, interrupted } of await store.cleanups(repository, now())) {
+      // One that has not opened goes where the app's tickets go now. A request belongs to the project it was made in,
+      // so one that may have opened there is settled there first. Another Kanvil can't be asked about it.
+      const sent = saved.url === url && (interrupted || (last !== null && last !== UNREACHABLE));
+      const shipment = sent || (saved.url === url && saved.projectId === projectId) ? saved :
+        { ...saved, url, projectId, body: { ...saved.body, requestId: crypto.randomUUID() } };
       const e = shipment.evidence;
       if (e.appId !== appId || e.platform !== platform || e.bundleId !== bundleId || shipment.mode !== "live" ||
-          !trustedBuild(config, e) ||
-          shipment.url !== kanvil.url || shipment.projectId !== cleanup.projectId) continue;
+          !trustedBuild(config, e)) continue;
       const stillEnabled = async () => {
         const flag = (await store.flagRevision(repository))?.catalog.flags.find(f => f.id === e.featureId);
         return !!flag && enabledForDistribution(flag) && await store.leads();
       };
-      const attempt = await store.locked(async () => await stillEnabled() ? store.beginCleanup(e, now()) : null);
+      const attempt = await store.locked(async () => await stillEnabled() ? store.beginCleanup(shipment, now()) : null);
       if (!attempt) continue;
       let ticket = null;
-      let problem = null;
+      let problem = sent ? last ?? UNCONFIRMED : null;
       try {
         const result = await deliver(shipment, kanvil.token, cleanupToken, send, deadline(8000), stillEnabled);
         if (result === null) problem = "Multiple matching cleanup tickets";
         ticket = result ?? null;
-      } catch {
-        problem = "Kanvil unavailable";
+        if (ticket) problem = null;
+      } catch (error) {
+        if (!sent) problem = (error as Error).message;
       }
       await store.finishCleanup(repository, attempt, ticket, problem, now() + 60_000);
     }

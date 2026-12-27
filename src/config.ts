@@ -66,7 +66,7 @@ export function isSecureOrLoopback(url: URL): boolean {
   return url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname));
 }
 
-function parseUrl(value: string | undefined): URL | null {
+export function parseUrl(value: string | undefined): URL | null {
   try {
     return value ? new URL(value) : null;
   } catch {
@@ -248,6 +248,7 @@ export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}
 export type AppleApp = {
   cleanup?: { projectId: string; mode: "shadow" | "live"; scope: string };
   repository: string; appId: string; bundleId: string; platform: "IOS"; storefront: string;
+  /** Both empty: every external group with a public link counts. */
   groupId: string; publicLink: string; webhookSecret: string; changelog?: string;
   issuerId: string; keyId: string; key: KeyObject;
   /** Persisted observations of another app, group or country must never answer this configuration. */
@@ -256,6 +257,16 @@ export type AppleApp = {
 
 /** Persisted distribution and release notes need the app identity, never the credentials for polling Apple. */
 export type AppleObserver = Pick<AppleApp, "repository" | "scope" | "appId" | "bundleId" | "platform" | "storefront" | "groupId" | "changelog" | "cleanup">;
+
+/** An App Store Connect team key, or null for anything else. */
+export function appleKey(pem: string): KeyObject | null {
+  try {
+    const key = createPrivateKey(pem);
+    return key.asymmetricKeyType === "ec" && key.asymmetricKeyDetails?.namedCurve === "prime256v1" ? key : null;
+  } catch {
+    return null;
+  }
+}
 
 function loadApple(env: Env, errors: string[]): AppleApp[] {
   const raw = secret(env, "APPLE_APPS");
@@ -283,8 +294,8 @@ function loadApple(env: Env, errors: string[]): AppleApp[] {
         if (unique.has(id)) throw new Error();
         unique.add(id);
       }
-      const key = createPrivateKey(privateKey);
-      if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw new Error();
+      const key = appleKey(privateKey);
+      if (!key) throw new Error();
       const scope = JSON.stringify([repository.toLowerCase(), appId, bundleId, platform, storefront, groupId, publicLink]);
       return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecret, issuerId, keyId, key, scope, changelog, cleanup };
     });

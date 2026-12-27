@@ -1,4 +1,5 @@
 import type { Cron } from "croner";
+import { appleKey, isSecureOrLoopback, parseUrl } from "./config";
 import { isTimeZone, nextOccurrence, parseCron } from "./cron";
 import { LIMIT_KEYS, NO_PERMISSIONS, type Permissions, type ScheduleFields, type TokenFields, type TokenLimits } from "./store";
 
@@ -280,6 +281,37 @@ export function validateDeployment(body: unknown, canonicalRepository: (r: strin
   if (sha !== null && !FULL_SHA.test(sha)) errors.sha = "Send the full 40-character commit SHA, or leave it out";
   if (Object.keys(errors).length) return { ok: false, errors };
   return { ok: true, value: { repository, sha } };
+}
+
+/** The text fields a request names, trimmed, and which are missing. */
+function textFields<K extends string>(body: Record<string, unknown>, labels: Record<K, string>) {
+  const errors: Partial<Record<K, string>> = {};
+  const value = {} as Record<K, string>;
+  for (const [name, label] of Object.entries(labels) as [K, string][]) if (!(value[name] = text(body[name]))) errors[name] = `Enter the ${label}`;
+  return { value, errors };
+}
+
+/** The App Store Connect key someone entered. Whether Apple accepts it is Apple's to say. */
+export function validateAppleKey(body: Record<string, unknown>): Validation<{ issuerId: string; keyId: string; privateKey: string }> {
+  const { value, errors } = textFields(body, { issuerId: "issuer ID", keyId: "key ID", privateKey: "private key" });
+  if (!errors.privateKey && !appleKey(value.privateKey)) errors.privateKey = "Paste the whole .p8 file from App Store Connect";
+  return Object.keys(errors).length ? { ok: false, errors } : { ok: true, value };
+}
+
+/** The Kanvil address and token someone entered, the address as requests to it start. */
+export function validateKanvil(body: Record<string, unknown>): Validation<{ url: string; token: string }> {
+  const { value, errors } = textFields(body, { url: "address", token: "token" });
+  const url = parseUrl(value.url);
+  if (!errors.url && !(url && isSecureOrLoopback(url))) errors.url = "Enter an https address";
+  if (!url || Object.keys(errors).length) return { ok: false, errors };
+  return { ok: true, value: { url: url.origin + url.pathname.replace(/\/$/, ""), token: value.token } };
+}
+
+/** Where an app's cleanup tickets go, or null for nowhere. */
+export function validateTicketProject(body: Record<string, unknown>): Validation<{ repository: string; projectId: string | null }> {
+  const { value, errors } = textFields(body, { repository: "repository", projectId: "project" });
+  if (body.projectId === null) delete errors.projectId;
+  return Object.keys(errors).length ? { ok: false, errors } : { ok: true, value: { ...value, projectId: value.projectId || null } };
 }
 
 export type BuildMapping = {

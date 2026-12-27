@@ -1,7 +1,7 @@
 import { createApp, type App } from "./app";
 import { ConfigError, loadConfig } from "./config";
 import { DatabaseUnavailable } from "./database";
-import { demoObserver, seedDemo } from "./demo";
+import { demoObserver, demoPeer, seedDemo } from "./demo";
 import { FakeGitHub } from "./fake-github";
 import { Logger } from "./log";
 
@@ -25,7 +25,7 @@ if (config.fakeGitHub) {
 
 let app: App;
 try {
-  app = await createApp({ config, log, demoObserver: fake ? demoObserver : undefined });
+  app = await createApp({ config, log, demoObserver: fake ? demoObserver : undefined, fetch: fake && demoPeer(fake) });
 } catch (err) {
   if (!config.databaseUrl) throw err;
   // Never the URL, which holds the password.

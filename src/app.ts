@@ -5,20 +5,21 @@ import { buildFlags, decideFlag, enabledForDistribution, importChanges, importFl
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { observeApple } from "./apple";
+import { checkAppleKey, observeApple } from "./apple";
 import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Identity, type Principal } from "./auth";
-import type { AppleObserver, Config } from "./config";
+import { appleKey, type AppleObserver, type Config } from "./config";
+import { ConnectionError, connectedApps, kanvilProjects, seal, unseal, type Connections } from "./connections";
 import { DatabaseUnavailable, postgres, sqlite } from "./database";
 import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFLOW, STAGING_WORKFLOW, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, FLAG_STATES, OUTCOMES, announced, buildHistoryView, buildView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
+import { DEPLOY_JOBS, FLAG_STATES, OUTCOMES, announced, buildHistoryView, buildView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome, trackingView } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
 import { madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -260,6 +261,9 @@ function authorize(principal: Principal, actions: Action | Action[], schedule?: 
 }
 
 export async function createApp({ config, demoObserver, now = Date.now, deadline, log = new Logger(undefined, now), fetch: send = globalThis.fetch }: AppOptions) {
+  /** What the server's own settings name. What the operator connects on the page adds to it, in `applyConnections`. */
+  const given = { apple: config.apple, kanvil: config.kanvil, cleanupToken: config.cleanupToken };
+  config = { ...config };
   log.addSecret(config.operatorToken);
   if (config.cleanupToken) log.addSecret(config.cleanupToken);
   if (config.kanvil) log.addSecret(config.kanvil.token);
@@ -275,6 +279,29 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     log.addSecret(config.cowtail.token);
     store.onOutcome = new CowtailNotifier(config.cowtail, log, send).notify;
   }
+  const trustedApps = config.builds?.apps.filter(a => a.platform === "IOS") ?? [];
+  /** The server's settings decide what is tracked of an app they name, whatever the page has saved. */
+  const serverApp = ({ appId, repository }: Pick<AppleObserver, "appId" | "repository">) =>
+    given.apple.find(a => a.appId === appId || a.repository.toLowerCase() === repository.toLowerCase());
+  const appleFixed = given.apple.length > 0 && trustedApps.every(serverApp);
+  const readConnections = async (): Promise<Connections | null> => {
+    const contents = await store.getConnections();
+    return contents === null ? {} : unseal(contents, config.operatorToken);
+  };
+  /** Use what is saved from now on. The demo world shows connections and never reads Apple. */
+  async function applyConnections() {
+    const saved = await readConnections();
+    if (!saved) log.warn("The saved connections were sealed with another operator token. Connect App Store Connect and Kanvil again");
+    const { apple, kanvil } = saved ?? {};
+    log.addSecret(apple?.privateKey);
+    log.addSecret(kanvil?.token);
+    config.kanvil = given.kanvil ?? kanvil ?? null;
+    config.cleanupToken = given.kanvil ? given.cleanupToken : kanvil?.token;
+    // Without a token that may create tickets, no shipment waits for one.
+    config.apple = demoObserver ? [] : [...given.apple, ...connectedApps({ ...saved, ...(!config.cleanupToken && { tickets: {} }) }, trustedApps)
+      .filter(app => !serverApp(app))];
+  }
+  await applyConnections();
   const webhookSecret = (await store.getWebhook())?.secret;
   if (webhookSecret) log.addSecret(webhookSecret);
   /** When each repository was last written to through Pipeline: a tag or a dispatch. */
@@ -1219,6 +1246,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     "/feature-flags": { name: "feature-flags", label: "Feature Flags", icon: "flag", data: async () => ({ repositories: await store.flagRepositories(), states: FLAG_STATES }) },
     "/tokens": { name: "tokens", label: "Tokens", icon: "key-round", settings: true, data: async () => ({ tokens: (await store.listTokens()).map(tokenView) }) },
     "/webhook": { name: "webhook", label: "Webhook", icon: "webhook", settings: true, data: async () => ({ webhook: await webhook(), path: WEBHOOK_PATH }) },
+    "/connections": { name: "connections", label: "Connections", icon: "link", settings: true, data: async () => ({ connections: await connectionsView() }) },
   };
 
   const SETTINGS_PAGES = () => Object.entries(PAGES).filter(([, p]) => p.settings);
@@ -1294,6 +1322,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     if (!by || by === store.copy) return;
     if (resource === "limits") await heedLimits();
     if (resource === "installed") github.invalidateInstalled();
+    if (resource === "connections") await applyConnections();
     if (!repository) return;
     github.invalidateReads(repository);
     if (resource === WRITTEN) writtenAt.set(repository.toLowerCase(), now());
@@ -1305,6 +1334,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   async function missedAll(): Promise<void> {
     github.invalidateReads();
     github.invalidateInstalled();
+    await applyConnections();
     detach();
     await heedLimits();
     endTokenStreams();
@@ -1546,6 +1576,77 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   }
 
   const webhook = async () => webhookView(await store.getWebhook());
+
+  /** What is connected, without any secret. `fixed` says the server's settings decide, and the page cannot. */
+  async function connectionsView() {
+    const saved = await readConnections();
+    const { apple, kanvil, tickets } = saved ?? {};
+    const tracked = !demoObserver ? config.apple : apple ? [demoObserver] : [];
+    return {
+      unreadable: !saved,
+      apple: appleFixed ? { keyId: given.apple[0]!.keyId, fixed: true } : apple ? { keyId: apple.keyId, fixed: false } : null,
+      kanvil: given.kanvil ? { url: given.kanvil.url, fixed: true } : kanvil ? { url: kanvil.url, fixed: false } : null,
+      apps: await Promise.all(tracked.map(async app => {
+        const fixed = serverApp(app);
+        const project = !fixed ? tickets?.[app.repository.toLowerCase()] :
+          fixed.cleanup?.mode === "live" && config.kanvil && config.cleanupToken ? { id: fixed.cleanup.projectId, name: "Set on the server" } : null;
+        return { ...trackingView(app, await store.appleObservation(app.scope)), fixed: !!fixed, project: project ?? null };
+      })),
+    };
+  }
+
+  /** The projects tickets can go to. Server settings may name a Kanvil that is only read. */
+  async function ticketProjects(signal: AbortSignal) {
+    if (!config.kanvil) return [];
+    if (!config.cleanupToken) throw new HttpError(422, { error: "Set KANVIL_CLEANUP_TOKEN on the server to open tickets" });
+    return kanvilProjects(config.kanvil, send, signal);
+  }
+
+  /** Check what was entered with the service itself, then save it for every copy. */
+  async function changeConnections(req: Request, method: string, what: string | undefined) {
+    const signal = (deadline ?? AbortSignal.timeout)(15_000);
+    const body = method === "PUT" ? await readJson(req) : {};
+    const checked = <T>(v: Validation<T>): T => {
+      if (!v.ok) throw new HttpError(422, { error: "Invalid connection", fields: v.errors });
+      return v.value;
+    };
+    let change: (saved: Connections) => Connections;
+    if (what === "apple") {
+      if (method === "DELETE") change = ({ apple: _, ...rest }) => rest;
+      else {
+        if (appleFixed) throw new HttpError(409, { error: "The server's settings already track every app" });
+        const apple = checked(validateAppleKey(body));
+        await checkAppleKey({ ...apple, key: appleKey(apple.privateKey)! }, trustedApps.filter(a => !serverApp(a)), send, now, signal);
+        change = saved => ({ ...saved, apple });
+      }
+    } else if (what === "kanvil") {
+      // Projects belong to the Kanvil they were chosen from.
+      if (method === "DELETE") change = ({ kanvil: _, tickets: __, ...rest }) => rest;
+      else {
+        const kanvil = checked(validateKanvil(body));
+        if (!(await kanvilProjects(kanvil, send, signal)).length) throw new ConnectionError("This token can add tickets to no project", "token");
+        change = ({ tickets, ...saved }) => ({ ...saved, kanvil, ...(saved.kanvil?.url === kanvil.url && { tickets }) });
+      }
+    } else {
+      const { repository, projectId } = checked(validateTicketProject(body));
+      const app = (demoObserver ? [demoObserver] : trustedApps).find(a => a.repository === repository);
+      if (!app) throw new HttpError(404, { error: "Unknown app" });
+      if (serverApp(app)) throw new HttpError(409, { error: "The server's settings decide where this app's tickets go" });
+      const project = projectId === null ? undefined : (await ticketProjects(signal)).find(p => p.id === projectId);
+      if (projectId !== null && !project) throw new HttpError(422, { error: "Choose a project this Kanvil token can add tickets to" });
+      change = saved => {
+        const { [app.repository.toLowerCase()]: _, ...tickets } = saved.tickets ?? {};
+        return { ...saved, tickets: project ? { ...tickets, [app.repository.toLowerCase()]: project } : tickets };
+      };
+    }
+    await connect(change);
+    await publish();
+  }
+
+  async function connect(change: (saved: Connections) => Connections) {
+    await store.locked(async () => store.setConnections(seal(change(await readConnections() ?? {}), config.operatorToken)));
+    await applyConnections();
+  }
   /** Whether deliveries can be relied on to tell of every change, so GitHub need not be asked as often. */
   const webhooksWork = async () => webhookWorks(await store.getWebhook());
 
@@ -1953,9 +2054,12 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     const removed = previous.flags.filter(f => !f.retired && catalog.flags.some(next => next.id === f.id && next.retired));
     if (!removed.length) return;
     const { app, records } = await cleanupHistory(repository);
+    const products = await store.buildHistory(repository);
     for (const flag of removed) {
       const record = records.get(flag.id);
-      if (!record && !app?.cleanup) continue;
+      // A feature in no product made for people outside the team has nothing to prove. One that is in such a product
+      // may be public already, before Apple has been read and its ticket opened.
+      if (!record && !(app?.cleanup && products.some(p => p.receipt?.variant === "distribution" && p.receipt.included.includes(flag.id)))) continue;
       if (!enabledForDistribution(flag) || !record?.ticket || record.quarantine || record.shipment.evidence.appId !== app?.appId) {
         throw new HttpError(409, { error: `Retiring ${flag.id} requires Distribution and a verified cleanup ticket` });
       }
@@ -2364,6 +2468,25 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       return json(await webhook(), method === "POST" ? 201 : 200);
     }
 
+    if (resource === "connections" && action === undefined) {
+      operatorOnly(principal);
+      const change = method === "PUT" ? ["apple", "kanvil", "tickets"].includes(rawId!) : method === "DELETE" && ["apple", "kanvil"].includes(rawId!);
+      const projects = method === "GET" && rawId === "projects";
+      if (change || projects || (method === "GET" && rawId === undefined)) {
+        try {
+          if (projects) return json({ projects: await ticketProjects((deadline ?? AbortSignal.timeout)(15_000)) });
+          if (change) {
+            await changeConnections(req, method, rawId);
+            log.info("Connections changed", { what: rawId, method, by: who(principal) });
+          }
+          return json(await connectionsView());
+        } catch (err) {
+          if (!(err instanceof ConnectionError)) throw err;
+          throw new HttpError(err.field ? 422 : 502, { error: err.message, ...(err.field && { fields: { [err.field]: err.message } }) });
+        }
+      }
+    }
+
     if (resource === "webhook" && rawId === "events" && parts.length === 2 && method === "GET") {
       operatorOnly(principal);
       const events = await fromGitHub("the App's events", readEvents);
@@ -2660,6 +2783,8 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   return {
     fetch,
     tick,
+    /** Save connections without asking their services, as the demo world does. */
+    connect,
     /** From here on `/readyz` says that this copy is stopping, while everything else is answered as before. */
     leave: () => void (leaving = true),
     drain,

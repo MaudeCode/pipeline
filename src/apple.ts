@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { captureShipments } from "./cleanup";
 import type { AppleApp, Config } from "./config";
+import { ConnectionError } from "./connections";
 import { signedJwt } from "./signing";
 import type { Store } from "./store";
 import type { BuildMapping } from "./validation";
@@ -42,14 +43,33 @@ function related(page: Page, row: Resource, name: string, type: string) {
   return match;
 }
 
+const bearer = ({ issuerId, keyId, key }: Pick<AppleApp, "issuerId" | "keyId" | "key">, at: number) => {
+  const iat = Math.floor(at / 1000);
+  return "Bearer " + signedJwt(key, { iss: issuerId, aud: "appstoreconnect-v1", iat, exp: iat + 600 }, keyId);
+};
+
+/** Whether a key can read these apps, asked before it is saved. */
+export async function checkAppleKey(account: Pick<AppleApp, "issuerId" | "keyId" | "key">, apps: Pick<AppleApp, "appId" | "bundleId">[],
+                                    send: typeof fetch, now: () => number, signal: AbortSignal): Promise<void> {
+  for (const app of apps.length ? apps : [null]) {
+    const response = await send(new URL(app ? "/v1/apps/" + app.appId : "/v1/apps?limit=1", ASC),
+      { signal, headers: { authorization: bearer(account, now()) }, redirect: "error", cache: "no-store" })
+      .catch(() => { throw new ConnectionError("App Store Connect is unavailable. Try again in a moment."); });
+    if (response.status === 401) throw new ConnectionError("Apple refused this key. Check it and both IDs.", "privateKey");
+    if (response.status === 403 || response.status === 404) throw new ConnectionError(app ? `This key cannot read ${app.bundleId}` : "This key cannot read apps", "privateKey");
+    const { data } = response.ok ? await response.json() as { data: Resource } : {};
+    if (!data) throw new ConnectionError("App Store Connect is unavailable. Try again in a moment.");
+    if (app && data.attributes.bundleId !== app.bundleId) throw new ConnectionError(`App ${app.appId} is not ${app.bundleId}`, "privateKey");
+  }
+}
+
 /** Read a complete snapshot or discard the entire attempt. Only App Store Connect receives a bearer token. */
 async function snapshot(app: AppleApp, send: typeof fetch, now: () => number, deadline: (ms: number) => AbortSignal) {
   const started = now();
-  const iat = Math.floor(started / 1000);
-  const jwt = signedJwt(app.key, { iss: app.issuerId, aud: "appstoreconnect-v1", iat, exp: iat + 600 }, app.keyId);
+  const authorization = bearer(app, started);
   const signal = deadline(90_000);
   async function read(url: URL) {
-    const headers = url.origin === ASC ? { authorization: "Bearer " + jwt } : undefined;
+    const headers = url.origin === ASC ? { authorization } : undefined;
     const response = await send(url, { signal, headers, redirect: "error", cache: "no-store" });
     if (!response.ok) await response.body?.cancel();
     if (response.status === 429) {
@@ -80,14 +100,16 @@ async function snapshot(app: AppleApp, send: typeof fetch, now: () => number, de
   const { data } = await read(new URL(root, ASC)) as { data: Resource };
   if (data.id !== app.appId || data.attributes.bundleId !== app.bundleId) throw new Error("Wrong app");
   const filter = { "filter[app]": app.appId };
-  let groupEnabled = false;
+  const groups: string[] = [];
   for await (const { row } of list("/v1/betaGroups", filter)) {
-    if (row.id !== app.groupId) continue;
-    groupEnabled = row.attributes.isInternalGroup === false && row.attributes.publicLinkEnabled === true && row.attributes.publicLink === app.publicLink;
+    const { isInternalGroup, publicLinkEnabled, publicLink } = row.attributes;
+    if (isInternalGroup !== false || publicLinkEnabled !== true || !publicLink) continue;
+    if (!app.groupId || (row.id === app.groupId && publicLink === app.publicLink)) groups.push(required(row.id));
   }
+  const groupEnabled = groups.length > 0;
   const members = new Set<string>();
-  if (groupEnabled) {
-    for await (const { row } of list("/v1/betaGroups/" + app.groupId + "/relationships/builds")) members.add(required(row.id));
+  for (const group of groups) {
+    for await (const { row } of list("/v1/betaGroups/" + group + "/relationships/builds")) members.add(required(row.id));
   }
 
   const builds = new Map<string, Build>();

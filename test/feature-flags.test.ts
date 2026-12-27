@@ -313,6 +313,7 @@ test("release history distinguishes reservations from observed flags after a lat
 });
 
 const projectId = "01234567-89ab-4cde-8012-0123456789ab";
+const otherProject = "11234567-89ab-4cde-8012-0123456789ab";
 const cleanupDetail = async () => (await read(api, "&featureId=reader")).cleanup;
 
 async function mapSources(peer: ReturnType<typeof app>, sha: string) {
@@ -323,7 +324,7 @@ async function mapSources(peer: ReturnType<typeof app>, sha: string) {
   expect((await h.call("POST", "/api/distribution/import?repository=" + repository, { appId, platform, records })).status).toBe(200);
 }
 
-async function shipment({ mode = "live", second = false, ambiguous = false } = {}) {
+async function shipment({ mode = "live", second = false, ambiguous = false, page = false } = {}) {
   const apple = app(api, fixture.reserve.appId, "us");
   Object.assign(apple.config, { bundleId: fixture.reserve.bundleId, cleanup: { mode, projectId, scope: "ios" } });
   apple.live = apple.version = fixture.reserve.version;
@@ -340,10 +341,14 @@ async function shipment({ mode = "live", second = false, ambiguous = false } = {
   const { env, fetchApple } = applePeer(apps, () => h.clock.now());
   const created = new Map<string, Record<string, unknown>>();
   const tracker = { beforeSearch: async () => {}, unavailable: false, loseReply: false, writes: 0, searches: 0, hide: false };
-  await setup({ env: { ...env, BUILD_WORKFLOWS: JSON.stringify(trust), KANVIL_URL: "https://tracker.example", KANVIL_TOKEN: "synthetic", KANVIL_CLEANUP_TOKEN: "writer" }, async fetch(req) {
+  const url = "https://tracker.example";
+  const server = { ...env, KANVIL_URL: url, KANVIL_TOKEN: "synthetic", KANVIL_CLEANUP_TOKEN: "writer" };
+  await setup({ env: { ...(!page && server), BUILD_WORKFLOWS: JSON.stringify(trust) }, async fetch(req) {
     const url = new URL(req.url);
     if (url.origin !== "https://tracker.example") return fetchApple(url, { headers: req.headers, method: req.method });
-    if (url.pathname !== "/api/v1/projects/" + projectId + "/tickets") return new Response(null, { status: 404 });
+    if (url.pathname === "/api/v1/projects") return Response.json([{ id: projectId, name: "Reader" }, { id: otherProject, name: "Books" }]);
+    const project = [projectId, otherProject].find(id => url.pathname === "/api/v1/projects/" + id + "/tickets");
+    if (!project) return new Response(null, { status: 404 });
     if (req.method === "GET" && req.headers.get("authorization") === "Bearer synthetic") {
       tracker.searches++;
       await tracker.beforeSearch();
@@ -351,18 +356,23 @@ async function shipment({ mode = "live", second = false, ambiguous = false } = {
       const items = tracker.hide ? [] : [...created.values()].filter(t => String(t.description).includes(url.searchParams.get("q")!));
       return Response.json({ items, total: items.length });
     }
-    if (req.method !== "POST" || req.headers.get("authorization") !== "Bearer writer") return new Response(null, { status: 403 });
+    if (req.method !== "POST" || req.headers.get("authorization") !== (page ? "Bearer synthetic" : "Bearer writer")) return new Response(null, { status: 403 });
     tracker.writes++;
     const body = await req.json() as Record<string, string>;
     const id = body.requestId!;
     if (!id || id.length !== 36) return new Response(null, { status: 400 });
     const saved = created.get(id);
-    const ticket = { ...body, id: saved?.id ?? crypto.randomUUID(), projectId, key: saved?.key ?? "APP-" + (51 + created.size) };
+    const ticket = { ...body, id: saved?.id ?? crypto.randomUUID(), projectId: project, key: saved?.key ?? "APP-" + (51 + created.size) };
     if (created.has(id) && !Bun.deepEquals(created.get(id), ticket)) return new Response(null, { status: 409 });
     created.set(id, ticket);
     if (tracker.loseReply) throw new Error("lost response");
     return Response.json(ticket);
   } });
+  if (page) {
+    for (const [what, body] of [["apple", apple.key], ["kanvil", { url, token: "synthetic" }], ["tickets", { repository: api, projectId }]] as const) {
+      expect((await h.call("PUT", "/api/connections/" + what, body)).status).toBe(200);
+    }
+  }
   expect((await enroll()).status).toBe(200);
   expect((await decide("distribution", 1)).status).toBe(200);
   const sha = h.fake.head(api).sha;
@@ -475,6 +485,19 @@ test("a rollback suspends outstanding cleanup and rejects retirement from the de
   expect((await enroll(api, [feature], 6)).status).toBe(409);
 });
 
+test("a feature nobody outside the team ever had retires without a cleanup ticket", async () => {
+  await shipment();
+  expect((await decide("dev", 2)).status).toBe(200);
+  expect((await enroll(api, [], 3)).status).toBe(200);
+});
+
+test("a feature in a public product waits for its ticket even before Apple is read", async () => {
+  const { report } = await shipment();
+  expect((await report()).status).toBe(200);
+  expect(await cleanupDetail()).toBeNull();
+  expect((await enroll(api, [], 2)).status).toBe(409);
+});
+
 test("shadow shipments leave no tracker work for a later live worker", async () => {
   const { tracker, report, archive, apple } = await shipment({ mode: "shadow" });
   await report();
@@ -570,8 +593,8 @@ test("identical feature and build numbers in two apps keep separate tickets acro
   expect(first.ticket.url).not.toBe(second.ticket.url);
 });
 
-test("public TestFlight opens the one cleanup, before any App Store release", async () => {
-  const { tracker, report, apple } = await shipment();
+test("connected from the page alone, public TestFlight opens the one cleanup before any App Store release", async () => {
+  const { tracker, report, apple } = await shipment({ page: true });
   expect((await report()).status).toBe(200);
   // Internal testers have the build, and the group holds only one that Apple approved and nobody can install.
   Object.assign(apple, { state: "PREPARE_FOR_SUBMISSION", group: ["new"] });
@@ -579,14 +602,40 @@ test("public TestFlight opens the one cleanup, before any App Store release", as
   expect(await cleanupDetail()).toBeNull();
   apple.group = ["old"];
   h.clock.advance(16 * MINUTE);
+  tracker.unavailable = true;
   await h.tick();
-  const opened = { state: "outstanding", ticket: { key: "APP-51" }, evidence: { channel: "testflight", number: "41", availableAt: new Date(h.clock.now()).toISOString() } };
+  expect(await cleanupDetail()).toMatchObject({ state: "failed", problem: "Kanvil unavailable" });
+  const availableAt = new Date(h.clock.now()).toISOString();
+  // Its ticket has yet to open, so it opens in the project chosen since.
+  expect((await h.call("PUT", "/api/connections/tickets", { repository: api, projectId: otherProject })).status).toBe(200);
+  tracker.unavailable = false;
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  const opened = { state: "outstanding", ticket: { key: "APP-51", url: expect.stringContaining(otherProject) }, evidence: { channel: "testflight", number: "41", availableAt } };
   expect(await cleanupDetail()).toMatchObject(opened);
   apple.state = "READY_FOR_DISTRIBUTION";
   h.clock.advance(16 * MINUTE);
   await h.tick();
   expect(await cleanupDetail()).toMatchObject(opened);
   expect(tracker.writes).toBe(1);
+});
+
+test("a ticket Kanvil may have opened is settled where it was asked for, whatever project is chosen since", async () => {
+  const { tracker, report, apple, created } = await shipment({ page: true });
+  await report();
+  apple.group = ["old"];
+  tracker.loseReply = true;
+  await h.tick();
+  expect((await h.call("PUT", "/api/connections/tickets", { repository: api, projectId: otherProject })).status).toBe(200);
+  // Neither an outage nor a search that lags says it was not opened.
+  tracker.unavailable = true;
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  Object.assign(tracker, { unavailable: false, loseReply: false, hide: true });
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  expect(await cleanupDetail()).toMatchObject({ state: "outstanding", ticket: { url: expect.stringContaining(projectId) }, problem: null });
+  expect(created.size).toBe(1);
 });
 
 test("a source mapping with another commit stops the cleanup its receipt allows", async () => {

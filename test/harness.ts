@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp, type App } from "../src/app";
 import { loadConfig } from "../src/config";
-import { demoObserver, seedDemo } from "../src/demo";
+import { demoObserver, demoPeer, seedDemo } from "../src/demo";
 import { postgres } from "../src/database";
 import { Store } from "../src/store";
 import { FakeGitHub } from "../src/fake-github";
@@ -129,7 +129,7 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
   };
   const apps: App[] = [];
   const start = async (overrides: Record<string, string> = {}) => {
-    const app = await createApp({ demoObserver: opts.demo ? demoObserver : undefined, config: loadConfig({ ...env, ...overrides }), now, deadline: opts.realTime ? undefined : clock.deadline, log: new Logger((l) => logs.push(l), now), fetch: opts.fetch });
+    const app = await createApp({ demoObserver: opts.demo ? demoObserver : undefined, config: loadConfig({ ...env, ...overrides }), now, deadline: opts.realTime ? undefined : clock.deadline, log: new Logger((l) => logs.push(l), now), fetch: opts.fetch ?? (opts.demo ? demoPeer(fake) : undefined) });
     apps.push(app);
     return app;
   };

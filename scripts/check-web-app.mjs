@@ -4,6 +4,7 @@ import { trackReads, readsFinished } from "../test/browser-reads.mjs";
 import { checkAnswerAge } from "../test/answer-age.mjs";
 import { checkLiveRetry } from "../test/live-retry.mjs";
 import { checkReturnReads } from "../test/return-reads.mjs";
+import { checkConnections } from "../test/connections-page.mjs";
 import { checkWebhooksWorking } from "../test/webhooks-working.mjs";
 import { checkFlagHistory, checkFlagImport, checkFlags } from "../test/flag-page.mjs";
 import { checkDuo } from "./check-duo.mjs";
@@ -844,6 +845,7 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
       await page.screenshot({ path: `${out}/${engine}-${width}-run-detail.png`, fullPage: true });
       continue;
     }
+    if (path === "/connections") continue; // The `connections` case walks through it.
     if (path === "/webhook") {
       // The URL and secret to give GitHub, each with its copy button, whole on the narrowest screen.
       assert.equal(await page.locator("#w-hero .sub a").getAttribute("href"), "/runs?repository=example-org%2Fweb", `${engine} ${width}: the last delivery links its repository`);
@@ -1290,6 +1292,13 @@ cases.set("flag-import", ({ page, origin, engine }) => checkFlagImport(page, ori
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
     await page.screenshot({ path: `${out}/${engine}-${width}-flag-${state}.png` });
+  }
+}));
+cases.set("connections", ({ page, origin, h, engine, atRest }) => checkConnections(page, origin, h, async state => {
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    await atRest();
+    await page.screenshot({ path: `${out}/${engine}-${width}-connections-${state}.png` });
   }
 }));
 cases.set("flag-history", ({ page, origin }) => checkFlagHistory(page, origin));

@@ -16,6 +16,18 @@ const DAY = 24 * HOUR;
 export const demoObserver = { repository: DEMO_REPOSITORIES[2]!, appId: "100", platform: "IOS" as const,
   bundleId: "org.example.mobile", storefront: "us", groupId: "public", scope: "demo-mobile" };
 
+/** Apple and Kanvil as the demo's Connections page finds them, as slow as its GitHub. Anything else is the real network. */
+export const demoPeer = (fake: FakeGitHub) => (async (input, init) => {
+  const { host, pathname } = new URL(input instanceof Request ? input.url : input);
+  const apple = host === "api.appstoreconnect.apple.com";
+  if (!apple && host !== DEMO_KANVIL) return fetch(input, init);
+  await Bun.sleep(fake.latencyMs);
+  if (apple) return Response.json({ data: { id: pathname.split("/").at(-1), attributes: { bundleId: demoObserver.bundleId } } });
+  return new Headers(init?.headers).get("authorization") === "Bearer wrong" ? new Response(null, { status: 401 }) : Response.json(DEMO_PROJECTS);
+}) as typeof fetch;
+const DEMO_KANVIL = "kanvil.example.com";
+const DEMO_PROJECTS = [{ id: "00000000-0000-4000-8000-000000000001", name: "Mobile" }, { id: "00000000-0000-4000-8000-000000000002", name: "Website" }];
+
 /**
  * The demo world's side of the database, for a database with no schedules yet: schedules with a dispatch history,
  * and the Releases list. Together with `FakeGitHub.demo()` it gives every page each state it has to draw:
@@ -26,10 +38,11 @@ export const demoObserver = { repository: DEMO_REPOSITORIES[2]!, appId: "100", p
  *   three that deploy to staging and production (`web`, `site`, `cli`), and one whose saved view is three hours old
  *   and cannot be refreshed.
  * - Tokens: three, with narrow, release and read-only reach; one of them created a schedule.
+ * - Connections: App Store Connect reads the mobile app and Kanvil takes its cleanup tickets.
  * - Webhook: set up, its last delivery a job starting moments ago, with three of the events it needs missing in the App
  *   until five minutes in. Its first catch-up finds the one delivery that failed since the last.
  */
-export async function seedDemo({ store, source }: Pick<App, "store" | "source">, fake: FakeGitHub, now: number): Promise<void> {
+export async function seedDemo({ store, source, connect }: Pick<App, "store" | "source" | "connect">, fake: FakeGitHub, now: number): Promise<void> {
   const [api, web, mobile, site, , cli, worker] = DEMO_REPOSITORIES as [string, string, string, string, string, string, string];
   if ((await store.listSchedules()).length) {
     // Each start is a new fake GitHub, which what was saved from the last one does not stand for.
@@ -132,6 +145,10 @@ export async function seedDemo({ store, source }: Pick<App, "store" | "source">,
     await store.recordWorkflowStatus(claim.attemptId, outcome ? "completed" : "in_progress", outcome, at);
   };
 
+  await connect(() => ({
+    apple: { issuerId: "demo", keyId: "DEMO123456", privateKey: "demo" }, kanvil: { url: "https://" + DEMO_KANVIL, token: "demo-kanvil-token" },
+    tickets: { [mobile.toLowerCase()]: DEMO_PROJECTS[0]! },
+  }));
   const secret = randomBytes(32).toString("base64url");
   await store.setWebhookSecret(secret, now - 9 * DAY);
   await store.recordDelivery("workflow_job", web, now - 20_000);
