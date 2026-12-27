@@ -863,10 +863,24 @@ The UIKit client in `ios/Scheduler.xcodeproj` hosts one web view. Tabs stay moun
 
 Pocket ID sign-in opens the system authentication sheet. `GET /auth/oidc/login?native_challenge=...` binds the validated provider result to the phone's S256 challenge. The fixed app callback carries a single-use code, which the database keeps only as a hash. `POST /auth/native/exchange` accepts JSON with the code and verifier for one minute and sets the normal operator session cookie in WebKit. The operator-token form also works in the app.
 
-For a simulator run, start `bun ios/simulator-site.ts` and build with `SCHEDULER_HOST=localhost:<printed port>`. The loopback site uses sample repositories and a test identity provider. Run the native test with `SCHEDULER_TEST_DEVICE=<Duo UDID> bun ios/simulator-site.ts --test`. Each UI test starts with a fresh sample database. The suite exercises cold-start recovery, system sign-in, filters, native Back, pull-to-refresh and returning to a changed schedule after the app was backgrounded.
+### Native tests
+
+Run `bun run test:ios` on macOS for the fast test loop. It runs `swift test --package-path ios` without a simulator. Use `swift test --package-path ios --filter FilterSheetTests` to select one suite. Xcode compiles the same sources from `ios/Scheduler/Core` into the app.
+
+Use the loopback site for tests that require iOS. On a local Mac, use a leased Simlock Duo and its device set. With `SCHEDULER_TEST_DEVICE` set to the leased UDID and the lease environment exported, run one of these commands.
+
+```sh
+bun ios/simulator-site.ts --test SchedulerTests     # one app launch for UIKit and WebKit
+bun ios/simulator-site.ts --test SchedulerUITests   # system sign-in, app switching and real touch
+bun ios/simulator-site.ts --test                    # both bundles
+```
+
+A selector can also name a single test, such as `SchedulerTests/RailControlsTests/testReviewBadgesKeepTheSelectedController`. For a manual build, start `bun ios/simulator-site.ts` and set `SCHEDULER_HOST=localhost:<printed port>`. The site serves sample repositories and a test identity provider. Each UI journey starts with a fresh database.
 
 ### Native CI
 
-Pull requests run the Duo simulator when they change files under `ios/` (including native tests and the simulator site), the app icon under `design/Scheduler.icon/`, the rail bridge in `public/lib/duo.js`, or the iOS workflow itself. Changes to shared web controls, server sign-in, test fixtures or Bun dependencies alone run the regular CI checks on pull requests. The broader Duo integration check runs when those changes reach `main`.
+Pull requests that touch `ios/`, `design/Scheduler.icon/`, `public/lib/duo.js` or the iOS workflow run the Swift package tests on macOS and compile the app and both test bundles for a generic simulator destination. This path boots no simulator. Changes to shared web controls, server sign-in, fixtures or Bun dependencies alone run the regular PR checks.
+
+On the existing broader set of pushes to `main`, manual runs and release calls, the `build` job runs the Swift package and both bundles on a fresh Duo. Only the full job can provide the simulator result used by TestFlight. Linux checks the UI test inventory before either Mac job starts. Enable the same check before pushing with `git config core.hooksPath .githooks`.
 
 A release compares packaged app, project and icon inputs with the preceding release. When they change, the protected `testflight` job archives the release commit with the site's hostname from `SCHEDULER_IOS_HOST` and publishes through the shared Apple signing actions before tagging. Web-only releases ship to installed clients through the site.

@@ -1,5 +1,5 @@
 import XCTest
-@testable import Scheduler
+@testable import SchedulerCore
 
 final class FilterSheetTests: XCTestCase {
     typealias Option = FilterSheetState.Option

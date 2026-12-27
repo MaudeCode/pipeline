@@ -30,6 +30,12 @@ bun run dev                # http://localhost:8080, token demo-operator-token, r
 
 **Slow is the default.** A page that looks right against an instant GitHub has not been looked at. Judge loading, empty and error states at the 250 ms delay.
 
+### Native test layers
+
+- Start with `bun run test:ios` on macOS. Put logic in `ios/Scheduler/Core` and tests in `ios/Tests/SchedulerCoreTests`. SwiftPM and the app compile the same sources. Keep shipping code under `ios/Scheduler` so release input detection includes it.
+- Put UIKit, WebKit and controller wiring in `ios/HostedTests`, synchronized into SchedulerTests. Use the loopback runner with a Simlock lease and the selector `SchedulerTests`. For a failure, pass just `Target/Suite/testMethod` after `--test`.
+- Reserve `ios/SchedulerUITests` for the two real system journeys. Each method needs a boundary and reason in `.github/ui-tests.json`. Remove the entry when moving a test down. Run `bun scripts/check-ios-tests.ts` before pushing. Keep PRs simulator-free and reserve the `ios.yml: build` result for the full Duo run.
+
 ## Web UI: compose, then build
 
 `DESIGN.md` is the specification. Its **Component map** names the module and function for every piece of UI. Before writing markup, find the piece there and call it.
