@@ -53,6 +53,35 @@ export async function checkFlags(page, origin) {
   await page.locator("#d-edition").getByText("Read on flights", { exact: false }).first().waitFor();
 }
 
+/** An operator enrolls a repository from the page: pick it, review what its file adds, give a reason and confirm.
+ * @param {import("playwright-core").Page} page @param {string} origin @param {(state: string) => Promise<unknown>} shot */
+export async function checkFlagImport(page, origin, shot) {
+  await page.goto(origin + "/feature-flags");
+  await page.locator("#flag-list a", { hasText: "Reader mode" }).waitFor();
+  const start = page.locator("#flag-import-mount").getByRole("button", { name: "Import feature flags" });
+  // The filter panel has a Repository field of its own.
+  const dialog = page.locator("#ask");
+  const submit = page.locator("#ask-submit");
+  const pick = async (/** @type {string} */ repository) => {
+    await start.click();
+    await dialog.getByLabel("Repository", { exact: true }).selectOption(repository);
+    await submit.click();
+  };
+  await pick("example-org/api");
+  await page.getByText("No .github/feature-flags.json on the default branch").waitFor();
+  await start.click();
+  await dialog.getByLabel("Repository", { exact: true }).waitFor();
+  await shot("import-repository");
+  await page.keyboard.press("Escape");
+  await pick("example-org/web");
+  await dialog.getByLabel("Reason", { exact: true }).fill("Enroll the website");
+  await submit.click();
+  await dialog.getByText("One-page checkout").waitFor();
+  await shot("import-review");
+  await submit.click();
+  await page.locator("#flag-list a", { hasText: "One-page checkout" }).waitFor();
+}
+
 /** Back restores a non-default selection even when the current flag is excluded by the previous filters.
  * @param {import("playwright-core").Page} page @param {string} origin */
 export async function checkFlagHistory(page, origin) {

@@ -267,3 +267,19 @@ export function transition(update, nav) {
   ready.catch(() => {});
   finished.catch(() => {}).then(() => root.dataset.nav === nav && delete root.dataset.nav);
 }
+
+/**
+ * @typedef {{ value: string, label: string }} Choice
+ * @typedef {{ group: string, options: Choice[] }} ChoiceGroup
+ */
+
+/** A select's options, grouped ones under their heading. @param {(Choice | ChoiceGroup)[]} choices @returns {HTMLElement[]} */
+export function choiceOptions(choices) {
+  return choices.map((c) => {
+    if (!("group" in c)) return new Option(c.label, c.value);
+    const group = el("optgroup");
+    group.label = c.group;
+    group.append(...choiceOptions(c.options));
+    return group;
+  });
+}

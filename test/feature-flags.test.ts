@@ -114,6 +114,33 @@ test("the catalog distinguishes unenrolled, missing and inconsistent Git declara
   expect(await read(api, "&revision=1")).toMatchObject({ revision: 1, flags: [{ ...feature, retired: false }] });
 });
 
+test("an import preview names what the import will do, refuses what it refuses and writes nothing", async () => {
+  h = await harness();
+  const preview = async (headers?: Record<string, string>) => h.call("GET", `${path}/import?repository=${api}`, undefined, headers);
+  expect(await preview()).toMatchObject({ status: 422, body: { error: "No .github/feature-flags.json on the default branch" } });
+  const second = { ...feature, id: "notes", name: "Notes" };
+  const declare = (features: object[]) => {
+    const sha = h.fake.commit(api, "Declare flags");
+    h.fake.flagManifests.set(sha, JSON.stringify({ version: 1, features }));
+    return sha;
+  };
+  const sha = declare([feature, second]);
+  expect((await preview()).body).toEqual({ repository: api, revision: 0, sha, status: "unregistered", changes: [
+    { id: "reader", name: "Reader", change: "added" }, { id: "notes", name: "Notes", change: "added" },
+  ] });
+  expect(await read()).toMatchObject({ status: "unregistered", revision: 0 });
+  expect((await enroll(api, [feature, second])).status).toBe(200);
+  expect((await preview()).body).toMatchObject({ revision: 1, status: "current", changes: [] });
+  declare([{ ...feature, owner: "Library" }]);
+  expect((await preview()).body).toMatchObject({ status: "inconsistent", changes: [
+    { id: "reader", change: "changed" }, { id: "notes", change: "retired" },
+  ] });
+  await decide("hold", 1, "notes");
+  expect(await preview()).toMatchObject({ status: 409, body: { error: expect.stringContaining("notes") } });
+  const token = await h.call("POST", "/api/tokens", { name: "owner", permissions: { flagOwner: true }, repositories: [api] });
+  expect((await preview({ authorization: "Bearer " + token.body.secret })).status).toBe(403);
+});
+
 test("a repository decision changes only future build audiences and never changes another app", async () => {
   await setup();
   const second = { ...feature, id: "notes" };
