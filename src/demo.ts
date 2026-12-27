@@ -38,12 +38,13 @@ const DEMO_PROJECTS = [{ id: "00000000-0000-4000-8000-000000000001", name: "Mobi
  *   three that deploy to staging and production (`web`, `site`, `cli`), and one whose saved view is three hours old
  *   and cannot be refreshed.
  * - Tokens: three, with narrow, release and read-only reach; one of them created a schedule.
+ * - Feature Flags: the mobile app, with every state a flag has, and `docs`, whose declarations changed since the import.
  * - Connections: App Store Connect reads the mobile app and Kanvil takes its cleanup tickets.
  * - Webhook: set up, its last delivery a job starting moments ago, with three of the events it needs missing in the App
  *   until five minutes in. Its first catch-up finds the one delivery that failed since the last.
  */
 export async function seedDemo({ store, source, connect }: Pick<App, "store" | "source" | "connect">, fake: FakeGitHub, now: number): Promise<void> {
-  const [api, web, mobile, site, , cli, worker] = DEMO_REPOSITORIES as [string, string, string, string, string, string, string];
+  const [api, web, mobile, site, docs, cli, worker] = DEMO_REPOSITORIES as [string, string, string, string, string, string, string];
   if ((await store.listSchedules()).length) {
     // Each start is a new fake GitHub, which what was saved from the last one does not stand for.
     await saveStale();
@@ -68,6 +69,17 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
   catalog.flags.push({ ...catalog.flags[0]!, id: "legacy", name: "Classic layout", rationale: "Keep the previous layout during migration", activationTicket: "APP-8", retired: true });
   await store.appendFlags(mobile, catalog, { action: "import", sha, expectedRevision: 0, requestId: "demo", reason: "Enroll mobile",
     actor: "demo", authority: "operator", at: new Date(now - 26 * HOUR).toISOString(), before: null, after: sha });
+
+  // A second app, whose declarations have changed in Git since the import.
+  const docsSha = fake.head(docs).sha;
+  const earlier = JSON.parse(fake.flagManifests.get(docsSha)!);
+  earlier.features.pop();
+  const imported = JSON.stringify(earlier);
+  const { catalog: pages } = importFlags(null, { sha: docsSha, contents: imported, blob: blobSha(imported) });
+  if (!pages) throw new Error("Invalid demo feature flags");
+  pages.flags[0]!.availability = "distribution";
+  await store.appendFlags(docs, pages, { action: "import", sha: docsSha, expectedRevision: 0, requestId: "demo-docs", reason: "Enroll docs",
+    actor: "demo", authority: "operator", at: new Date(now - 50 * HOUR).toISOString(), before: null, after: docsSha });
 
   // The newest internal archive has a matching source record. The public and Store build was manual.
   const { appId, platform, bundleId } = demoObserver;
