@@ -104,6 +104,9 @@ const DELIVERIES_KEPT_MS = 3 * 24 * 60 * 60_000;
 const DELIVERY_PAGES = 10;
 /** Comment lines on the event stream, so neither Bun's idle timeout nor a proxy closes a quiet stream. */
 const HEARTBEAT_MS = 5_000;
+const PUBLIC_STREAMS = 32;
+const PUBLIC_STREAMS_PER_PEER = 4;
+const PUBLIC_STREAM_LIFETIME_MS = 5 * 60_000;
 const HISTORY_LIMIT = 100;
 /** How far back a history filtered by outcome looks. */
 const HISTORY_SCAN = 500;
@@ -1255,6 +1258,8 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   // Only scoped operator streams receive record identifiers. Public feeds get a refresh signal alone.
   type Stream = { tokenId: number | null; change(scoped: string, changes: Change[] | null): void; end(): void };
   const streams = new Set<Stream>();
+  // Bounded across all public names. Removing a stream also forgets its peer.
+  const publicPeers = new Map<Stream, string>();
   /** Whether the server is stopping, so a stream still being let in ends too. */
   let ended = false;
   /** The change log's entry open pages were last told up to. The log outlives this process, and so does what this says. */
@@ -1339,13 +1344,18 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     for (const s of streams) if (s.tokenId !== null && (tokenId === undefined || s.tokenId === tokenId)) s.end();
   }
 
-  async function events(req: Request, principal: Principal | { kind: "changelog"; repository: string }): Promise<Response> {
+  async function events(req: Request, principal: Principal | { kind: "changelog"; repository: string; peer: string }): Promise<Response> {
     const url = new URL(req.url);
     const scoped = principal.kind === "operator" && url.searchParams.get("scoped") === "1";
     // A browser that reconnects by itself sends the last `id` it got, with the address it first asked for.
     const since = entryOf(req.headers.get("last-event-id") ?? url.searchParams.get("since"));
-    let stream: Stream;
-    const body = await inStep(async () => {
+    let end: (() => void) | undefined;
+    const open = async () => {
+      if (principal.kind === "changelog") {
+        let fromPeer = 0;
+        for (const peer of publicPeers.values()) if (peer === principal.peer) fromPeer++;
+        if (publicPeers.size >= PUBLIC_STREAMS || fromPeer >= PUBLIC_STREAMS_PER_PEER) return null;
+      }
       const changes = forPages(scoped && since !== null ? await store.changesBetween(since, published) : null);
       const sync = scoped && { revision: revision(), ...(changes && { changes }), webhooks: await webhooksWork(), ...(await reviewBadge()) };
       return new ReadableStream<Uint8Array>({
@@ -1359,8 +1369,9 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
           };
           const event = (name: string, data: unknown) => `event: ${name}\n${scoped ? `id: ${revision()}\n` : ""}data: ${data}\n\n`;
           const refresh = event("refresh", "{}");
-          const heartbeat = setInterval(() => send(": ping\n\n"), HEARTBEAT_MS);
-          stream = {
+          let heartbeat: ReturnType<typeof setInterval> | undefined;
+          let expiry: ReturnType<typeof setTimeout> | undefined;
+          const stream: Stream = {
             tokenId: principal.kind === "token" ? principal.token.id : null,
             change: (data, changes) => {
               if (principal.kind === "changelog") {
@@ -1368,8 +1379,11 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
               } else if (scoped || !changes || changes.length) send(event("change", scoped ? data : published));
             },
             end: () => {
-              clearInterval(heartbeat);
               if (!streams.delete(stream)) return;
+              publicPeers.delete(stream);
+              clearInterval(heartbeat);
+              clearTimeout(expiry);
+              req.signal.removeEventListener("abort", stream.end);
               try {
                 controller.close();
               } catch {
@@ -1377,26 +1391,36 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
               }
             },
           };
+          end = stream.end;
           streams.add(stream);
-          req.signal.addEventListener("abort", () => stream.end());
+          if (principal.kind === "changelog") {
+            publicPeers.set(stream, principal.peer);
+            expiry = setTimeout(stream.end, PUBLIC_STREAM_LIFETIME_MS);
+          }
+          heartbeat = setInterval(() => send(": ping\n\n"), HEARTBEAT_MS);
+          req.signal.addEventListener("abort", stream.end);
           send("retry: 3000\n\n" + (principal.kind === "changelog" ? refresh : sync ? event("sync", JSON.stringify(sync)) : ""));
           if (ended || req.signal.aborted) stream.end();
         },
-        cancel: () => stream.end(),
+        cancel: () => end?.(),
       });
-    });
-    // A token changed after it was judged and before its stream was there to end is judged again.
-    if (principal.kind === "token") {
-      try {
+    };
+    try {
+      // A public stream starts with an unconditional refresh. Admit it synchronously
+      // so even refused connections never queue behind a change-log read.
+      const body = await (principal.kind === "changelog" ? open() : inStep(open));
+      if (!body) return json({ error: "Too many connections" }, 429, { "Cache-Control": "no-store", "Retry-After": "30" });
+      // A token changed after it was judged and before its stream was there to end is judged again.
+      if (principal.kind === "token") {
         const again = await auth.authenticate(req);
         if (!again) throw new HttpError(401, { error: "Authentication required" });
         authorize(again, "read");
-      } catch (err) {
-        stream!.end();
-        throw err;
       }
+      return new Response(body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
+    } catch (err) {
+      end?.();
+      throw err;
     }
-    return new Response(body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
   }
 
   // Deliveries are hints. One worker acts on them: it checks linked runs, keeping at most one follow-up per run, and
@@ -2361,7 +2385,8 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     }
   }
 
-  async function route(req: Request): Promise<Response> {
+  type PeerServer = Pick<Bun.Server<unknown>, "requestIP">;
+  async function route(req: Request, server?: PeerServer): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
     const method = req.method;
@@ -2371,7 +2396,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       const app = config.apple.find(a => a.changelog && path === "/changelog/v1/" + a.changelog + (stream ? "/events" : ""));
       if (!app || method !== "GET") return json({ error: "Not found" }, 404, { "Cache-Control": "no-store" });
       try {
-        if (stream) return await events(req, { kind: "changelog", repository: app.repository });
+        if (stream) return await events(req, { kind: "changelog", repository: app.repository, peer: server?.requestIP(req)?.address || "unknown" });
         const feed = changelogView(app, await store.notePublications(app.scope, true));
         const { bytes, etag } = representation(encoder.encode(JSON.stringify(feed)));
         return conditional(req, bytes, new Headers({ "Content-Type": "application/json", "Cache-Control": "public, no-cache", ETag: etag }));
@@ -2534,10 +2559,10 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
    * here but not `fetch`, so they log no request line of their own. They need the `publish` here: a legacy
    * MCP client's response is a stream that `fetch` gets back before the tool has run.
    */
-  async function respond(req: Request): Promise<Response> {
+  async function respond(req: Request, server?: PeerServer): Promise<Response> {
     let res: Response;
     try {
-      res = await route(req);
+      res = await route(req, server);
     } catch (err) {
       const signedInPage = req.method === "GET" && PAGES[new URL(req.url).pathname];
       if (err instanceof ProviderUnavailable) err = new HttpError(503, { error: err.message });
@@ -2560,11 +2585,11 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   await store.listen((revision) => void publish([], revision).catch((err) => log.error("Reading the change log failed", { error: err })));
   await publish();
 
-  async function fetch(req: Request): Promise<Response> {
+  async function fetch(req: Request, server?: PeerServer): Promise<Response> {
     const started = performance.now();
     const path = new URL(req.url).pathname;
     const arrivedAt = revision();
-    const res = await respond(req);
+    const res = await respond(req, server);
     // Anything a signed-in browser asks for keeps its session going: a page, or the requests an open page makes.
     // Not when this response already sets the session (signing in or out), which must stand.
     if (!path.startsWith("/changelog/") && !STATIC.has(path.match(VERSIONED)?.[2] ?? path) && !res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))) {
