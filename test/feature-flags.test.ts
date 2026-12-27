@@ -430,6 +430,30 @@ test("Store cleanup uses only the included numbered product and survives a lost 
   expect(tracker.writes).toBe(2);
 });
 
+test("a trusted run saves the notes of its own reservation and of no other build", async () => {
+  const { report } = await shipment();
+  const send = (body: object, headers: Record<string, string>) => h.call("POST", builds + "notes", body, headers);
+  const own = await workflow(41, "release.yml");
+  const before = await h.call("GET", builds + "notes", undefined, own);
+  expect(before.body).toMatchObject({ revision: 0, edit: null, beta: null });
+  const entries = [{ sourceId: "reader-intro", featureId: "reader", summary: "Read offline", approved: true }];
+  const notes = { snapshotId: before.body.snapshotId, entries, expectedRevision: 0, requestId: "run-41", reason: "Reviewed notes" };
+  // The run is the one GitHub signed for, whatever the body names.
+  const other = await workflow(42, "release.yml");
+  expect((await send({ ...notes, runId: "41" }, other)).status).toBe(404);
+  expect((await send(notes, await workflow(41, "nightly.yml"))).status).toBe(409);
+  expect((await send(notes, {})).status).toBe(401);
+  const saved = await send(notes, own);
+  expect(saved.body).toMatchObject({ revision: 1, audit: { actor: "workflow:41", runId: "41" } });
+  expect((await send(notes, own)).body).toEqual(saved.body);
+  expect((await h.call("GET", builds + "notes", undefined, own)).body.beta.delta).toMatchObject([{ text: "Read offline" }]);
+  // Once people have the build, its notes stand.
+  await report();
+  await h.tick();
+  expect((await h.call("GET", builds + "notes/history", undefined, own)).body.publications).toContainEqual(expect.objectContaining({ channel: "store", number: "41" }));
+  expect((await send({ ...notes, expectedRevision: 1, requestId: "late" }, own)).status).toBe(409);
+});
+
 test("a rollback suspends outstanding cleanup and rejects retirement from the default branch", async () => {
   const { tracker, report } = await shipment();
   await report();
