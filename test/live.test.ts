@@ -1,24 +1,20 @@
 import { pages } from "./assets";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { CHANGES_KEPT } from "../src/store";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, TEST_ORIGIN, within, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-let pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined;
 afterEach(async () => {
   await reader?.cancel();
-  reader = pending = undefined;
+  reader = undefined;
   await h?.cleanup();
 });
 
 const decoder = new TextDecoder();
-/** The next chunk on the stream, or "timeout" when nothing arrives in time (the read stays pending for the next call). */
+/** A read started before a quiet tick must still be pending once that tick has published. */
 async function next(): Promise<string> {
-  pending ??= reader!.read();
-  const chunk = await Promise.race([pending, Bun.sleep(500).then(() => null)]);
-  if (!chunk) return "timeout";
-  pending = undefined;
+  const chunk = await within(reader!.read(), "the next event stream chunk");
   return decoder.decode(chunk.value);
 }
 
@@ -468,15 +464,16 @@ test("an open event stream is told about API writes and scheduler ticks that cha
   await h.createSchedule({ cron: "* * * * *" });
   expect(await next()).toStartWith("event: change\n");
 
+  const change = next();
   await h.tick(); // nothing is due yet
   h.clock.advance(10_000);
   await h.tick(); // nor ten seconds on: a tick with nothing to do writes nothing
   await h.call("GET", "/api/schedules");
-  expect(await next()).toBe("timeout");
+  expect(Bun.peek.status(change)).toBe("pending");
 
   h.clock.advance(MINUTE);
   await h.tick(); // the minute's occurrence is dispatched
-  expect(await next()).toStartWith("event: change\n");
+  expect(await change).toStartWith("event: change\n");
 });
 
 test("an open event stream learns of a token's new last-used time at the next tick", async () => {
@@ -485,13 +482,14 @@ test("an open event stream learns of a token's new last-used time at the next ti
   const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
   reader = res.body!.getReader();
   await next(); // the retry line
+  const change = next();
 
   await h.tick();
-  expect(await next()).toBe("timeout");
+  expect(Bun.peek.status(change)).toBe("pending");
 
   await h.call("GET", "/api/meta", undefined, { authorization: `Bearer ${created.body.secret}` });
   await h.tick();
-  expect(await next()).toStartWith("event: change\n");
+  expect(await change).toStartWith("event: change\n");
 });
 
 test("the event stream requires the operator credential", async () => {

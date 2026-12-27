@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
-import { deliver } from "./harness";
+import { deliver, within } from "./harness";
 
 const RUNS = "example-org/api";
 const RELEASES = "acme-labs/cli";
-/** Numbers the changes across every call. The server embeds its last answer in the next page, so a repeated one would show before it is read. */
-let changes = 0;
-
 /**
  * Someone comes back to an open tab after GitHub delivered something. The page reads once when that read is as new as
  * the event stream it reopened, and again when it is not.
  * @param {import("playwright-core").BrowserContext} signedIn @param {string} origin
  * @param {import("./harness").Harness} h @param {Record<string, unknown> & { id: number }} schedule One with a dispatch, for the pages that name it. */
 export async function checkReturnReads(signedIn, origin, h, schedule) {
+  let changes = 0; // A repeated name would show from the embedded answer before the read.
   // Pages of one context share its clock, and this one's is stopped.
   const context = await /** @type {import("playwright-core").Browser} */ (signedIn.browser()).newContext({ storageState: await signedIn.storageState() });
   const delivery = async (/** @type {string} */ repository, /** @type {number} */ run) =>
@@ -195,7 +193,7 @@ export async function checkReturnReads(signedIn, origin, h, schedule) {
     await delivery("example-org/web", 1); // the demo's last delivery, which the Webhook page names
     await h.call("PUT", `/api/release-repositories?repository=${RELEASES}`, { patchAfterDays: null });
     await h.call("PUT", `/api/schedules/${schedule.id}`, schedule);
-    // The server reads what these deliveries marked a moment later, then tells every page. The next check opens its own after that.
-    for (const end = Date.now() + 10_000; (await h.app.store.markedAnswers(h.app.source)).length && Date.now() < end; ) await Bun.sleep(50);
+    await within(h.app.drain(), "return-visit deliveries to finish refreshing marked answers", 10_000);
+    assert.deepEqual(await h.app.store.markedAnswers(h.app.source), [], "return-visit deliveries left stale answers");
   }
 }

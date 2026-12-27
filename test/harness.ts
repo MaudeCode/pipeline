@@ -34,6 +34,19 @@ export async function emptyDatabase() {
   return { url: Object.assign(new URL(POSTGRES!), { pathname: `/${name}` }).href, drop: () => onServer(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`) };
 }
 
+/** Fail a missing signal at its source, even if the test has stopped the application's timers. */
+export async function within<T>(signal: Promise<T>, waitingFor: string, ms = 4_000): Promise<T> {
+  const deadline = AbortSignal.timeout(ms);
+  const expired = Promise.withResolvers<never>();
+  const fail = () => expired.reject(new Error(`Timed out waiting for ${waitingFor}`));
+  deadline.addEventListener("abort", fail);
+  try {
+    return await Promise.race([signal, expired.promise]);
+  } finally {
+    deadline.removeEventListener("abort", fail);
+  }
+}
+
 /** Deterministic clock shared by the app and the fake GitHub API. */
 export class Clock {
   t: number;

@@ -123,6 +123,16 @@ export class FakeGitHub {
   private activeRequests = 0;
   /** While true, log downloads hang until the client gives up. */
   holdLogs = false;
+  /** Stop all requests before handling them, including concurrent reads on a return visit. */
+  private paused?: Promise<void>;
+  holdAnswers() {
+    const gate = Promise.withResolvers<void>();
+    this.paused = gate.promise;
+    return () => {
+      this.paused = undefined;
+      gate.resolve();
+    };
+  }
   /** Delay a captured response independently of later requests, for out-of-order delivery. */
   holdNext(path: string) {
     const captured = Promise.withResolvers<void>();
@@ -672,6 +682,7 @@ export class FakeGitHub {
 
   private async handle(req: Request): Promise<Response> {
     if (this.latencyMs) await Bun.sleep(this.latencyMs);
+    if (this.paused) await this.paused;
     const url = new URL(req.url);
     const path = url.pathname;
     this.requests.push(`${req.method} ${path}`);

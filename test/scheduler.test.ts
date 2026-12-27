@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { GitHubClient } from "../src/github";
-import { MINUTE, REPOS, harness, type Harness } from "./harness";
+import { MINUTE, REPOS, harness, within, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -103,10 +103,17 @@ test("a due dispatch takes the next free GitHub slot ahead of queued list reads"
     const offset = h.fake.requests.length;
     const dispatch = spyOn(GitHubClient.prototype, "dispatch");
     const due = h.tick();
-    while (!dispatch.mock.calls.length) await Bun.sleep(1);
-    dispatch.mockRestore();
-    // Let the credential cache hits settle before handing the slot back.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    const queued = Promise.withResolvers<void>();
+    // Observe dispatch after its warm credential promises have run, before freeing a slot.
+    const check = setInterval(() => {
+      if (dispatch.mock.calls.length) queued.resolve();
+    }, 10);
+    try {
+      await within(queued.promise, "the due dispatch to queue");
+    } finally {
+      clearInterval(check);
+      dispatch.mockRestore();
+    }
     holds[0]!.release();
     await due;
     expect(h.fake.requests[offset]).toBe(`POST /repos/${repositories[0]}/actions/workflows/nightly.yml/dispatches`);

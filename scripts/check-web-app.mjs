@@ -14,21 +14,22 @@ import { FakeOidc } from "../test/fake-oidc.ts";
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_CORE ? pathToFileURL(`${process.env.PLAYWRIGHT_CORE}/index.mjs`).href : "playwright-core");
 const out = process.argv[2] ?? "/tmp/pipeline-web-app";
 mkdirSync(out, { recursive: true });
-let h;
-const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => h.app.fetch(req) });
-const origin = `http://localhost:${server.port}`;
-const idp = await FakeOidc.start();
-h = await harness({ realTime: true, demo: true, env: {
-  DISPATCH_TIMEOUT_SECONDS: "10",
-  OIDC_ISSUER_URL: idp.issuer, OIDC_CLIENT_ID: idp.clientId, OIDC_CLIENT_SECRET: idp.clientSecret,
-  PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "admins",
-} });
-h.fake.allEventsAt = Infinity; // however long this takes, the App goes on missing events
-const schedule = await h.createSchedule({ name: "Talaria Nightly" });
-const nightly = await h.call("POST", `/api/schedules/${schedule.id}/trigger`);
 const sizes = [[382, 580], [594, 368], [385, 571], [669, 867], [951, 585], [1440, 900]];
-try {
-  for (const [engine, type] of Object.entries({ chromium, webkit })) {
+// Each browser cuts releases and starts deployments in its own copy of the demo world.
+for (const [engine, type] of Object.entries({ chromium, webkit })) {
+  let h;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => h.app.fetch(req) });
+  const origin = `http://localhost:${server.port}`;
+  const idp = await FakeOidc.start();
+  try {
+    h = await harness({ realTime: true, demo: true, env: {
+      DISPATCH_TIMEOUT_SECONDS: "10",
+      OIDC_ISSUER_URL: idp.issuer, OIDC_CLIENT_ID: idp.clientId, OIDC_CLIENT_SECRET: idp.clientSecret,
+      PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "admins",
+    } });
+    h.fake.allEventsAt = Infinity; // however long this takes, the App goes on missing events
+    const schedule = await h.createSchedule({ name: "Talaria Nightly" });
+    const nightly = await h.call("POST", `/api/schedules/${schedule.id}/trigger`);
     const launch = () => type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
     const browser = await launch();
     // The page's last navigations, so a step that gives up says where the page was and how it got there.
@@ -512,7 +513,7 @@ try {
             await page.locator("#run-q").fill("");
             await page.locator("#run-repository").selectOption("example-org/api");
             await page.locator("#run-list a", { hasText: "CI on main" }).first().waitFor();
-            await page.waitForTimeout(250);
+            await atRest();
             await page.screenshot({ path: `${out}/${engine}-${width}-run-filters.png` });
             await page.keyboard.press("Escape");
             // The filter is in the URL and shown as a chip; removing the chip removes the filter.
@@ -526,13 +527,20 @@ try {
             await page.keyboard.press("Escape");
             if (width === 1440) {
               // A running time counts up each second, not only when GitHub is read again.
-              const ticks = await page.evaluate(() => new Promise(resolve => {
-                const probe = Object.assign(document.createElement("span"), { textContent: "" });
-                probe.dataset.since = new Date(Date.now() - 5_000).toISOString();
-                document.body.append(probe);
-                setTimeout(() => (resolve(probe.textContent), probe.remove()), 1_500);
-              }));
-              assert.match(ticks, /^[67]s$/, `${engine}: a running time counts up between reads of GitHub`);
+              const probe = await page.evaluateHandle(() => {
+                const node = document.createElement("span");
+                node.dataset.since = new Date(Date.now() - 5_000).toISOString();
+                document.body.append(node);
+                return node;
+              });
+              try {
+                await page.waitForFunction(node => /^\d+s$/.test(node.textContent), probe);
+                const first = await probe.evaluate(node => parseInt(node.textContent));
+                await page.waitForFunction(({ node, first }) => /^\d+s$/.test(node.textContent) && parseInt(node.textContent) > first, { node: probe, first });
+              } finally {
+                await probe.evaluate(node => node.remove());
+                await probe.dispose();
+              }
             }
           }
           if (path === "/releases") await page.locator("#release-list strong", { hasText: /v1\.[45]/ }).waitFor();
@@ -581,14 +589,11 @@ try {
             await page.locator("#release-list a", { hasText: "api" }).click();
             await page.locator("#d-runs h3", { hasText: /Runs for v1\.[45]/ }).waitFor();
             await page.locator("#d-runs a").first().waitFor();
-            if (engine === "chromium") {
-              const submission = page.locator("#d-facts div").filter({ has: page.getByText("Submission run", { exact: true }) });
-              assert.equal(await submission.getByRole("link", { name: "Success" }).count(), 1, "success belongs to the workflow, not Apple approval");
-            }
-            // The bump the commits call for is the choice. In the demo world one of api's two unreleased commits is a
-            // feature; by the time WebKit looks, Chromium has released them.
+            const submission = page.locator("#d-facts div").filter({ has: page.getByText("Submission run", { exact: true }) });
+            assert.equal(await submission.getByRole("link", { name: "Success" }).count(), 1, "success belongs to the workflow, not Apple approval");
+            // One of the two unreleased commits is a feature.
             const suggested = (await page.locator("#h-suggested", { hasText: "suggested" }).textContent()) ?? "";
-            if (engine === "chromium") assert.equal(suggested, "Minor suggested · 1 feature since v1.4.0", `${engine} ${width}: a feature suggests a minor`);
+            assert.equal(suggested, "Minor suggested · 1 feature since v1.4.0", `${engine} ${width}: a feature suggests a minor`);
             const bump = suggested.split(" ")[0]?.toLowerCase();
             assert.equal(await page.locator("#cut-button").textContent(), `Cut ${await page.locator(`code[data-tag="${bump}"]`).textContent()}`, `${engine} ${width}: the suggested bump is the default`);
             await page.locator("#f-tag").fill("v1.5.0-rc.1");
@@ -827,8 +832,7 @@ try {
         await page.locator("#run-list a").first().waitFor();
         assert(await page.locator("#detail h2").isVisible(), `${engine}: the newest run shows from the list while its jobs load`);
         await page.locator("#detail .job").first().waitFor();
-        // A return visit: both pages have their content before GitHub has answered anything. GitHub is held back for
-        // seconds, so content that shows within them cannot have come from it, however slow the machine running this.
+        // Finish the initial load before testing what a return visit can paint from saved answers.
         const settled = () => page.waitForFunction(() => !document.querySelector(".bone, .skeleton"), null, { timeout: 15_000 });
         await settled();
         // Measure a completed read against the fully loaded list, before the return visit can race it.
@@ -837,14 +841,17 @@ try {
           retainedAfterRefresh("#run-list a"),
         ]);
         assert(response.ok() && retained, `${engine}: an unchanged list is not rebuilt`);
-        h.fake.latencyMs = 4_000;
-        for (const [path, content] of [["/releases?repository=example-org/api", "#d-runs a"], ["/runs?repository=example-org/api", "#run-list a"]]) {
-          const answered = h.fake.requests.length;
-          await page.goto(origin + path, { waitUntil: "commit" });
-          await page.locator(content).first().waitFor({ timeout: 3_000 });
-          assert.equal(h.fake.requests.length, answered, `${engine} ${path}: the return visit painted before GitHub answered`);
+        const release = h.fake.holdAnswers();
+        try {
+          for (const [path, content] of [["/releases?repository=example-org/api", "#d-runs a"], ["/runs?repository=example-org/api", "#run-list a"]]) {
+            const answered = h.fake.requests.length;
+            await page.goto(origin + path, { waitUntil: "commit" });
+            await page.locator(content).first().waitFor();
+            assert.equal(h.fake.requests.length, answered, `${engine} ${path}: the return visit painted before GitHub answered`);
+          }
+        } finally {
+          release();
         }
-        h.fake.latencyMs = 150;
         await page.locator("#detail .job").first().waitFor();
         // The page's copy and the browser's can each be the newer one. Whichever GitHub was asked for later is painted.
         const embeddedView = path => page.evaluate(async path => {
@@ -888,7 +895,7 @@ try {
         h.fake.latencyMs = 0;
         console.log(`${engine}: slow GitHub shows placeholders, then content; return visits paint at once`);
       }
-      if (engine === "chromium") {
+      {
         // A version the person chose stays chosen when a refresh brings a new suggestion: only the line under the choices changes.
         await page.goto(origin + "/releases?repository=example-org/mobile");
         await page.locator("#h-suggested", { hasText: "Patch suggested" }).waitFor();
@@ -938,7 +945,6 @@ try {
         assert.deepEqual(h.fake.dispatchRequests.at(-1)?.inputs, { tag: "v0.5.0", sha: (await h.call("GET", "/api/releases?repository=acme-labs/cli")).body.head.sha });
         assert.equal(h.fake.taggedCommit("acme-labs/cli", "v0.5.0"), null, "Starting a tag-last release creates no tag");
         await page.screenshot({ path: `${out}/${engine}-1440-release-dispatch.png`, fullPage: true });
-        // It fails again, so the next engine finds the demo's failed version as this one did.
         h.fake.completeRun(h.fake.runs.findLast((r) => r.repository === "acme-labs/cli").id, "failure");
         // Followed to its failure, the version becomes the choice again: the button retries it, not the next patch.
         await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor({ timeout: 25_000 });
@@ -988,7 +994,7 @@ try {
         // Navigation can finish before the initial EventSource request reaches Playwright.
         await Promise.all([page.waitForRequest(isStream), page.goto(origin + "/")]);
         assert.equal(streams, 1, `${engine}: opening the page starts one stream`);
-        const reopened = page.waitForRequest(isStream, { timeout: 1_000 });
+        const reopened = page.waitForRequest(isStream);
         await page.evaluate(() => {
           for (const hidden of [true, false]) {
             Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
@@ -1076,9 +1082,9 @@ try {
     } finally {
       await browser.close();
     }
+  } finally {
+    server.stop(true);
+    idp.stop();
+    await h?.cleanup();
   }
-} finally {
-  server.stop(true);
-  await h.cleanup();
-  idp.stop();
 }

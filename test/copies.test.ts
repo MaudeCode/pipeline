@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import type { App } from "../src/app";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, REBUILD_RELEASE, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeWorkflow } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, onServer, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, onServer, TEST_ORIGIN, within, type Harness } from "./harness";
 
 let h: Harness | undefined;
 let db: SQL | undefined;
@@ -274,6 +274,22 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     });
     return { a, b, sha: sha! };
   }
+  /** Observe the losing copy's actual attempt to acquire the turn while GitHub holds the winner. */
+  function waitingForTurn(copy: App) {
+    const { store } = copy;
+    const take = store.takeTurn;
+    const waiting = Promise.withResolvers<void>();
+    store.takeTurn = async (...args) => {
+      const taken = await take.apply(store, args);
+      if (!taken) {
+        store.takeTurn = take;
+        waiting.resolve();
+      }
+      return taken;
+    };
+    return waiting.promise;
+  }
+
   const cut = (copy: App, tag: string, repository = api) => ask(copy, "POST", "/api/releases", { repository, tag, sha: h!.fake.head(repository).sha });
   const started = (repository = api) => h!.fake.dispatchRequests.filter((d) => d.repository === repository).map((d) => d.inputs.tag);
   const workflowDispatches = (workflow: string, repository = api) => `/repos/${repository}/actions/workflows/${workflow}/dispatches`;
@@ -291,11 +307,13 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     // The run is not listed until later, so only the copies' own record tells of it.
     h!.fake.runListLagMs = 10_000;
     const hold = h!.fake.holdNext(workflowDispatches(workflow));
+    const waiting = Promise.race([waitingForTurn(a), waitingForTurn(b)]);
     const both = [a, b].map((copy) => ask(copy, "POST", `/api/releases${path}`, { repository: api, sha, ...fields }));
-    await hold.captured;
-    // Time for the other to look, find nothing and dispatch as well, if it did not wait.
-    await Bun.sleep(300);
-    hold.release();
+    try {
+      await within(Promise.all([hold.captured, waiting]), "one dispatch and one competing start");
+    } finally {
+      hold.release();
+    }
     const answers = (await Promise.all(both)).sort((x, y) => Number(y.status === 202) - Number(x.status === 202));
     expect(h!.fake.dispatchRequests).toHaveLength(1);
     expect(answers.map((x) => x.status)).toEqual([202, second]);
@@ -320,11 +338,15 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     const hold = h!.fake.holdNext(workflowDispatches("release.yml"));
     const one = cut(a, "v1.1.0");
     await hold.captured;
+    const waiting = waitingForTurn(b);
     const two = cut(b, "v1.1.0");
-    // However late it began to wait, it gives up.
-    while ((await Promise.race([two, Bun.sleep(20)])) === undefined) await advance(5_000);
-    expect(await two).toEqual({ status: 503, body: { error: expect.stringContaining("Retrying is safe") } });
-    hold.release();
+    try {
+      await within(waiting, "the second copy to start waiting");
+      await advance(30_000);
+      expect(await two).toEqual({ status: 503, body: { error: expect.stringContaining("Retrying is safe") } });
+    } finally {
+      hold.release();
+    }
     expect([(await one).status, (await cut(b, "v1.1.0")).status, started()]).toEqual([202, 200, ["v1.1.0"]]);
   });
 
@@ -396,9 +418,13 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     const hold = h!.fake.holdNext(workflowDispatches("release.yml"));
     const patching = tick(a);
     await hold.captured;
+    const waiting = waitingForTurn(b);
     const cutting = cut(b, "v1.0.1");
-    await Bun.sleep(300);
-    hold.release();
+    try {
+      await within(waiting, "the manual cut to contend with the automatic patch");
+    } finally {
+      hold.release();
+    }
     await patching;
     expect([(await cutting).status, started()]).toEqual([200, ["v1.0.1"]]);
   });

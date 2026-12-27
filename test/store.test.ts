@@ -8,6 +8,8 @@ afterEach(() => h?.cleanup());
 test("a write made during a transaction that rolls back is kept, and only it is logged", async () => {
   h = await harness();
   const { store } = h.app;
+  const now = h.clock.now();
+  await store.insertSession("kept", "old", now + MINUTE, now);
   const before = await store.revision();
   const wrote = Promise.withResolvers<void>();
   const fail = Promise.withResolvers<never>();
@@ -17,14 +19,12 @@ test("a write made during a transaction that rolls back is kept, and only it is 
     await fail.promise;
   });
   await wrote.promise;
-  // One is a single statement, the other a transaction of its own.
-  const kept = Promise.all([store.insertSession("kept", "{}", h.clock.now() + MINUTE, h.clock.now()), store.addReleaseRepository(REPOS[1], h.clock.now())]);
-  // Were they not to wait, they would be done by now, inside the other's transaction.
-  await Promise.race([kept, Bun.sleep(20)]);
+  // Queue the write itself before rollback. Inserting a session would first await expired-session cleanup.
+  const kept = Promise.all([store.updateSessionIdentity("kept", "new", now), store.addReleaseRepository(REPOS[1], now)]);
   fail.reject(new Error("rolled back"));
   await expect(undone).rejects.toThrow("rolled back");
   await kept;
-  expect(await store.getSession("kept", h.clock.now())).toBe("{}");
+  expect(await store.getSession("kept", now)).toBe("new");
   expect(await store.listReleaseRepositories()).toEqual([REPOS[1]]);
   expect(await store.changesBetween(before, await store.revision())).toEqual([{ resource: "releases", repository: REPOS[1] }]);
 });

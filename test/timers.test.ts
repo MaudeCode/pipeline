@@ -1,10 +1,14 @@
 import { browserGlobals } from "./browser-globals";
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { tick } from "../public/ui/elements.js";
 
+const now = Date.parse("2026-11-02T12:00:00Z");
+afterEach(() => setSystemTime());
+
 test("duration ticks stop on idle or hidden pages and resume with the current time", () => {
+  setSystemTime(now);
   const timers = new Map<number, () => void>();
-  const duration = { dataset: { since: new Date(Date.now() - 75_000).toISOString() }, textContent: "", isConnected: true };
+  const duration = { dataset: { since: new Date(now - 75_000).toISOString() }, textContent: "", isConnected: true };
   const page = Object.assign(new EventTarget(), {
     hidden: false, body: {},
     querySelectorAll: (selector: string) => selector === "[data-since]" && duration.isConnected ? [duration] : [],
@@ -20,7 +24,7 @@ test("duration ticks stop on idle or hidden pages and resume with the current ti
   page.hidden = true;
   page.dispatchEvent(new Event("visibilitychange"));
   expect(timers.size).toBe(0);
-  duration.dataset.since = new Date(Date.now() - 185_000).toISOString();
+  setSystemTime(now + 110_000);
   page.hidden = false;
   page.dispatchEvent(new Event("visibilitychange"));
   expect(duration.textContent).toContain("3m");

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { Fault } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, harness, onServer, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, harness, onServer, within, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -162,19 +162,28 @@ async function startService(env: Record<string, string> = {}) {
   });
   const reader = proc.stdout.getReader();
   let out = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) throw new Error(`service exited: ${out}`);
-    out += new TextDecoder().decode(value);
-    const url = out.match(/"url":"(http:\/\/127\.0\.0\.1:\d+)"/)?.[1];
-    if (url) return { proc, url };
+  async function logged(pattern: RegExp) {
+    for (;;) {
+      const match = out.match(pattern);
+      if (match) return match;
+      const { value, done } = await reader.read();
+      if (done) throw new Error(`service exited: ${out}`);
+      out += new TextDecoder().decode(value);
+    }
+  }
+  try {
+    const listening = await within(logged(/"url":"(http:\/\/127\.0\.0\.1:\d+)"/), "the service to listen");
+    return { proc, url: listening[1]!, stopping: () => within(logged(/Shutting down/), "the shutdown signal") };
+  } catch (error) {
+    proc.kill("SIGKILL");
+    throw error;
   }
 }
 
 test("told to stop, the service answers as before while /readyz says it is leaving, and a second signal ends the wait", async () => {
   h = await harness({ realTime: true });
   await h.app.close();
-  const { proc, url } = await startService({ STOP_DELAY_SECONDS: "3600" });
+  const { proc, url, stopping } = await startService({ STOP_DELAY_SECONDS: "3600" });
   try {
     const ready = async () => {
       const res = await fetch(`${url}/readyz`);
@@ -182,7 +191,7 @@ test("told to stop, the service answers as before while /readyz says it is leavi
     };
     expect(await ready()).toEqual([200, "ready"]);
     proc.kill("SIGTERM");
-    while ((await ready())[0] === 200) await Bun.sleep(10);
+    await stopping();
     expect(await ready()).toEqual([503, "stopping"]);
     expect((await fetch(`${url}/api/schedules`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } })).status).toBe(200);
     proc.kill("SIGTERM");
