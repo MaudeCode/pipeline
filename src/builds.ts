@@ -1,6 +1,6 @@
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
 import type { BuildApp, Config } from "./config";
-import { FULL_SHA, type BuildInput, type Product } from "./validation";
+import { FULL_SHA, type BuildInput, type BuildMapping, type Product } from "./validation";
 import type { buildView } from "./projection";
 
 export type BuildRun = {
@@ -12,6 +12,13 @@ export type Archive = {
   snapshot: BuildInput & BuildRun & { id: string; reservedAt: string; flags: ReturnType<typeof buildView>["flags"] };
   receipt: (Product & { verifiedAt: string }) | null;
 };
+
+/** The numbered build must have a unique Apple identity, a matching source and an inspected product. */
+export function archiveProblem({ snapshot, receipt }: Archive, mapping: BuildMapping | null | undefined, identities: number) {
+  if (identities !== 1 || (mapping && mapping.sha !== snapshot.sha)) return "Ambiguous Apple build";
+  if (!mapping) return "Missing source mapping";
+  return receipt ? null : "Missing product receipt";
+}
 
 /** GitHub signs the caller, ref, event and original run. A rerun keeps its run ID. */
 export function workflowAuth(trust: Config["builds"], send: typeof fetch, now: () => number) {

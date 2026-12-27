@@ -1,4 +1,4 @@
-import type { Archive } from "./builds";
+import { archiveProblem, type Archive } from "./builds";
 import type { Observation } from "./apple";
 import { UUID, type AppleApp, type Config } from "./config";
 import { enabledForDistribution, type Flag } from "./feature-flags";
@@ -56,10 +56,10 @@ export async function captureShipment(store: Store, config: Config, app: AppleAp
       !trustedBuild(config, { appId, platform, repositoryId })) return;
   const item = current.history.find(b => b.id === live.id);
   if (item?.storeAt === undefined) return;
-  const ambiguous = current.history.some(b => b.id !== live.id && b.version === version && b.number === number) ||
-    current.selections.some(s => s.version === version && s.id !== live.id) ||
-    (item.mapping && item.mapping.sha !== sha) || Date.parse(snapshot.reservedAt) > item.storeAt;
-  const quarantine = ambiguous ? "Ambiguous Apple build" : !receipt ? "Missing product receipt" : null;
+  const identities = current.history.filter(b => b.version === version && b.number === number).length;
+  const ambiguous = current.selections.some(s => s.version === version && s.id !== live.id) ||
+    Date.parse(snapshot.reservedAt) > item.storeAt;
+  const quarantine = ambiguous ? "Ambiguous Apple build" : archiveProblem(archive, item.mapping, identities);
   const frozen = await store.flagRevision(repository, revision);
   for (const featureId of snapshot.included) {
     const flag = frozen?.catalog.flags.find(f => f.id === featureId);

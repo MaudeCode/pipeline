@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { compareBuilds, type Publication } from "./release-notes";
 import type { Cleanup } from "./cleanup";
-import type { Archive } from "./builds";
+import { archiveProblem, type Archive } from "./builds";
 import type { AppleApp, AppleObserver } from "./config";
 import { buildFlags, enabledForDistribution, type Flag, type Readiness } from "./feature-flags";
 import { formatLocal } from "./cron";
@@ -329,7 +329,7 @@ export function buildHistoryView(repository: string, distribution: ReturnType<ty
   archives: Archive[], selected: string | null) {
   const { builds: observed = [], ...observer } = distribution ?? {};
   const productKey = (b: { version: string; number: string }) => JSON.stringify([b.version, b.number]);
-  const products = new Map(archives.filter(({ snapshot: s, receipt }) => receipt && s.variant !== "dev" &&
+  const products = new Map(archives.filter(({ snapshot: s }) => s.variant !== "dev" &&
     s.appId === distribution?.appId && s.platform === distribution.platform && s.bundleId === distribution.bundleId)
     .map(archive => [productKey(archive.snapshot), archive]));
   const linked = new Set<Archive>();
@@ -338,8 +338,8 @@ export function buildHistoryView(repository: string, distribution: ReturnType<ty
   for (const apple of observed) counts.set(productKey(apple), (counts.get(productKey(apple)) ?? 0) + 1);
   const rows = observed.map(apple => {
     const candidate = products.get(productKey(apple));
-    const archive = candidate && counts.get(productKey(apple)) === 1 && apple.mapping?.sha === candidate.snapshot.sha &&
-      (candidate.snapshot.variant === "distribution" || !(apple.publicAt || apple.storeAt || apple.mapping.publicAt || apple.mapping.storeAt))
+    const archive = candidate && !archiveProblem(candidate, apple.mapping, counts.get(productKey(apple))!) &&
+      (candidate.snapshot.variant === "distribution" || !(apple.publicAt || apple.storeAt || apple.mapping?.publicAt || apple.mapping?.storeAt))
       ? candidate : null;
     if (archive) linked.add(archive);
     return { apple, archive };
