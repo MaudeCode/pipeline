@@ -139,7 +139,7 @@ The detail pane has the order of a schedule's, top to bottom:
 - **Unreleased**: the commits since the latest release as `.rows` (message on two lines at most, short SHA, age, and for a tag-last repository a quiet tag icon `button` that cuts the chosen version at that commit) with "Compare on GitHub".
 - **Runs for vX.Y.Z**: the latest release's runs, as `runItem`s. A tag-last repository releasing a later version, or whose later version failed, shows that version's run here instead, titled with its state from the server ("Releasing v1.2.3", "v1.2.3 failed").
 
-Cutting asks first: tag last, the question says the release workflow starts and the tag is created when it succeeds. While the repository loads, the hero and the facts are bones at their size.
+Cutting asks first. For tag-last releases the question says the workflow starts and the tag is created when it succeeds. For enrolled builds the same confirmation lists included and excluded flags with the server’s reasons. A blocking action appears through `notify()` before confirmation. While the repository loads, the hero and the facts are bones at their size.
 
 ## Tokens page
 

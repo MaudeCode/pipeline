@@ -221,6 +221,18 @@ describe("the current protocol", () => {
     expect((await tool(release, "decide_feature_flag", { ...lift, action: "distribution" })).json().error).toContain("flagOwner");
   });
 
+  test("build preflight reaches scoped MCP callers and prevents an unverified cut", async () => {
+    h = await harness({ demo: true });
+    const repository = "example-org/mobile";
+    const client = await connect((await issue({ release: true }, [repository])).secret);
+    const { head, build } = (await tool(client, "get_release", { repository })).json();
+    expect(build).toMatchObject({ revision: 1, blocked: expect.arrayContaining([expect.stringContaining("unknown")]) });
+    const result = await tool(client, "cut_release", { repository, sha: head.sha, tag: "v0.9.0" });
+    expect(result.isError).toBe(true);
+    expect(result.json().build).toEqual(build);
+    expect((await tool(client, "get_release", { repository: REPOS[0] })).isError).toBe(true);
+  });
+
   test("the release tools cut a release from the head get_release returns, then follow its runs", async () => {
     h = await harness();
     h.fake.setRefs(REPOS[0], { defaultBranch: "main", branches: ["main"], tags: ["v1.0.0"] });

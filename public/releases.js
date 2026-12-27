@@ -491,6 +491,22 @@ async function cut(at, rebuild = false) {
   const commit = el("span");
   commit.append(el("code", at.sha.slice(0, 7)), ` on ${v.defaultBranch}`, el("span", at.message, "sub"));
   const facts = /** @type {[string, (Node | string)[]][]} */ ([["Repository", [repository]], ["Commit", [commit]]]);
+  let build = v.build;
+  if (build && at.sha !== build.sha) {
+    const query = new URLSearchParams({ repository, sha: at.sha });
+    try {
+      ({ build } = await api("GET", `/api/releases?${query}`));
+    } catch (err) {
+      return notify(/** @type {Error} */ (err).message, true);
+    }
+    if (v !== view() || repository !== split.selected || cutting) return;
+  }
+  if (build?.blocked.length) return notify(build.blocked[0], true);
+  for (const flag of build?.flags ?? []) {
+    const detail = el("span", flag.id);
+    if (!flag.included) detail.append(el("span", flag.reason, "sub"));
+    facts.push([flag.included ? "Included" : "Excluded", [detail]]);
+  }
   const dispatch = v.mode === "dispatch";
   const body = rebuild ? "Uploads a new TestFlight build and updates the release notes. The tag stays in place. Public testing is separate." : dispatch ? "Starts the release workflow. The tag is created when it succeeds." : "Starts the release workflow. The tag can't be moved afterwards.";
   const action = rebuild ? "Publish new build" : `Cut ${tag}`;
@@ -498,7 +514,7 @@ async function cut(at, rebuild = false) {
   cutting = tag;
   syncForm();
   try {
-    const { release } = await api("POST", rebuild ? "/api/releases/rebuild" : "/api/releases", { repository, tag, sha: at.sha });
+    const { release } = await api("POST", rebuild ? "/api/releases/rebuild" : "/api/releases", { repository, tag, sha: at.sha, expectedRevision: build?.revision });
     notify(rebuild ? `Started a new TestFlight build of ${tag} in ${repository}` : dispatch ? `Started the release of ${release.tag} in ${repository}` : `Tagged ${release.tag} in ${repository}`);
     awaited = { tag: release.tag, rebuild, until: Date.now() + AWAIT_RUNS_MS, after: rebuild ? (v.rebuild.run?.id ?? null) : v.attempt?.tag === release.tag ? v.attempt.run.id : null };
     resetForm();

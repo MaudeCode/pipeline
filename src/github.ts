@@ -99,12 +99,13 @@ export type ReleaseState = {
   stagingWorkflow: string | null;
   promoteWorkflow: string | null;
   rebuild: boolean;
+  buildIntent: boolean;
 };
 /**
  * What a workflow file declares: a workflow_dispatch trigger, one taking `tag` (`takesTag`, as TestFlight Public does)
  * or `sha` (`takesSha`, as the deployments do) or both (a tag-last release), and its name.
  */
-type WorkflowFile = { dispatch: boolean; takesTag: boolean; takesSha: boolean; release: boolean; rebuild: boolean; name: string | null };
+type WorkflowFile = { dispatch: boolean; takesTag: boolean; takesSha: boolean; release: boolean; rebuild: boolean; buildIntent: boolean; name: string | null };
 /** `message` is the first line; `body` is all of it. */
 export type UnreleasedCommit = { sha: string; message: string; body: string; author: string | null; committedAt: string | null; url: string | null };
 export type RunFilter = { workflow?: string; branch?: string; event?: string; /** Only runs on this commit. */ sha?: string; /** Only runs created at or after this instant. */ since?: number; limit: number };
@@ -726,7 +727,7 @@ export class GitHubClient {
    * The workflow a repository releases through by dispatch (tag last): release.yml, or when there is none, a workflow
    * named Release, if it takes `tag` and `sha` by workflow_dispatch. Null when the repository releases by tag.
    */
-  private releaseWorkflow(target: Installed): Promise<{ file: string; rebuild: boolean } | null> {
+  private releaseWorkflow(target: Installed): Promise<{ file: string; rebuild: boolean; buildIntent: boolean } | null> {
     return this.workflowListing("release-workflow", target.fullName, async () => {
       const files = await this.workflowDirectory(target);
       // One file is read: release.yml, or the workflow GitHub itself lists as active under the name Release. The
@@ -736,7 +737,7 @@ export class GitHubClient {
       const candidate = file && files.find((f) => f.path === `.github/workflows/${file}`);
       if (!candidate || !file) return null;
       const definition = await this.workflowFile(target, candidate.sha);
-      return definition.release ? { file, rebuild: definition.rebuild } : null;
+      return definition.release ? { file, rebuild: definition.rebuild, buildIntent: definition.buildIntent } : null;
     });
   }
 
@@ -791,10 +792,13 @@ export class GitHubClient {
   }
 
   /** Resolve the branch once, then read the declaration at that exact commit. */
-  async flagManifest(repository: string) {
+  async flagManifest(repository: string, pinned?: string) {
     const target = await this.installedOrThrow(repository);
-    const repo = await this.get<{ default_branch: string }>(target, "", "Reading repository failed");
-    const { sha } = await this.defaultHead(target, repo.default_branch);
+    let sha = pinned;
+    if (!sha) {
+      const repo = await this.get<{ default_branch: string }>(target, "", "Reading repository failed");
+      sha = (await this.defaultHead(target, repo.default_branch)).sha;
+    }
     try {
       const file = await this.get<{ type: string; encoding: string; content: string; sha: string }>(
         target, `/contents/.github/feature-flags.json?ref=${sha}`, "Reading feature flags failed", CONTENTS);
@@ -830,6 +834,7 @@ export class GitHubClient {
       refs: tags,
       workflow: workflow?.file ?? null,
       rebuild: workflow?.rebuild ?? false,
+      buildIntent: workflow?.buildIntent ?? false,
       publicWorkflow,
       stagingWorkflow,
       promoteWorkflow,
@@ -988,7 +993,7 @@ export function readWorkflow(yaml: string): WorkflowFile {
   try {
     doc = Bun.YAML.parse(yaml) as typeof doc;
   } catch {
-    return { dispatch: false, takesTag: false, takesSha: false, release: false, rebuild: false, name: null };
+    return { dispatch: false, takesTag: false, takesSha: false, release: false, rebuild: false, buildIntent: false, name: null };
   }
   const on = doc?.on;
   const trigger = typeof on === "object" && on !== null && !Array.isArray(on) ? (on as Record<string, unknown>).workflow_dispatch : undefined;
@@ -1000,6 +1005,7 @@ export function readWorkflow(yaml: string): WorkflowFile {
     takesTag,
     takesSha,
     rebuild: takesTag && (inputs as { rebuild?: { type?: string } }).rebuild?.type === "boolean",
+    buildIntent: takes("build_intent") && (inputs as { build_intent?: { type?: string } }).build_intent?.type === "string",
     release: takesTag && takesSha,
     name: typeof doc?.name === "string" ? doc.name : null,
   };

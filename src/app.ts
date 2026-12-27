@@ -1,3 +1,4 @@
+import { matches, workflowAuth, type BuildRun } from "./builds";
 import { buildFlags, decideFlag, flagReadiness, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -10,12 +11,12 @@ import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFL
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, OUTCOMES, announced, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
+import { DEPLOY_JOBS, OUTCOMES, announced, buildView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { FULL_SHA, buildInput, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
 import { madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -590,6 +591,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       checkedAt,
       mode: state.workflow ? ("dispatch" as const) : ("tag" as const),
       workflow: state.workflow,
+      ...(state.buildIntent && { buildIntent: true }),
       attempt,
       htmlUrl: state.htmlUrl,
       defaultBranch: state.defaultBranch,
@@ -609,6 +611,22 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     const active = [...runs, ...promotions, ...staging, ...production].some((r) => r.status !== "completed") || view.deployment?.promoteBlocked?.ci === "running";
     // A successful tag-last run can precede its tag in GitHub's list, and no delivery says when the tag appears.
     return { ...view, active, settling: attempt?.run.conclusion === "success" };
+  }
+
+  async function releaseAnswer(principal: Principal, url: URL) {
+    const view = await answerFor(principal, "release", "release", url) as Awaited<ReturnType<typeof readRelease>>;
+    const sha = url.searchParams.get("sha") ?? view.head.sha;
+    if (url.searchParams.has("sha") && !FULL_SHA.test(sha)) throw new HttpError(400, { error: "Supply a full selected commit SHA" });
+    const build = await releaseBuild(view.repository, view, sha);
+    if (!build) return withPatch(view);
+    const rebuild = view.rebuild && { ...view.rebuild };
+    if (rebuild) {
+      const success = rebuild.run?.conclusion === "success" ? rebuild.run.id : undefined;
+      const idle = !view.active;
+      rebuild.available = !build.blocked.length && sha === view.head.sha &&
+        (rebuild.available || (idle && !!rebuild.tag && await changedProduct(build, rebuild.tag, success)));
+    }
+    return withPatch({ ...view, rebuild, build });
   }
 
   /**
@@ -636,24 +654,25 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
    * Safe to retry: a tag already at that commit is the same release. Versions only go up. A repository releasing by tag gets the tag, which starts
    * its tag-triggered workflow; one releasing by dispatch gets its release workflow started, which tags last.
    */
-  async function cutRelease(principal: Principal, { repository, tag, sha }: ReleaseFields, rebuild = false): Promise<Response> {
+  async function cutRelease(principal: Principal, { repository, tag, sha }: ReleaseFields, rebuild = false, expectedRevision?: unknown): Promise<Response> {
     github.invalidateReads(repository);
     const [existing, state] = await Promise.all([
       fromGitHub("the tag", () => github.taggedCommit(repository, tag)),
       fromGitHub("the repository's releases", () => github.releaseState(repository)),
     ]);
     const release = { repository, tag, sha, tagUrl: `${state.htmlUrl}/releases/tag/${encodeURIComponent(tag)}` };
+    if (!rebuild && existing === sha) return json({ release });
+    const build = await releaseBuild(repository, state, sha);
+    if (expectedRevision !== undefined && expectedRevision !== build?.revision) throw new HttpError(409, { error: "Refresh the build revision", build });
+    if (build?.blocked.length) throw new HttpError(409, { error: build.blocked[0], build });
     if (rebuild) {
       if (!state.workflow || !state.rebuild) throw new HttpError(422, { error: "The release workflow does not support TestFlight rebuilds" });
       if (!existing || tag !== latestRelease(state.tags, true)) throw new HttpError(422, { error: "Choose the latest stable release" });
-      if (sha !== state.head.sha || sha === existing) throw new HttpError(409, { error: "Refresh and select a newer default branch head" });
-      return dispatchRelease(principal, release, state.workflow, state.defaultBranch, true);
+      if (sha !== state.head.sha || (!build && sha === existing)) throw new HttpError(409, { error: "Refresh and select a newer default branch head" });
+      return dispatchRelease(principal, release, state.workflow, state.defaultBranch, build, sha === existing ? "same" : "new");
     }
     const alreadyAt = (commit: string) => new HttpError(409, { error: `${tag} already exists at ${commit.slice(0, 7)}`, fields: { tag: `${tag} already exists` } });
-    if (existing !== null) {
-      if (existing === sha) return json({ release });
-      throw alreadyAt(existing);
-    }
+    if (existing !== null) throw alreadyAt(existing);
     // A tag-last repository releases any commit of its default branch, which its release workflow checks. A tag is
     // created here, at the head that was shown.
     if (!state.workflow && state.head.sha !== sha) {
@@ -663,7 +682,15 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     if (latest && compareVersions(parseVersion(tag)!, parseVersion(latest)!) <= 0) {
       return json({ error: "Invalid release", fields: { tag: `Choose a version after ${latest}` } }, 400);
     }
-    if (state.workflow) return dispatchRelease(principal, release, state.workflow, state.defaultBranch);
+    if (state.workflow) {
+      if (build && latest) {
+        const last = await taggedAs(repository, state.refs.get(latest)!);
+        if (!await fromGitHub("the release source", () => github.isAncestor(repository, last.commit, sha))) {
+          throw new HttpError(409, { error: "Select a commit on the default branch since the latest release", build });
+        }
+      }
+      return dispatchRelease(principal, release, state.workflow, state.defaultBranch, build);
+    }
     let outcome: "created" | "exists";
     try {
       outcome = await github.createTag(repository, tag, sha, `${repository.split("/")[1]} ${tag.slice(1)}`);
@@ -718,28 +745,47 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
    * Start a dispatch repository's release workflow with the version and commit; the workflow creates the tag when it
    * succeeds. While that version's run is queued or running, cutting it again returns that run and starts nothing.
    */
-  async function dispatchRelease(principal: Principal, release: ReleaseFields & { tagUrl: string }, workflow: string, branch: string, rebuild = false): Promise<Response> {
+  async function dispatchRelease(principal: Principal, release: ReleaseFields & { tagUrl: string }, workflow: string, branch: string, build: ReleaseBuild | null, rebuild?: "same" | "new"): Promise<Response> {
     const { repository, tag, sha } = release;
+    const inputs: Record<string, string> = { tag, sha };
+    if (rebuild) inputs.rebuild = "true";
+    if (build) {
+      const { flags: _, blocked: __, ...intent } = build;
+      inputs.build_intent = JSON.stringify({ ...intent, version: tag.slice(1) });
+    }
     const started = await dispatchOnce({
       repository,
       workflow,
       branch,
       tag,
-      inputs: rebuild ? { tag, sha, rebuild: "true" } : { tag, sha },
+      inputs,
       sha,
       runTag: rebuild ? rebuildRunTag : releaseRunTag,
       // A run still going, or one that succeeded and whose tag is about to show. Only a failure is retried.
-      standing: (runs) => runs.find((r) => r.status !== "completed") ?? runs.find((r) => r.conclusion === "success" && (!rebuild || r.headSha === sha)),
+      standing: async (runs) => {
+        const active = runs.find(r => r.status !== "completed");
+        if (active) return active;
+        const success = runs.find(r => r.conclusion === "success" && (!rebuild || r.headSha === sha));
+        if (build && rebuild && (success || rebuild === "same")) {
+          if (await changedProduct(build, tag, success?.id)) return undefined;
+          if (!success) throw new HttpError(409, { error: "A same-source rebuild needs a verified product with different distribution flags", build });
+        }
+        return success;
+      },
       what: "a release workflow",
       again: "Cutting it again",
     });
     // The same release only when it is of the same commit: a version under way from another commit is not this
     // request's, and answering as if it were would report a commit no workflow was given.
     if (started.from !== sha) throw new HttpError(409, { error: `${tag} is already being released from ${started.from.slice(0, 7)}`, fields: { tag: `${tag} is already being released` } });
-    if (!started.created) return json({ release: { ...release, run: started.run } });
+    if (!started.created) {
+      const saved = build && started.run && await store.buildForRun(repository, String(started.run.id));
+      const frozen = saved && { revision: saved.snapshot.revision, included: saved.snapshot.included, flags: saved.snapshot.flags };
+      return json({ release: { ...release, run: started.run, ...(build && { build: frozen }) } });
+    }
     await afterRelease(repository);
     log.info("Release workflow started", { repository, tag, sha, workflow, by: who(principal) });
-    return json({ release: { ...release, run: started.run } }, 202);
+    return json({ release: { ...release, run: started.run, ...(build && { build }) } }, 202);
   }
 
   /**
@@ -844,7 +890,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     /** The version a run of the workflow is for, from its title. */
     runTag: (r: WorkflowRun) => string | null;
     /** Of the tag's runs, newest first, the one that makes starting again unneeded. */
-    standing: (runs: WorkflowRun[]) => WorkflowRun | undefined;
+    standing: (runs: WorkflowRun[]) => WorkflowRun | undefined | Promise<WorkflowRun | undefined>;
     /** For messages: what is being started, and what asking again is. */
     what: string;
     again: string;
@@ -868,8 +914,8 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     async function start() {
       github.invalidateReads(repository);
       const runs = (await (o.list?.() ?? releaseRuns(repository, workflow))).filter((r) => o.runTag(r) === tag);
-      const standing = o.standing(runs);
-      const fields = { workflow, tag: o.inputs.rebuild ? `rebuild ${tag}` : tag, sha: o.sha, known: runs.map((r) => r.id) };
+      const standing = await o.standing(runs);
+      const fields = { workflow, tag: o.inputs.rebuild ? `rebuild ${tag}` : tag, sha: o.sha, known: runs.map((r) => r.id), buildIntent: o.inputs.build_intent };
       const starts = await store.startsOf(repository, fields.workflow, fields.tag);
       const started = starts[0];
       // A run is on the branch's head whatever commit it releases, so the commit is the one Pipeline started it for:
@@ -1567,6 +1613,132 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     return json({ occurrence: (await occurrenceViews(store, [o]))[0] }, status);
   }
 
+  const authenticateWorkflow = workflowAuth(config.builds, send, now);
+  const buildApp = (repository: string) => config.builds?.apps.find(a => a.repository.toLowerCase() === repository.toLowerCase());
+
+  async function flagViews(rows: Catalog["flags"]) {
+    const readiness = flagReadiness(config.kanvil, send);
+    return Promise.all(rows.map(async f => flagView(f, f.retired ? null : await readiness(f))));
+  }
+
+  /** Compare both ends of a pinned release with the reviewed declaration, never a moving branch name. */
+  async function resolveBuild(repository: string, dispatchSha: string, sha: string, variant: BuildRun["variant"], row: { revision: number; catalog: Catalog }) {
+    const { revision, catalog } = row;
+    const blocked: string[] = [];
+    const [compatible, flags] = await Promise.all([
+      fromGitHub("build declarations", async () => {
+        if (!await github.isAncestor(repository, sha, dispatchSha) || !await github.isAncestor(repository, catalog.sha, dispatchSha)) return false;
+        const manifests = await Promise.all([...new Set([dispatchSha, sha])].map(commit => github.flagManifest(repository, commit)));
+        return manifests.every(m => manifestStatus(catalog, m) === "current");
+      }),
+      flagViews(catalog.flags),
+    ]);
+    if (!compatible) blocked.push("Select a compatible default branch commit and review its feature declarations");
+    return { repository, dispatchSha, sha, revision, ...buildView(flags, variant, blocked) };
+  }
+
+  async function releaseBuild(repository: string, state: Pick<ReleaseState, "head" | "workflow" | "defaultBranch"> & { buildIntent?: boolean }, sha: string) {
+    const row = await store.flagRevision(repository);
+    if (!row) {
+      if (buildApp(repository)) throw new HttpError(409, { error: "Import the reviewed feature declarations before releasing this configured app" });
+      return null;
+    }
+    const build = await resolveBuild(repository, state.head.sha, sha, "distribution", row);
+    const app = buildApp(repository);
+    if (!app || !state.workflow || !state.buildIntent || app.branch !== state.defaultBranch || app.workflows[state.workflow] !== "distribution") {
+      build.blocked.push("Configure a trusted distribution workflow with a build_intent input");
+    }
+    return { ...build, appId: app?.appId, bundleId: app?.bundleId, platform: app?.platform };
+  }
+
+  type ReleaseBuild = NonNullable<Awaited<ReturnType<typeof releaseBuild>>>;
+
+  /** Only the latest numbered distribution product can establish a difference. A reservation alone proves nothing. */
+  async function changedProduct(build: ReleaseBuild, tag: string, successfulRun?: number) {
+    if (!build.appId || !build.platform || build.blocked.length) return false;
+    const archive = await store.lastBuild(build.appId, build.platform, tag.slice(1), true);
+    return Boolean(archive?.receipt && (!successfulRun || archive.snapshot.runId === String(successfulRun)) &&
+      matches(archive.snapshot, { repository: build.repository, sha: build.sha, bundleId: build.bundleId }) &&
+      !Bun.deepEquals(archive.receipt.included, build.included));
+  }
+
+  /** Only a trusted job can read or write its own run. Operator and release tokens have no workflow authority. */
+  async function buildApi(req: Request, path: string, url: URL) {
+    const identity = await authenticateWorkflow(req);
+    if (!identity) throw new HttpError(identity === null ? 401 : 403, { error: "A trusted GitHub Actions workflow is required" });
+    const { app, run } = identity;
+    const { repository, runId, dispatchSha, variant } = run;
+    const scope = { appId: app.appId, platform: app.platform, bundleId: app.bundleId };
+    const conflict = (error: string) => new HttpError(409, { error });
+    const read = async () => {
+      const saved = await store.buildForRun(repository, runId);
+      if (saved && !matches(saved.snapshot, { ...run, ...scope })) throw conflict("Run identity differs from the original reservation");
+      return saved;
+    };
+    if (path === "snapshot" && req.method === "GET") {
+      const saved = await read();
+      if (!saved) throw new HttpError(404, { error: "No reservation for this run" });
+      return json(saved);
+    }
+    if (path === "receipt" && req.method === "POST") {
+      const product = productReceipt(await readJson(req));
+      if (!product) throw new HttpError(400, { error: "Supply complete archive evidence" });
+      return store.locked(async () => {
+        const saved = await read();
+        if (!saved) throw conflict("Reserve this build before reporting a product");
+        const { snapshotId, exportMethod, archiveSha256: _, ...observed } = product;
+        const method = { dev: "development", internalOnly: "app-store-connect-internal", distribution: "app-store-connect" }[variant];
+        if (saved.snapshot.id !== snapshotId || exportMethod !== method || !matches(saved.snapshot, observed) ||
+            (saved.receipt && !matches(saved.receipt, product))) throw conflict("Product differs from the frozen build or prior receipt");
+        if (!saved.receipt) {
+          saved.receipt = { ...product, verifiedAt: new Date(now()).toISOString() };
+          await store.recordProduct(repository, runId, saved.receipt);
+        }
+        return json(saved);
+      });
+    }
+    const preview = path === "preview" && req.method === "GET";
+    if (!preview && !(path === "reserve" && req.method === "POST")) throw new HttpError(404, { error: "Unknown build operation" });
+    const input = preview ? null : buildInput(await readJson(req));
+    if (!preview && !input) throw new HttpError(400, { error: "Supply complete build inputs" });
+    if (input && !matches(input, { ...scope, repository, variant, dispatchSha })) throw new HttpError(403, { error: "Workflow does not cover this build" });
+    const replay = async () => {
+      const saved = await read();
+      if (saved && input && !matches(saved.snapshot, input)) throw conflict("Retry with the original build inputs, including approved notes");
+      return saved && json(saved);
+    };
+    const prior = await replay();
+    if (prior) return prior;
+    const row = await store.flagRevision(repository);
+    if (!row) throw conflict("Enroll this repository before reserving builds");
+    const sha = input?.sha ?? url.searchParams.get("sha") ?? dispatchSha;
+    if (!FULL_SHA.test(sha)) throw new HttpError(400, { error: "Supply a full selected commit SHA" });
+    const build = await resolveBuild(repository, dispatchSha, sha, variant, row);
+    const current = await manifestFor(repository);
+    if (manifestStatus(row.catalog, current) !== "current" ||
+        !await fromGitHub("the dispatch source", () => github.isAncestor(repository, dispatchSha, current.sha))) {
+      build.blocked.push("Refresh the default branch and review its feature declarations");
+    }
+    if (!input) return json({ build: { ...build, ...scope } });
+    return store.locked(async () => {
+      const concurrent = await replay();
+      if (concurrent) return concurrent;
+      const intent = await store.dispatchedBuild(repository, runId);
+      if (intent && !matches(input, intent)) throw conflict("Use the original dispatch inputs for this run");
+      if (build.blocked.length) throw conflict(build.blocked.join(". "));
+      const { declared, revision, included } = build;
+      if (!matches(input, { declared, revision, included }) || (await store.flagRevision(repository))?.revision !== revision) {
+        throw conflict("Refresh the reviewed revision, declarations and included flags before starting a new run");
+      }
+      const previous = await store.lastBuild(app.appId, app.platform, input.version);
+      const snapshot = { ...input, ...run, id: randomUUID(), reservedAt: new Date(now()).toISOString(), flags: build.flags };
+      if ((previous && Number(input.number) <= Number(previous.snapshot.number)) || !await store.reserveBuild(snapshot)) {
+        throw conflict("Use a new, higher build number for this app and version");
+      }
+      return json({ snapshot, receipt: null });
+    });
+  }
+
   const manifestFor = (repository: string) => fromGitHub("feature flags", () => github.flagManifest(repository));
 
   async function flagsFor(repository: string, query: URLSearchParams) {
@@ -1585,8 +1757,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     if (revision) return json({ ...base, status: "historical", flags: selected, audit: row.audit });
     const manifest = await manifestFor(repository);
     const status = manifestStatus(catalog, manifest);
-    const readiness = flagReadiness(config.kanvil, send);
-    const flags = await Promise.all(selected.map(async f => flagView(f, f.retired ? null : await readiness(f))));
+    const flags = await flagViews(selected);
     const current = { ...base, status, head: manifest.sha };
     if (featureId !== null) return json({ ...current, flag: flags[0], history: await store.flagHistory(repository, featureId, row.revision) });
     const builds = status === "current" ? {
@@ -1818,13 +1989,13 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     const rebuild = rawId === "rebuild" && parts.length === 2 && method === "POST";
     if (resource === "releases" && (rebuild || (parts.length === 1 && (method === "GET" || method === "POST")))) {
       // `progress` once asked for part of the view. Pages opened before that ended still send it, and get all of it.
-      if (method === "GET") return json(await withPatch(await answerFor(principal, "release", "release", url)));
+      if (method === "GET") return json(await releaseAnswer(principal, url));
       authorize(principal, "release");
       const body = await readJson(req);
       const repository = await bodyRepository(principal, body);
       const v = validateRelease(body, () => repository);
       if (!v.ok) return json({ error: "Invalid release", fields: v.errors }, 400);
-      return cutRelease(principal, v.value, rebuild);
+      return cutRelease(principal, v.value, rebuild, body.expectedRevision);
     }
 
     if (resource === "releases" && rawId === "public" && parts.length === 2 && method === "POST") {
@@ -2154,6 +2325,9 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       // The only callers in scope are command-line agents, which send no Origin; browsers have no reason to reach this.
       if (req.headers.has("origin")) return json({ error: "Requests with an Origin header are not allowed" }, 403);
       return mcp(req);
+    }
+    if (path.startsWith("/api/builds/v1/")) {
+      return github.countAs("api", () => buildApi(req, path.slice("/api/builds/v1/".length), url));
     }
     if (path.startsWith("/api/")) {
       // What another copy heard of before this request holds for its answer, however late the news of it is.

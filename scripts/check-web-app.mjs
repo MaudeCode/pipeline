@@ -710,6 +710,11 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
             assert(patcher.x >= 0 && patcher.x + patcher.width <= width, `${engine} ${width}: automatic patch dialog off screen`);
             await page.screenshot({ path: `${out}/${engine}-${width}-release-patch.png` });
             await page.keyboard.press("Escape");
+            // The demo app has a declaration and no live tracker. Stop before a confirmation could start a release.
+            await page.locator("#cut-button:not([disabled])").click();
+            await page.locator("#status", { hasText: "offline: resolve unknown ticket status" }).waitFor();
+            assert.equal(await page.locator("#ask").count(), 0, "unknown build readiness cannot offer a cut");
+            await page.locator("#status").click();
             // The filter narrows the list to the repositories with an automatic patch release.
             await page.goto(origin + "/releases?patch=on");
             await page.locator("#release-list a", { hasText: "mobile" }).waitFor();
