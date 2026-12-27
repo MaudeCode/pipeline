@@ -2,13 +2,21 @@ import { expect, test } from "bun:test";
 import ios from "../.github/workflows/ios.yml";
 import release from "../.github/workflows/release.yml";
 
-test("Duo CI covers bridge and simulator changes on pull requests and main", () => {
+test("Duo CI reserves pull requests for native inputs and checks shared integration paths on main", () => {
   const { pull_request, push } = ios.on;
-  const paths = pull_request.paths.map((pattern: string) => new Bun.Glob(pattern));
-  for (const file of ["public/lib/api.js", "src/oidc.ts", "test/harness.ts", "ios/simulator-site.ts", "bun.lock"]) {
-    expect(paths.some((glob: Bun.Glob) => glob.match(file)), file).toBe(true);
+  expect(push.branches).toEqual(["main"]);
+  const routes = (file: string) => [pull_request, push].map(event =>
+    event.paths.some((pattern: string) => new Bun.Glob(pattern).match(file)));
+  for (const file of ["ios/Scheduler/Scheduler.swift", "ios/simulator-site.ts", "ios/SchedulerUITests/RailNavigationTests.swift",
+    "design/Scheduler.icon/icon.json", "public/lib/duo.js", ".github/workflows/ios.yml"]) {
+    expect(routes(file), file).toEqual([true, true]);
   }
-  expect(push).toMatchObject({ branches: ["main"], paths: pull_request.paths });
+  for (const file of ["test/harness.ts", "test/fake-oidc.ts", "package.json", "bun.lock", "src/app.ts", "src/oidc.ts", "public/lib/api.js", "public/style.css"]) {
+    expect(routes(file), file).toEqual([false, true]);
+  }
+  for (const file of ["README.md", "scripts/check-web-app.mjs", "test/ios-workflow.test.ts"]) {
+    expect(routes(file), file).toEqual([false, false]);
+  }
 });
 
 test("TestFlight depends on the Duo workflow at the commit being archived", () => {
