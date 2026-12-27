@@ -136,6 +136,7 @@ export async function checkFlagHistory(page, origin) {
   await page.locator("#flag-state").selectOption("retired");
   await page.keyboard.press("Escape");
   await rows.getByText("Classic layout").waitFor();
+  assert(!new URL(page.url()).searchParams.has("flag"), "the flag that closed left the URL");
   assert.deepEqual(await repositories.locator(".name").allTextContents(), ["mobile"]);
   await page.goto(origin + "/feature-flags?flag=example-org/mobile/sync");
   await repositories.filter({ hasText: "docs" }).click();

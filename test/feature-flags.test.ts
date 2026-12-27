@@ -613,6 +613,7 @@ test("connected from the page alone, public TestFlight opens the one cleanup bef
   await h.tick();
   const opened = { state: "outstanding", ticket: { key: "APP-51", url: expect.stringContaining(otherProject) }, evidence: { channel: "testflight", number: "41", availableAt } };
   expect(await cleanupDetail()).toMatchObject(opened);
+  expect((await read()).badge).toEqual({ label: "1 for cleanup", tone: "ok" });
   apple.state = "READY_FOR_DISTRIBUTION";
   h.clock.advance(16 * MINUTE);
   await h.tick();

@@ -423,6 +423,16 @@ export function flagView(flag: Flag) {
   return { ...flag, state, ...FLAG_STATES[state] };
 }
 
+/** What a repository's flags still need from someone. `status` compares what was imported with the default branch. */
+export function catalogView(status: string, flags: (Flag & { cleanup: ReturnType<typeof cleanupView> })[]): { label: string; tone: Tone } {
+  if (status !== "current") return { label: "Changed in Git", tone: "warn" };
+  const active = flags.filter(f => !f.retired);
+  const held = active.filter(f => f.availability !== "distribution").length;
+  const cleanup = active.filter(f => f.cleanup ? ["pending", "failed", "outstanding"].includes(f.cleanup.state) : f.shipped && f.availability === "distribution").length;
+  const needs = [held && `${held} not public`, cleanup && `${cleanup} for cleanup`].filter(Boolean).join(" · ");
+  return { label: needs || "All public", tone: held ? "neutral" : "ok" };
+}
+
 /** Use the same owner decisions for a preview and a reservation. A feature without one stays out and never blocks a build. */
 export function buildView(rows: ReturnType<typeof flagView>[], variant: Parameters<typeof buildFlags>[1], activity: Map<string, string>, now: number) {
   const included = buildFlags(rows, variant).sort();

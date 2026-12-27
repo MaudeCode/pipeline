@@ -22,7 +22,7 @@ const actions = /** @type {Record<string, string>} */ ({ ...audiences, hold: "Ho
 });
 const variants = /** @type {Record<string, string>} */ ({ dev: "Dev", internalOnly: "Internal", distribution: "Public" });
 /** The enrolled repositories, their flags null until read. `stale` says why the last read failed.
- * @typedef {{ repository: string, flags: any[] | null, status?: string, stale?: string }} Enrolled */
+ * @typedef {{ repository: string, flags: any[] | null, status?: string, badge?: { label: string, tone: string }, stale?: string }} Enrolled */
 let enrolled = /** @type {Enrolled[]} */ ([]);
 let loaded = false;
 const reads = readGroup();
@@ -50,6 +50,7 @@ const filters = listFilters({
   onChange(_values, _key, fromHistory) {
     if (fromHistory) return;
     flag = "";
+    split.syncUrl();
     settle();
   },
 });
@@ -84,17 +85,6 @@ function settle(redraw = true) {
   if (redraw) split.render();
 }
 
-/** What a repository still needs from someone. @param {Enrolled} e */
-function summary({ flags, status, stale }) {
-  if (stale) return { label: "Not up to date", tone: "warn" };
-  if (!flags) return { label: "Loading", tone: "neutral" };
-  if (status !== "current") return { label: "Changed in Git", tone: "warn" };
-  const active = flags.filter(f => !f.retired);
-  const held = active.filter(f => f.availability !== "distribution").length;
-  const cleanup = active.filter(f => f.cleanup ? ["pending", "failed", "outstanding"].includes(f.cleanup.state) : f.shipped && f.availability === "distribution").length;
-  return { label: [held && held + " not public", cleanup && cleanup + " for cleanup"].filter(Boolean).join(" · ") || "All public", tone: held ? "neutral" : "ok" };
-}
-
 function render() {
   const list = shown();
   showCount("flags-count", list.reduce((n, e) => n + matching(e).length, 0));
@@ -102,7 +92,7 @@ function render() {
   empty.hidden = !!list.length || !$("flag-error").hidden;
   show(empty, !enrolled.length, () => enrolled.length ? [el("p", "No matching flags")] : [el("p", "No features enrolled"), importButton()]);
   show($("flag-list"), [loaded, list, split.selected, filters.params()], () => list.map(e => {
-    const status = summary(e);
+    const status = e.stale ? { label: "Not up to date", tone: "warn" } : e.badge ?? { label: "Loading", tone: "neutral" };
     const { li, a } = pickItem({ name: repositoryName(e.repository), sub: repositoryOwner(e.repository), status, trail: e.flags ? status.label : "",
       mark: e.stale ? { icon: "triangle-alert", label: e.stale } : undefined, lead: e.flags ? String(matching(e).length) : undefined });
     split.link(a, e.repository);
@@ -312,8 +302,8 @@ async function load() {
   });
   enrolled = await Promise.all(repositories.map(async (/** @type {string} */ repository) => {
     try {
-      const { flags, revision, status } = await api("GET", path + "?" + new URLSearchParams({ repository }));
-      return { repository, status, flags: flags.map((/** @type {any} */ f) => ({ ...f, repository, key: repository + "/" + f.id, revision, status })) };
+      const { flags, revision, status, badge } = await api("GET", path + "?" + new URLSearchParams({ repository }));
+      return { repository, status, badge, flags: flags.map((/** @type {any} */ f) => ({ ...f, repository, key: repository + "/" + f.id, revision, status })) };
     } catch (error) {
       const { message: stale, retryable } = /** @type {any} */ (error);
       const last = retryable ? enrolled.find(e => e.repository === repository) : undefined;

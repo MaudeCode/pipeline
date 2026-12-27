@@ -258,7 +258,7 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `GET /api/builds/v1/notes/history` | Workflow only. The app’s editions and publications. |
 | `POST /api/builds/v1/receipt` | Workflow only. Record the inspected product for this snapshot. |
 | `GET /api/feature-flags/repositories` | Enrolled repositories, including those outside the Releases list. A token with `release` or `flagOwner` sees its own. |
-| `GET /api/feature-flags` | [Build flags](#build-feature-flags) for `repository`, optionally `featureId` or `revision`. Requires `release` or `flagOwner`. |
+| `GET /api/feature-flags` | [Build flags](#build-feature-flags) for `repository`, optionally `featureId` or `revision`. `badge` says what the repository's flags still need. Requires `release` or `flagOwner`. |
 | `GET /api/feature-flags/import` | What an import of `repository` would do now, writing nothing. Requires `flagOwner` or the operator. |
 | `POST /api/feature-flags/import` | Import declarations from the default branch. Requires `flagOwner` or the operator. |
 | `POST /api/feature-flags/decision` | Choose where a flag ships. Requires `flagOwner` or the operator. |
