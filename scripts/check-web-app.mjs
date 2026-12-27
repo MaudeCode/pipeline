@@ -120,7 +120,7 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
           const path = new URL(req.url()).pathname;
           if (path.startsWith("/api/runs")) reads.push(path);
         });
-        /** @param {import("../src/fake-github").FakeRun} run @param {"workflow_run"|"workflow_job"} event */
+        /** @param {typeof h.fake.runs[number]} run @param {"workflow_run"|"workflow_job"} event */
         const hint = async (run, event = "workflow_run") => deliver(h, await webhookSecret(), event, h.fake.webhookPayload(event, run));
         const listed = runsTab.waitForResponse(r => new URL(r.url()).pathname === "/api/runs");
         await hint(other);
@@ -427,6 +427,20 @@ for (const [engine, type] of Object.entries({ chromium, webkit })) {
         await page.locator(selector).first().waitFor();
         const retained = await retainedAfterRefresh(selector);
         assert.deepEqual(retained, [true, true], path + " preserves unchanged rows and filter choices");
+      }
+      // Renaming a token must preserve the owner's repository grant.
+      {
+        const issued = await h.call("POST", "/api/tokens", { name: "Mobile owner", permissions: { flagOwner: true }, repositories: ["example-org/mobile"] });
+        assert.equal(issued.status, 201);
+        const id = issued.body.token.id;
+        await page.goto(origin + "/tokens?token=" + id);
+        await page.getByRole("button", { name: "Edit", exact: true }).click();
+        await page.locator("#f-name").fill("Build owner");
+        const saved = page.waitForResponse(r => r.request().method() === "PUT" && new URL(r.url()).pathname === "/api/tokens/" + id);
+        await page.locator("#editor-submit").click();
+        const { token } = await (await saved).json();
+        assert.equal(token.permissions.flagOwner, true, "renaming a token preserves owner authority");
+        await h.call("DELETE", "/api/tokens/" + id);
       }
       // The count stays exact even when the comparison is too large to list.
       {

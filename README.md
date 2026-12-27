@@ -110,10 +110,12 @@ Every secret can be given directly or as `<NAME>_FILE` pointing at a file.
 | `OIDC_CLIENT_SECRET` / `_FILE` | — | Client secret (confidential client). |
 | `OIDC_ALLOWED_GROUPS` | — | Comma-separated groups. Only users whose `groups` claim contains one of them can sign in. |
 | `PUBLIC_URL` | — | External base URL, e.g. `https://pipeline.example.com`. The redirect URI is `PUBLIC_URL/auth/oidc/callback`, and Cowtail notifications link back to it. |
+| `KANVIL_URL` | unset | Kanvil base URL for [flag readiness](#readiness), HTTPS or loopback HTTP. Set both Kanvil settings or neither. |
+| `KANVIL_TOKEN` / `_FILE` | — | Read-only bearer credential limited to the projects needed for activation tickets and prerequisites. |
 | `COWTAIL_URL` | unset | Cowtail's base URL, e.g. `https://cowtail.example.com`. With `COWTAIL_TOKEN`, it turns on [notifications](#notifications). Set both or neither. |
 | `COWTAIL_TOKEN` / `_FILE` | — | The Cowtail source token Pipeline posts with (`cowtail sources add pipeline`). Required with `COWTAIL_URL`. |
 
-Logs are JSON lines on stdout. Registered secrets (operator token, private key, App JWTs, installation tokens, OIDC client secret, Cowtail token), anything shaped like an API token secret, and credential-named fields are redacted before writing.
+Logs are JSON lines on stdout. Registered secrets (operator token, private key, App JWTs, installation tokens, OIDC client secret, Kanvil token, Cowtail token), anything shaped like an API token secret, and credential-named fields are redacted before writing.
 
 ### Notifications
 
@@ -240,6 +242,9 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `POST /api/distribution/compare?repository=` | Compare historical evidence without importing it. Requires release permission. |
 | `POST /api/distribution/import?repository=` | Import historical build evidence atomically. Operator only. |
 | `GET /api/releases?repository=` | What a [release](#cutting-releases) would start from: `checkedAt` (when its read of GitHub started), `defaultBranch`, `head` (`sha`, first line of `message`, `committedAt`, `url`), `latest` release (`tag`, `url`, and `releasedAt`, its tag's date), `unreleased` commit count with the newest 20 `commits` (`sha`, `message`, `author`, `committedAt`, `url`) and `compareUrl`, the `next` `patch`, `minor` and `major` tags, `suggested` as `{bump, reason}` (`bump` null when the commits could not all be read) naming [the one the commits call for](#suggested-version), and the latest release's `runs`. `patch` is the repository's [automatic patch release](#automatic-patch-releases) as `{afterDays, dueAt}` (`dueAt` null until there is a release), or `null` when off. `mode` is `"tag"` or `"dispatch"` (see [tag-last releases](#tag-last-releases)), and `workflow` the file of the workflow a dispatch repository releases with, else `null`; for a dispatch repository, `runs` includes `Release <latest tag>` and `Rebuild <latest tag>`, and `attempt` is the newest release run for a later version as `{tag, state: "running" \| "failed", badge, run}`, or `null`. `rebuild` is `null` unless the workflow supports [new TestFlight builds](#publish-new-build) and a stable release exists. Otherwise it gives the stable `tag`, the version for public testing (`publicTag`), whether a build can start (`available`) and the latest rebuild `run` or `null`. `public` is `null` unless the repository can [make a release public on TestFlight](#making-a-release-public-on-testflight); then it is `{workflow, runs}`, `runs` holding the newest TestFlight Public run for `rebuild.publicTag` (otherwise the latest release) as `{tag, state: "queued" \| "running" \| "succeeded" \| "failed", run}`, or empty when it has none. `deployment` is `null` unless the repository has a [staging or production workflow](#staging-and-production); then it is `{staging, production, aheadOfProduction, canPromote, promoteBlocked}`, with each environment as `{workflow, deployedSha, latestRun, badge}`: the workflow's file (`null` without one), the commit that runs there (`null` when none was found), its newest run and how that went. `canPromote` is true when staging runs another commit than production, CI passed on it and no promotion is queued or running. `promoteBlocked` is `{ci: "running" \| "failed" \| "missing", reason}` when only CI stands in the way, else `null`. For a repository on the Releases page it may be a [saved answer](#saved-answers); `fresh=1` always reads GitHub. `progress`, which once asked for part of the view, is accepted and ignored. |
+| `GET /api/feature-flags` | [Build flags](#build-feature-flags) for `repository`, optionally `featureId` or `revision`. Requires `release` or `flagOwner`. |
+| `POST /api/feature-flags/import` | Import declarations from the default branch. Operator only. |
+| `POST /api/feature-flags/decision` | Record an owner decision with an expected revision. Requires `flagOwner` or the operator. |
 | `GET /api/release-repositories` | The repositories on the Releases page. An API token needs `release` and gets only those in its repositories. |
 | `POST /api/release-repositories` | Add one. Body `{repository, patchAfterDays?}`: `repository` must be installed (and, for a token, one of its repositories); `patchAfterDays` sets its [automatic patch release](#automatic-patch-releases) as `PUT` does, and left out keeps the current setting. Adding one already there changes nothing else, so a retry is safe. `201` with the list as the caller sees it. An API token needs `release`. |
 | `PUT /api/release-repositories?repository=` | Set its [automatic patch release](#automatic-patch-releases). Body `{patchAfterDays}`: whole days from 1 to 3650, or `null` for off. Returns `{repository, patchAfterDays}`; `404` when it is not on the list. Operator only. |
@@ -295,7 +300,8 @@ The secret appears only in the response to `POST /api/tokens` and `POST /api/tok
 | `delete` | `none`, `own`, `all` | Deleting a schedule and its history. |
 | `attempts` | `none`, `own`, `all` | Reconciling and resolving attempts. |
 | `runs` | `true`, `false` | Reading workflow runs, their jobs and logs, in its repositories. |
-| `release` | `true`, `false` | Reading and comparing Apple observations, reading a repository's release state, including the latest tag's runs, cutting releases, making them public on TestFlight, and [deploying to staging and production](#staging-and-production), in its repositories; reading the [Releases page's list](#cutting-releases) and adding its repositories to it, with their automatic patch release. |
+| `flagOwner` | `true`, `false` | Read and decide build flags for explicitly listed repositories. |
+| `release` | `true`, `false` | Reading and comparing Apple observations, reading build flags and a repository's release state, including the latest tag's runs, cutting releases, making them public on TestFlight, and [deploying to staging and production](#staging-and-production), in its repositories; reading the [Releases page's list](#cutting-releases) and adding its repositories to it, with their automatic patch release. |
 
 `own` means schedules this token created; `createdByToken` on a schedule names its creator and is `null` when the operator created it. The workflow and ref lists need `create` or `edit` to be granted. `GET /api/meta` and `GET /api/cron-preview` work for any token.
 
@@ -357,6 +363,9 @@ Lowering a limit doesn't change existing schedules, which keep running. It appli
 | `list_runs(repository?, workflow?, branch?, event?, limit?)` | `GET /api/runs` |
 | `get_run(id, repository)` | `GET /api/runs/:id` |
 | `get_job_log(id, repository)` | `GET /api/jobs/:id/log` |
+| `list_feature_flags(repository, revision?)` | `GET /api/feature-flags` |
+| `get_feature_flag(repository, featureId)` | `GET /api/feature-flags` with `featureId` |
+| `decide_feature_flag(repository, featureId, action, expectedRevision, reason, requestId)` | `POST /api/feature-flags/decision` |
 | `get_release(repository)` | `GET /api/releases` |
 | `cut_release(repository, tag, sha)` | `POST /api/releases` |
 | `rebuild_release(repository, tag, sha)` | `POST /api/releases/rebuild` |
@@ -464,6 +473,68 @@ A run can change its repository's release view when:
 - a push to the default branch started it, and its commit is not the head the saved view shows.
 
 A version tag is a `vX.Y.Z` tag, with or without a prerelease. A delivery that lacks a field these need counts as one that can. While a repository on the Releases page has no saved view, any delivery about it has one read. So CI for pull requests costs no release reads.
+
+## Build feature flags
+
+Flags are compile-time inputs. Git describes the code a repository understands. Pipeline keeps availability, owner decisions and history. Neither reading nor changing a flag dispatches a build, changes Git or requires the app to contact Pipeline at runtime. The API previews audiences. It does not certify a build, freeze an archive or publish a release.
+
+### Enrolling a repository
+
+Commit `.github/feature-flags.json` to the default branch of a repository the GitHub App can read (Contents read). For example,
+
+```json
+{
+  "version": 1,
+  "features": [
+    {
+      "id": "offline",
+      "name": "Offline reading",
+      "rationale": "Read saved articles without a connection",
+      "owner": "Mobile",
+      "activationTicket": "APP-17",
+      "prerequisites": ["APP-12", "LIB-42"]
+    }
+  ]
+}
+```
+
+Use exactly those fields. IDs start with a lower-case ASCII letter and contain up to 100 lower-case letters, digits, dots, underscores or hyphens. Use current Kanvil ticket keys, unique prerequisites and a separate activation ticket. Each file holds at most 100 features and 256,000 characters, each feature up to 50 prerequisites. An empty features array is valid.
+
+The operator calls `POST /api/feature-flags/import` with `{repository, sha, expectedRevision, requestId, reason}`. Use the full current default-branch SHA and revision zero for the first import. Pipeline resolves the head and reads that exact commit. The first successful import enrolls the repository. Reimport after changing the file. Existing IDs retain their decisions. A new ID starts Dev only. An ID stays bound to its activation ticket. Omitting an ID on import retires it permanently, so review removals before importing. A held ID cannot be removed. A missing or malformed file never retires anything.
+
+`GET /api/feature-flags?repository=owner/repo` returns the repository revision and status. An `unregistered` repository has revision zero. An enrolled repository has an imported `sha` and the current `head`. Even when those differ, an identical declaration blob is `current`. A `missing` file or an `inconsistent` blob leaves the saved flags visible with `builds: null`. A GitHub read failure returns 502. Only an unregistered repository can follow an unenrolled build path.
+
+Add `featureId=offline` for one flag and its decision history, newest first. Add `revision=N` to retrieve the immutable catalog and audit record at a positive revision, without live readiness. Every import or decision advances the repository revision by one. Changes publish a `feature-flags` event for the repository.
+
+### Audiences and decisions
+
+| Availability | Dev | Verified internal-only | Promotable (public testing and App Store) |
+|---|---|---|---|
+| `dev` | Yes | No | No |
+| `internal` | Yes | Yes | No |
+| `distribution` | Yes | Yes | Yes |
+
+The three lists in `builds` are `dev`, `internalOnly` and `distribution`. Retired IDs appear in none. Use the internal preview only for a verified internal-only build that cannot be promoted. There is no separate App Store switch.
+
+The operator may delegate decisions by issuing an API token with `permissions: {"flagOwner":true}` and an explicit repository list. In the token editor, choose **Approve build flags and holds** and select the repositories. Replacing permissions without it removes the grant. A release token can read flags in its repositories. It cannot import declarations, grant itself authority or approve a change.
+
+Call `POST /api/feature-flags/decision` with a body such as
+
+```json
+{"repository":"example-org/mobile","featureId":"offline","action":"hold","reason":"Wait for owner review","expectedRevision":1,"requestId":"offline-hold-1"}
+```
+
+- `dev`, `internal` and `distribution` set availability. Widening availability requires current declarations and a fresh, successful readiness check.
+- `hold` records the reason and limits builds to Dev. It persists across imports, time, versions and completion. Only `release_hold` lifts it, leaving the feature Dev only for a separate decision.
+- `shipped` records the owner's report of shipment for a Distribution feature. It does not verify Apple history. Shipment remains recorded after a rollback.
+
+Both writes require a nonempty reason (up to 2,000 characters) and a repository-unique request ID (1–100 ASCII letters, digits, underscores or hyphens). An identical retry by the same actor returns the original receipt even after later changes. A competing revision or changed request under the same ID returns 409. Read again before making a new decision. The audit records actor, authority, time, reason, expected revision and prior and resulting decisions or import SHAs.
+
+### Readiness
+
+Live reads and promotions consult Kanvil's read-only ticket and relation endpoints. Pipeline checks the union of declared prerequisites and incoming blockers of the activation ticket. `added` and `missing` show disagreement with Git. Removing an edge cannot erase a declared prerequisite. Incomplete or held tickets are `outstanding`. Restricted, cancelled, archived, missing and unreadable data is `unknown`. Either list blocks promotion. Without configured Kanvil access, readiness stays unknown.
+
+A feature with prerequisites becomes ready when all are done and the activation ticket is accessible and free of holds. The activation ticket can remain open for the decision. With no prerequisites the activation ticket itself must be done. An unheld Dev feature then reports `decisionRequired: true`. Completion never changes availability. The projected states are `development`, `ready`, `held`, `enabled`, `shipped` and `retired`. Readiness and availability remain separate fields.
 
 ## Cutting releases
 

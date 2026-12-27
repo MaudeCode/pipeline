@@ -1,6 +1,7 @@
+import { importFlags } from "./feature-flags";
 import type { App } from "./app";
 import { nextOccurrence, parseCron } from "./cron";
-import { DEMO_REPOSITORIES, type FakeGitHub } from "./fake-github";
+import { blobSha, DEMO_REPOSITORIES, type FakeGitHub } from "./fake-github";
 import { randomBytes } from "node:crypto";
 import { runView } from "./projection";
 import { NO_PERMISSIONS, type Permissions, type TokenLimits } from "./store";
@@ -38,6 +39,13 @@ export async function seedDemo({ store, source }: Pick<App, "store" | "source">,
   }
   for (const r of [api, web, mobile, site, cli, worker]) await store.addReleaseRepository(r, now);
   await store.setPatchAfterDays(mobile, 80); // an app whose TestFlight builds expire after 90 days
+
+  const sha = fake.head(mobile).sha;
+  const contents = fake.flagManifests.get(sha)!;
+  const { catalog } = importFlags(null, { sha, contents, blob: blobSha(contents) });
+  if (!catalog) throw new Error("Invalid demo feature flags");
+  await store.appendFlags(mobile, catalog, { action: "import", sha, expectedRevision: 0, requestId: "demo", reason: "Enroll mobile",
+    actor: "demo", authority: "operator", at: new Date(now).toISOString(), before: null, after: sha });
 
   // Tokens with different reach. Their secrets are random and kept nowhere, so they show on the Tokens page but sign nothing in.
   const token = async (name: string, permissions: Partial<Permissions>, repositories: string[] | null, limits: TokenLimits, usedAgo: number | null) => {

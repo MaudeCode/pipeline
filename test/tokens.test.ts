@@ -5,7 +5,7 @@ let h: Harness;
 afterEach(() => h?.cleanup());
 
 const EVERYTHING = { read: "all", create: true, edit: "all", pause: "all", trigger: "all", delete: "all", attempts: "all", runs: true, release: true };
-const NO_PERMISSIONS = { read: "none", create: false, edit: "none", pause: "none", trigger: "none", delete: "none", attempts: "none", runs: false, release: false };
+const NO_PERMISSIONS = { read: "none", create: false, edit: "none", pause: "none", trigger: "none", delete: "none", attempts: "none", runs: false, release: false, flagOwner: false };
 const FIELDS = { name: "Nightly", repository: REPOS[0], workflow: "nightly.yml", ref: "main", cron: "0 3 * * *", timezone: "UTC", inputs: {} };
 
 const bearer = (secret: string) => ({ authorization: `Bearer ${secret}` });
@@ -360,6 +360,7 @@ describe("managing tokens", () => {
     { field: "name", patch: { name: "" } },
     { field: "name", patch: { name: "x".repeat(101) } },
     { field: "name", patch: { name: "Taken" } },
+    { field: "repositories", patch: { permissions: { flagOwner: true } } },
     { field: "permissions", patch: { permissions: { read: "everything" } } },
     { field: "permissions", patch: { permissions: { read: true } } },
     { field: "permissions", patch: { permissions: { create: "all" } } },

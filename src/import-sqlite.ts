@@ -7,7 +7,7 @@ import { SCHEMA_VERSION, migrate } from "./store";
 /** The tables that are copied. One that refers to another comes after it. */
 export const COPIED = [
   "api_tokens", "schedules", "occurrences", "attempts", "sessions", "webhook", "release_repositories",
-  "deployments", "starts", "page_snapshots", "fixed_answers", "github_usage", "rate_limits", "apple_observers",
+  "deployments", "starts", "page_snapshots", "fixed_answers", "github_usage", "rate_limits", "apple_observers", "flag_revisions",
 ];
 /**
  * The tables that are not. The change log goes on in both databases if someone goes back to the file, so the new one

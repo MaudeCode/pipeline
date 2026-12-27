@@ -120,7 +120,7 @@ const LOCK = 7_473_669;
 const UNAVAILABLE = /^(ERR_POSTGRES_(CONNECTION|IDLE|LIFETIME)_|08|28|53|57P|55P03|25P03|25006)/;
 
 /** At most `size` at once, in the order they came. One not let in after `WAIT_MS` fails without having started. */
-function gate(size: number) {
+export function gate(size: number, timeout = (): Error => new DatabaseUnavailable("No connection came free in time")) {
   let free = size;
   const waiting: (() => void)[] = [];
   return async <T>(work: () => Promise<T>): Promise<T> => {
@@ -133,7 +133,7 @@ function gate(size: number) {
         };
         const timer = setTimeout(() => {
           waiting.splice(waiting.indexOf(enter), 1);
-          reject(new DatabaseUnavailable("No connection came free in time"));
+          reject(timeout());
         }, WAIT_MS);
         waiting.push(enter);
       });

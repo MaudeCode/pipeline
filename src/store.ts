@@ -1,3 +1,4 @@
+import type { Catalog, FlagAudit } from "./feature-flags";
 import type { SQL } from "bun";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
@@ -30,8 +31,8 @@ export type ScheduleRow = ScheduleFields & {
 
 /** What a permission reaches: nothing, the schedules this token created, or every schedule in its repositories. */
 export type Scope = "none" | "own" | "all";
-export type Permissions = { read: Scope; create: boolean; edit: Scope; pause: Scope; trigger: Scope; delete: Scope; attempts: Scope; runs: boolean; release: boolean };
-export const NO_PERMISSIONS: Permissions = { read: "none", create: false, edit: "none", pause: "none", trigger: "none", delete: "none", attempts: "none", runs: false, release: false };
+export type Permissions = { read: Scope; create: boolean; edit: Scope; pause: Scope; trigger: Scope; delete: Scope; attempts: Scope; runs: boolean; release: boolean; flagOwner: boolean };
+export const NO_PERMISSIONS: Permissions = { read: "none", create: false, edit: "none", pause: "none", trigger: "none", delete: "none", attempts: "none", runs: false, release: false, flagOwner: false };
 
 export const LIMIT_KEYS = ["minIntervalMinutes", "maxSchedules", "triggerCooldownMinutes"] as const;
 /** What the operator set for one token. An absent key means unlimited. */
@@ -313,6 +314,12 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
      scope TEXT PRIMARY KEY, account TEXT, observation TEXT, problem TEXT, deliveries TEXT NOT NULL DEFAULT '[]',
      ticket TEXT, reading_until BIGINT NOT NULL DEFAULT 0, due_at BIGINT NOT NULL DEFAULT 0, retry_at BIGINT NOT NULL DEFAULT 0
    );`,
+  // Each accepted change is both the next immutable catalog and the receipt for a retry.
+  `CREATE TABLE IF NOT EXISTS flag_revisions (
+     repository TEXT COLLATE nocase NOT NULL, revision BIGINT NOT NULL, request_id TEXT NOT NULL,
+     feature_id TEXT, catalog TEXT NOT NULL, audit TEXT NOT NULL,
+     PRIMARY KEY (repository, revision), UNIQUE (repository, request_id)
+   );`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -527,6 +534,29 @@ export class Store {
     });
     for (const outcome of outcomes) this.tell(outcome);
     return result;
+  }
+
+  async flagRevision(repository: string, revision?: number) {
+    const row = await this.get(
+      `SELECT revision, catalog, audit FROM flag_revisions WHERE repository = ?${revision === undefined ? "" : " AND revision = ?"} ORDER BY revision DESC LIMIT 1`,
+      repository, ...(revision === undefined ? [] : [revision]));
+    return row && { revision: Number(row.revision), catalog: JSON.parse(String(row.catalog)) as Catalog, audit: JSON.parse(String(row.audit)) as FlagAudit };
+  }
+
+  async flagReceipt(repository: string, requestId: string) {
+    const row = await this.get("SELECT audit FROM flag_revisions WHERE repository = ? AND request_id = ?", repository, requestId);
+    return row && JSON.parse(String(row.audit)) as FlagAudit | null;
+  }
+
+  async flagHistory(repository: string, featureId: string, through: number) {
+    const rows = await this.all("SELECT audit FROM flag_revisions WHERE repository = ? AND feature_id = ? AND revision <= ? ORDER BY revision DESC", repository, featureId, through);
+    return rows.map(r => JSON.parse(String(r.audit)) as FlagAudit);
+  }
+
+  async appendFlags(repository: string, catalog: Catalog, audit: FlagAudit) {
+    await this.write([{ resource: "feature-flags", repository }, { resource: "feature-flags", repository, by: this.copy }],
+      "INSERT INTO flag_revisions (repository, revision, request_id, feature_id, catalog, audit) VALUES (?, ?, ?, ?, ?, ?)",
+      repository, audit.expectedRevision + 1, audit.requestId, audit.action === "import" ? null : audit.featureId, JSON.stringify(catalog), JSON.stringify(audit));
   }
 
   // The change log

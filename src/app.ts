@@ -1,3 +1,4 @@
+import { buildFlags, decideFlag, flagReadiness, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -9,12 +10,12 @@ import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFL
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, OUTCOMES, announced, deployedRunSha, distributionView, environmentView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
+import { DEPLOY_JOBS, OUTCOMES, announced, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { compareVersions, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
 import { madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -117,7 +118,7 @@ function sessionView(identity: Identity) {
 /** The first letters of up to two words of a name, for someone with no picture. */
 const initials = (name: string) => (name.match(/\p{L}+/gu) ?? []).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
 
-export type AppOptions = { config: Config; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail and Apple. */ fetch?: typeof fetch };
+export type AppOptions = { config: Config; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail, Apple and Kanvil. */ fetch?: typeof fetch };
 export type App = Awaited<ReturnType<typeof createApp>>;
 
 class HttpError extends Error {
@@ -192,6 +193,8 @@ export const TOKEN_ROUTES = new Set([
   "GET jobs/:id/log",
   "GET distribution",
   "POST distribution/compare",
+  "GET feature-flags",
+  "POST feature-flags/decision",
   "GET releases",
   "POST releases",
   "POST releases/public",
@@ -237,6 +240,7 @@ function authorize(principal: Principal, actions: Action | Action[], schedule?: 
 
 export async function createApp({ config, now = Date.now, deadline, log = new Logger(undefined, now), fetch: send = globalThis.fetch }: AppOptions) {
   log.addSecret(config.operatorToken);
+  if (config.kanvil) log.addSecret(config.kanvil.token);
   log.addSecret(config.github.privateKey);
   for (const app of config.apple) log.addSecret(app.webhookSecret);
   if (config.databaseUrl) {
@@ -1563,6 +1567,103 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     return json({ occurrence: (await occurrenceViews(store, [o]))[0] }, status);
   }
 
+  const manifestFor = (repository: string) => fromGitHub("feature flags", () => github.flagManifest(repository));
+
+  async function flagsFor(repository: string, query: URLSearchParams) {
+    const revision = query.has("revision") ? id(query.get("revision")!) : undefined;
+    const row = await store.flagRevision(repository, revision);
+    const featureId = query.get("featureId");
+    if (!row) {
+      if (revision || featureId !== null) throw new HttpError(404, { error: "Feature or revision not found" });
+      return json({ repository, status: "unregistered", revision: 0, flags: [], builds: null });
+    }
+    const { catalog } = row;
+    const selected = catalog.flags.filter(f => featureId === null || f.id === featureId);
+    if (featureId !== null && !selected.length) throw new HttpError(404, { error: "Feature not found" });
+    const base = { repository, revision: row.revision, sha: catalog.sha };
+    // A past decision is immutable. Don't present today's tracker state as historical evidence.
+    if (revision) return json({ ...base, status: "historical", flags: selected, audit: row.audit });
+    const manifest = await manifestFor(repository);
+    const status = manifestStatus(catalog, manifest);
+    const readiness = flagReadiness(config.kanvil, send);
+    const flags = await Promise.all(selected.map(async f => flagView(f, f.retired ? null : await readiness(f))));
+    const current = { ...base, status, head: manifest.sha };
+    if (featureId !== null) return json({ ...current, flag: flags[0], history: await store.flagHistory(repository, featureId, row.revision) });
+    const builds = status === "current" ? {
+      dev: buildFlags(flags, "dev"), internalOnly: buildFlags(flags, "internalOnly"), distribution: buildFlags(flags, "distribution"),
+    } : null;
+    return json({ ...current, flags, builds });
+  }
+
+  async function writeFlags(req: Request, principal: Principal, importing: boolean) {
+    if (importing) operatorOnly(principal);
+    else authorize(principal, "flagOwner");
+    const body = await readJson(req);
+    const repository = await bodyRepository(principal, body);
+    if (!repository) throw new HttpError(404, { error: "GitHub App is not installed on that repository" });
+    const write = flagWrite(body, importing);
+    if (!write) throw new HttpError(400, { error: "Invalid feature flag request" });
+    const identity = principal.kind === "operator" && principal.via === "session" ? await auth.identity(req) : null;
+    const actor = principal.kind === "token" ? `token:${principal.token.id}` :
+      identity?.method === "oidc" ? `oidc:${identity.subject}` : `operator:${principal.via}`;
+    const authority = principal.kind === "token" ? "flagOwner" : "operator";
+    const receipt = (audit: FlagAudit) => json({ repository, revision: audit.expectedRevision + 1, audit });
+    const replay = async () => {
+      const saved = await store.flagReceipt(repository, write.requestId);
+      if (!saved) return null;
+      if (saved.actor !== actor || !Object.entries(write).every(([key, value]) => Reflect.get(saved, key) === value)) {
+        throw new HttpError(409, { error: "Request ID already used for another change" });
+      }
+      return receipt(saved);
+    };
+    // Check the receipt after reading the revision so a concurrent retry sees the winning write.
+    const current = async () => {
+      const row = await store.flagRevision(repository);
+      const saved = await replay();
+      if (!saved && (row?.revision ?? 0) !== write.expectedRevision) {
+        throw new HttpError(409, { error: "Feature revision changed. Read the catalog again." });
+      }
+      return { row, saved };
+    };
+    // Read peers outside the database lock. Recheck under the lock before committing.
+    const { row, saved } = await current();
+    if (saved) return saved;
+    let catalog: Catalog;
+    let values: Pick<FlagAudit, "before" | "after">;
+    if (write.action === "import") {
+      const manifest = await manifestFor(repository);
+      if (manifest.sha !== write.sha) throw new HttpError(409, { error: "Import the current default branch commit" });
+      const result = importFlags(row?.catalog ?? null, manifest);
+      if (!result.catalog) throw new HttpError(result.status, { error: result.error });
+      catalog = result.catalog;
+      values = { before: row?.catalog.sha ?? null, after: catalog.sha };
+    } else {
+      const flag = row?.catalog.flags.find(f => f.id === write.featureId);
+      if (!row || !flag) throw new HttpError(404, { error: "Feature not found" });
+      catalog = row.catalog;
+      let readiness;
+      if (promotes(flag, write.action)) {
+        if (manifestStatus(catalog, await manifestFor(repository)) !== "current") throw new HttpError(409, { error: "Import the current declarations first" });
+        readiness = await flagReadiness(config.kanvil, send)(flag);
+      }
+      const result = decideFlag(flag, write, readiness);
+      if (!result.after) throw new HttpError(409, { error: result.error });
+      Object.assign(flag, result.after);
+      values = result;
+    }
+    return store.locked(async () => {
+      if (principal.kind === "token") {
+        const token = await store.getToken(principal.token.id);
+        if (!token?.permissions.flagOwner || !inRepositories(token, repository)) throw new HttpError(403, { error: "Owner grant revoked" });
+      }
+      const retried = await current();
+      if (retried.saved) return retried.saved;
+      const audit: FlagAudit = { ...write, ...values, actor, authority, at: new Date(now()).toISOString() };
+      await store.appendFlags(repository, catalog, audit);
+      return receipt(audit);
+    });
+  }
+
   async function api(req: Request, path: string, url: URL, principal: Principal): Promise<Response> {
     const method = req.method;
     const parts = path.split("/").slice(2); // ["schedules", "1", "pause"]
@@ -1657,6 +1758,11 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       const { text, truncated } = read;
       const head = truncated ? `[The last ${LOG_LIMIT_BYTES / 1024} KB of the log]\n` : "";
       return new Response(head + text, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+
+    if (resource === "feature-flags") {
+      if (method === "GET" && parts.length === 1) return flagsFor(await repositoryFor(principal, ["release", "flagOwner"], url), url.searchParams);
+      if (method === "POST" && parts.length === 2 && (rawId === "import" || rawId === "decision")) return writeFlags(req, principal, rawId === "import");
     }
 
     // The Releases page's list. It is not a limit: what a token may release is its permission and repositories. A token

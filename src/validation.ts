@@ -125,6 +125,8 @@ export function validateToken(
     }
   }
 
+  if (permissions.flagOwner && repositories === null) errors.repositories = "List the repositories this token can make owner decisions for";
+
   const limits = input.limits ?? currentLimits;
   if (input.limits === null || typeof limits !== "object" || Array.isArray(limits)) {
     errors.limits = "Limits must be a JSON object";
@@ -300,4 +302,48 @@ export function validateHistory(body: Record<string, unknown>, app: { appId: str
     records.push({ id, version, number, sha, source, tag, publicAt, storeAt });
   }
   return records;
+}
+
+export type Declaration = { id: string; name: string; rationale: string; owner: string; activationTicket: string; prerequisites: string[] };
+export const FLAG_ACTIONS = ["dev", "internal", "distribution", "hold", "release_hold", "shipped"] as const;
+export type FlagWrite = { expectedRevision: number; requestId: string; reason: string } & (
+  | { action: "import"; sha: string }
+  | { action: typeof FLAG_ACTIONS[number]; featureId: string }
+);
+
+const FLAG_ID = /^[a-z][a-z0-9_.-]{0,99}$/;
+export const TICKET_KEY = /^[A-Z][A-Z0-9]{1,9}-[1-9]\d{0,14}$/;
+
+/** Accept only declarations. A Git change can't carry a decision or release a hold. */
+export function declarations(contents: string): Declaration[] | null {
+  if (contents.length > 256_000) return null;
+  let manifest;
+  try {
+    manifest = JSON.parse(contents);
+  } catch {
+    return null;
+  }
+  if (manifest?.version !== 1 || !Array.isArray(manifest.features) || manifest.features.length > 100 || Object.keys(manifest).length !== 2) return null;
+  const flags: Declaration[] = [];
+  for (const row of manifest.features) {
+    if (!row || typeof row !== "object" || Object.keys(row).length !== 6) return null;
+    const { id, name, rationale, owner, activationTicket, prerequisites } = row;
+    if (![id, name, rationale, owner, activationTicket].every(v => typeof v === "string" && v.trim() && v.length <= 2000)) return null;
+    if (!FLAG_ID.test(id) || flags.some(f => f.id === id) || !TICKET_KEY.test(activationTicket)) return null;
+    if (!Array.isArray(prerequisites) || prerequisites.length > 50 || new Set(prerequisites).size !== prerequisites.length ||
+        prerequisites.some(k => typeof k !== "string" || !TICKET_KEY.test(k) || k === activationTicket)) return null;
+    flags.push({ id, name, rationale, owner, activationTicket, prerequisites });
+  }
+  return flags;
+}
+
+export function flagWrite(body: Record<string, unknown>, importing: boolean): FlagWrite | null {
+  const { expectedRevision, requestId, sha, featureId, action } = body;
+  const reason = text(body.reason);
+  if (typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+      typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) || !reason || reason.length > 2000) return null;
+  const common = { expectedRevision, requestId, reason };
+  if (importing) return typeof sha === "string" && FULL_SHA.test(sha) && Object.keys(body).length === 5 ? { ...common, action: "import", sha } : null;
+  const choice = FLAG_ACTIONS.find(a => a === action);
+  return choice && typeof featureId === "string" && FLAG_ID.test(featureId) && Object.keys(body).length === 6 ? { ...common, action: choice, featureId } : null;
 }

@@ -186,7 +186,7 @@ A plain page under Settings. Off, it is the empty state: "No webhook yet" and th
 Selects use a drawn chevron, so they look the same in every browser. `.combobox` is a text input with a filtered `[role=listbox]` below, following the WAI-ARIA 1.2 pattern. `.repository-list` is the scrolling tree of organizations and repositories in the token editor.
 
 ### Permission matrix
-`.matrix`: a compact table with one row per permission and a radio per scope (None, Own, All). Every grant is visible at once and changes in one click. Booleans that are not scoped (Create schedules, Read workflow runs, Cut releases and deploy) are checkboxes under it, from one table in `tokens.js`.
+`.matrix`: a compact table with one row per permission and a radio per scope (None, Own, All). Every grant is visible at once and changes in one click. Booleans that are not scoped (Create schedules, Read workflow runs, Cut releases and deploy, Approve build flags and holds) are checkboxes under it, from one table in `tokens.js`.
 
 ### Repository scope
 Radios for "All installed repositories (n)" or "Selected (n)", with the counts live. Selected opens the `.repository-list` (`repositoryPicker`): a filter box, then one `details` per organization with a tri-state checkbox and tally in its summary and a checkbox per repository inside.

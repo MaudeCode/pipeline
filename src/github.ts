@@ -785,6 +785,28 @@ export class GitHubClient {
     return toRun(await this.get<RawRun>(repository, `/actions/runs/${runId}`, "Reading workflow run failed"));
   }
 
+  private defaultHead(target: Installed, branch: string) {
+    return this.get<{ sha: string; html_url?: string; commit: { message: string; committer?: { date?: string } } }>(
+      target, `/commits/${encodeURIComponent(branch)}`, "Reading the default branch failed", CONTENTS);
+  }
+
+  /** Resolve the branch once, then read the declaration at that exact commit. */
+  async flagManifest(repository: string) {
+    const target = await this.installedOrThrow(repository);
+    const repo = await this.get<{ default_branch: string }>(target, "", "Reading repository failed");
+    const { sha } = await this.defaultHead(target, repo.default_branch);
+    try {
+      const file = await this.get<{ type: string; encoding: string; content: string; sha: string }>(
+        target, `/contents/.github/feature-flags.json?ref=${sha}`, "Reading feature flags failed", CONTENTS);
+      const contents = file.type === "file" && file.encoding === "base64" && typeof file.content === "string"
+        ? Buffer.from(file.content, "base64").toString("utf8") : "";
+      return { sha, blob: file.sha, contents };
+    } catch (error) {
+      if (error instanceof GitHubError && error.status === 404) return { sha, blob: null, contents: null };
+      throw error;
+    }
+  }
+
   /** The default branch's head and the repository's v* tags, read fresh. Needs Contents: read. */
   async releaseState(repository: string): Promise<ReleaseState> {
     const target = await this.installedOrThrow(repository);
@@ -792,7 +814,7 @@ export class GitHubClient {
     // Resolve the shared permission before starting any reads so a refusal cannot strand the commit request.
     const token = await this.repositoryToken(target, CONTENTS);
     const [commit, refs, workflow, publicWorkflow, stagingWorkflow, promoteWorkflow] = await Promise.all([
-      this.get<{ sha: string; html_url?: string; commit: { message: string; committer?: { date?: string } } }>(target, `/commits/${encodeURIComponent(repo.default_branch)}`, "Reading the default branch failed", CONTENTS),
+      this.defaultHead(target, repo.default_branch),
       this.paginate(`${repoPath(target)}/git/matching-refs/tags/v?per_page=100`, token, (b) => b as { ref: string; object: TagRef }[], "Listing tags failed"),
       this.releaseWorkflow(target),
       this.contractWorkflow(target, PUBLIC_WORKFLOW, "takesTag"),

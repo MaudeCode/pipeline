@@ -26,6 +26,7 @@ export type Config = {
   fakeGitHubLatencyMs: number;
   /** Where failed, missed and unclear runs are reported; null when Cowtail is not set up. */
   cowtail: CowtailConfig | null;
+  kanvil: { url: string; token: string } | null;
   /** Pocket ID (or any OIDC provider) sign-in; null when OIDC_ISSUER_URL is unset. */
   oidc: OidcConfig | null;
   apple: AppleApp[];
@@ -114,24 +115,30 @@ export function loadDatabaseUrl(env: Env, errors: string[]): string | null {
   return url;
 }
 
-/** Cowtail notifications: COWTAIL_URL and COWTAIL_TOKEN, both or neither. */
-function loadCowtail(env: Env, errors: string[]): CowtailConfig | null {
-  const raw = env.COWTAIL_URL?.trim() || undefined;
-  const token = secret(env, "COWTAIL_TOKEN");
+/** Optional bearer services use the same transport and secret-file rules. */
+function service(env: Env, errors: string[], name: "COWTAIL" | "KANVIL") {
+  const raw = env[`${name}_URL`]?.trim();
+  const token = secret(env, `${name}_TOKEN`);
   if (!raw && !token) return null;
   if (!raw || !token) {
-    errors.push(`Cowtail notifications are partially configured; also set ${raw ? "COWTAIL_TOKEN (or COWTAIL_TOKEN_FILE)" : "COWTAIL_URL"}`);
+    const missing = raw ? `${name}_TOKEN (or ${name}_TOKEN_FILE)` : `${name}_URL`;
+    errors.push(`${name === "COWTAIL" ? "Cowtail notifications are" : "Kanvil is"} partially configured; also set ${missing}`);
     return null;
   }
   const url = parseUrl(raw);
   if (!url || !isSecureOrLoopback(url)) {
-    errors.push("COWTAIL_URL must be an https URL");
+    errors.push(`${name}_URL must be an https URL`);
     return null;
   }
+  return { url: url.origin + url.pathname.replace(/\/$/, ""), token };
+}
+
+function loadCowtail(env: Env, errors: string[]): CowtailConfig | null {
+  const cowtail = service(env, errors, "COWTAIL");
+  if (!cowtail) return null;
   const publicUrl = parseUrl(env.PUBLIC_URL?.trim());
   return {
-    url: url.origin + url.pathname.replace(/\/$/, ""),
-    token,
+    ...cowtail,
     publicUrl: publicUrl && isSecureOrLoopback(publicUrl) ? publicUrl.origin + publicUrl.pathname.replace(/\/$/, "") : null,
   };
 }
@@ -211,6 +218,7 @@ export function loadConfig(env: Env = process.env): Config {
     fakeGitHubLatencyMs: Math.max(Number(env.FAKE_GITHUB_LATENCY_MS) || 0, 0),
     cowtail: loadCowtail(env, errors),
     apple: fakeGitHub ? [] : loadApple(env, errors),
+    kanvil: service(env, errors, "KANVIL"),
     oidc: loadOidc(env, errors),
     github: {
       apiUrl: (env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/$/, ""),
