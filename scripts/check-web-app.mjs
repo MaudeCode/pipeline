@@ -1294,7 +1294,7 @@ cases.set("flag-import", ({ page, origin, engine }) => checkFlagImport(page, ori
     await page.screenshot({ path: `${out}/${engine}-${width}-flag-${state}.png` });
   }
 }));
-cases.set("connections", ({ page, origin, engine, atRest }) => checkConnections(page, origin, async state => {
+cases.set("connections", ({ page, origin, h, engine, atRest }) => checkConnections(page, origin, h, async state => {
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
     await atRest();

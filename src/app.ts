@@ -8,7 +8,7 @@ import { extname, join } from "node:path";
 import { checkAppleKey, observeApple } from "./apple";
 import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Identity, type Principal } from "./auth";
 import { appleKey, type AppleObserver, type Config } from "./config";
-import { ConnectionError, connectedApps, filled, kanvilAddress, kanvilProjects, seal, unseal, type Connections } from "./connections";
+import { ConnectionError, connectedApps, kanvilProjects, seal, unseal, type Connections } from "./connections";
 import { DatabaseUnavailable, postgres, sqlite } from "./database";
 import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFLOW, STAGING_WORKFLOW, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
 import { Logger } from "./log";
@@ -19,7 +19,7 @@ import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
 import { madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -293,7 +293,8 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     log.addSecret(kanvil?.token);
     config.kanvil = given.kanvil ?? kanvil ?? null;
     config.cleanupToken = given.kanvil ? given.cleanupToken : kanvil?.token;
-    config.apple = demoObserver ? [] : [...given.apple, ...connectedApps(saved ?? {}, trustedApps)
+    // Without a token that may create tickets, no shipment waits for one.
+    config.apple = demoObserver ? [] : [...given.apple, ...connectedApps({ ...saved, ...(!config.cleanupToken && { tickets: {} }) }, trustedApps)
       .filter(app => !given.apple.some(a => a.appId === app.appId || a.repository.toLowerCase() === app.repository.toLowerCase()))];
   }
   await applyConnections();
@@ -1587,34 +1588,42 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     };
   }
 
+  /** The projects tickets can go to. Server settings may name a Kanvil that is only read. */
+  async function ticketProjects(signal: AbortSignal) {
+    if (!config.kanvil) return [];
+    if (!config.cleanupToken) throw new HttpError(422, { error: "Set KANVIL_CLEANUP_TOKEN on the server to open tickets" });
+    return kanvilProjects(config.kanvil, send, signal);
+  }
+
   /** Check what was entered with the service itself, then save it for every copy. */
   async function changeConnections(req: Request, method: string, what: string | undefined) {
     const signal = (deadline ?? AbortSignal.timeout)(15_000);
     const body = method === "PUT" ? await readJson(req) : {};
+    const checked = <T>(v: Validation<T>): T => {
+      if (!v.ok) throw new HttpError(422, { error: "Invalid connection", fields: v.errors });
+      return v.value;
+    };
     let change: (saved: Connections) => Connections;
     if (what === "apple") {
       if (method === "DELETE") change = ({ apple: _, ...rest }) => rest;
       else {
-        const { issuerId, keyId, privateKey } = filled(body, { issuerId: "issuer ID", keyId: "key ID", privateKey: "private key" }) as NonNullable<Connections["apple"]>;
-        const key = appleKey(privateKey);
-        if (!key) throw new ConnectionError("Paste the whole .p8 file from App Store Connect", "privateKey");
-        await checkAppleKey({ issuerId, keyId, key }, trustedApps, send, now, signal);
-        change = saved => ({ ...saved, apple: { issuerId, keyId, privateKey } });
+        const apple = checked(validateAppleKey(body));
+        await checkAppleKey({ ...apple, key: appleKey(apple.privateKey)! }, trustedApps, send, now, signal);
+        change = saved => ({ ...saved, apple });
       }
     } else if (what === "kanvil") {
       // Projects belong to the Kanvil they were chosen from.
       if (method === "DELETE") change = ({ kanvil: _, tickets: __, ...rest }) => rest;
       else {
-        const { url: address, token } = filled(body, { url: "address", token: "token" }) as { url: string; token: string };
-        const url = kanvilAddress(address);
-        if (!(await kanvilProjects({ url, token }, send, signal)).length) throw new ConnectionError("This token can add tickets to no project", "token");
-        change = ({ tickets, ...saved }) => ({ ...saved, kanvil: { url, token }, ...(saved.kanvil?.url === url && { tickets }) });
+        const kanvil = checked(validateKanvil(body));
+        if (!(await kanvilProjects(kanvil, send, signal)).length) throw new ConnectionError("This token can add tickets to no project", "token");
+        change = ({ tickets, ...saved }) => ({ ...saved, kanvil, ...(saved.kanvil?.url === kanvil.url && { tickets }) });
       }
     } else {
-      const { repository, projectId } = body;
+      const { repository, projectId } = checked(validateTicketProject(body));
       const app = (demoObserver ? [demoObserver] : trustedApps).find(a => a.repository === repository);
       if (!app) throw new HttpError(404, { error: "Unknown app" });
-      const project = projectId === null || !config.kanvil ? undefined : (await kanvilProjects(config.kanvil, send, signal)).find(p => p.id === projectId);
+      const project = projectId === null ? undefined : (await ticketProjects(signal)).find(p => p.id === projectId);
       if (projectId !== null && !project) throw new HttpError(422, { error: "Choose a project this Kanvil token can add tickets to" });
       change = saved => {
         const { [app.repository.toLowerCase()]: _, ...tickets } = saved.tickets ?? {};
@@ -2456,7 +2465,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       const projects = method === "GET" && rawId === "projects";
       if (change || projects || (method === "GET" && rawId === undefined)) {
         try {
-          if (projects) return json({ projects: config.kanvil ? await kanvilProjects(config.kanvil, send, (deadline ?? AbortSignal.timeout)(15_000)) : [] });
+          if (projects) return json({ projects: await ticketProjects((deadline ?? AbortSignal.timeout)(15_000)) });
           if (change) {
             await changeConnections(req, method, rawId);
             log.info("Connections changed", { what: rawId, method, by: who(principal) });

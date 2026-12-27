@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import { appleKey, isSecureOrLoopback, parseUrl, type AppleApp, type BuildApp } from "./config";
+import { appleKey, type AppleApp, type BuildApp } from "./config";
 
 /** What the operator connected on the Connections page. One sealed row holds it all. */
 export type Connections = {
@@ -9,7 +9,6 @@ export type Connections = {
   tickets?: Record<string, Project>;
 };
 export type Project = { id: string; name: string };
-type Fields = Record<string, string>;
 
 /** Thrown with the field to correct, or without one when the service is away. */
 export class ConnectionError extends Error {
@@ -55,15 +54,6 @@ export function connectedApps({ apple, tickets }: Connections, trusted: BuildApp
   });
 }
 
-/** The named fields of a request, trimmed. One left empty is named in the refusal. */
-export function filled(body: Record<string, unknown>, labels: Fields): Fields {
-  return Object.fromEntries(Object.entries(labels).map(([name, label]) => {
-    const value = body[name];
-    if (typeof value !== "string" || !value.trim()) throw new ConnectionError(`Enter the ${label}`, name);
-    return [name, value.trim()];
-  }));
-}
-
 /** The projects a Kanvil token can add tickets to. */
 export async function kanvilProjects({ url, token }: { url: string; token: string }, send: typeof fetch, signal: AbortSignal): Promise<Project[]> {
   const response = await send(url + "/api/v1/projects", { headers: { authorization: "Bearer " + token }, signal, redirect: "error", cache: "no-store" })
@@ -72,10 +62,4 @@ export async function kanvilProjects({ url, token }: { url: string; token: strin
   const rows = response.ok ? await response.json().catch(() => null) as { id: string; key: string; name: string; capabilities?: string[] }[] | null : null;
   if (!Array.isArray(rows)) throw new ConnectionError("Kanvil did not answer at this address", "url");
   return rows.filter(p => p.capabilities?.includes("ticket.write") ?? true).map(p => ({ id: p.id, name: p.name }));
-}
-
-export function kanvilAddress(raw: string): string {
-  const url = parseUrl(raw);
-  if (!url || !isSecureOrLoopback(url)) throw new ConnectionError("Enter an https address", "url");
-  return url.origin + url.pathname.replace(/\/$/, "");
 }

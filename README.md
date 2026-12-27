@@ -693,7 +693,7 @@ A full allowance returns `429` with `Cache-Control: no-store` and `Retry-After: 
 
 1. **App Store Connect** takes the issuer ID, key ID and `.p8` file of a team API key. Pipeline then reads every iOS app in `BUILD_WORKFLOWS` every 15 minutes: its builds, the external groups that have a public link, and the US App Store. The sections below say what it records.
 2. **Kanvil** takes its address and one token with the read and write scopes, limited to the projects that should get tickets.
-3. **Cleanup tickets** picks the Kanvil project for each app, or Off. [Tickets](#retiring-shipped-flags) open live, with the scope `app`.
+3. **Cleanup tickets** picks the Kanvil project for each app, or Off. When `KANVIL_URL` is set on the server, it needs `KANVIL_CLEANUP_TOKEN` too. [Tickets](#retiring-shipped-flags) open live, with the scope `app`.
 
 The credentials are kept in the database, encrypted with a key made from the operator token. After the operator token changes they cannot be read, and the page asks for them again. Every copy uses a change at once. `APPLE_APPS` and `KANVIL_*` still work and win over the page, for another storefront, one particular beta group, Apple's webhook or a separate reader token.
 

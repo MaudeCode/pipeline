@@ -10,12 +10,12 @@ const token = "synthetic-kanvil-token";
 const projectId = "01234567-89ab-4cde-8012-0123456789ab";
 
 /** Pipeline trusting one app's builds, with Apple and Kanvil as they answer that app's key and token. */
-async function setup() {
+async function setup(env: Record<string, string> = {}) {
   const repository = REPOS[0]!;
   const apple = app(repository, "123", "us");
   const { fetchApple } = applePeer([apple], () => h.clock.now());
   const trust = { audience: "builds", apps: [{ repository, repositoryId: "1", branch: "main", appId: "123", bundleId: apple.config.bundleId, platform: "IOS", workflows: { "ci.yml": "distribution" } }] };
-  h = await harness({ env: { BUILD_WORKFLOWS: JSON.stringify(trust) }, fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+  h = await harness({ env: { BUILD_WORKFLOWS: JSON.stringify(trust), ...env }, fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
     const to = new URL(input instanceof Request ? input.url : input);
     if (to.origin !== url) return fetchApple(to, init);
     if (new Headers(init?.headers).get("authorization") !== "Bearer " + token) return new Response(null, { status: 401 });
@@ -71,6 +71,16 @@ test("a key or token its service refuses is named on its field and not saved", a
     expect(refused.body.fields[field]).toBeString();
   }
   expect((await h.call("GET", "/api/connections")).body).toMatchObject({ apple: null, kanvil: null });
+});
+
+test("a server whose own Kanvil settings cannot open tickets says so instead of turning them on", async () => {
+  const { apple, repository, change } = await setup({ KANVIL_URL: url, KANVIL_TOKEN: token });
+  expect((await change("apple", apple.key)).status).toBe(200);
+  for (const refused of [await h.call("GET", "/api/connections/projects"), await change("tickets", { repository, projectId })]) {
+    expect(refused.status).toBe(422);
+    expect(refused.body.error).toContain("KANVIL_CLEANUP_TOKEN");
+  }
+  expect((await h.call("GET", "/api/connections")).body.apps).toMatchObject([{ project: null }]);
 });
 
 test("connections sealed with an earlier operator token are asked for again", async () => {

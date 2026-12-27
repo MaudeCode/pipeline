@@ -203,7 +203,8 @@ function asNewAs(read, wanted) {
 function relevant({ resource, repository }) {
   if (resource === "attempts" || resource === "schedules") return pageName === "schedules" || pageName === "history";
   if (resource === "feature-flags") return pageName === "releases" || pageName === "feature-flags";
-  if (resource === "release" || resource === "distribution") return pageName === "releases";
+  if (resource === "release") return pageName === "releases";
+  if (resource === "distribution") return pageName === "releases" || pageName === "connections";
   if (resource === "runs" || resource === "run") {
     const selected = new URLSearchParams(location.search).get("repository");
     return pageName === "runs" && (!selected || !repository || selected.toLowerCase() === repository.toLowerCase());

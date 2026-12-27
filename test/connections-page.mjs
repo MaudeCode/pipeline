@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
+import { demoObserver } from "../src/demo";
 
-/** Connect, choose where tickets go and disconnect, as the operator does. @param {import("playwright-core").Page} page @param {string} origin @param {(state: string) => Promise<void>} shot */
-export async function checkConnections(page, origin, shot) {
+/** Connect, choose where tickets go and disconnect, as the operator does. @param {import("playwright-core").Page} page @param {string} origin @param {import("./harness").Harness} h @param {(state: string) => Promise<void>} shot */
+export async function checkConnections(page, origin, h, shot) {
   await page.goto(origin + "/connections");
   const project = page.getByRole("combobox", { name: "Cleanup tickets for example-org/mobile" });
   await page.locator("#c-tickets select:enabled").waitFor();
   assert.equal(await project.locator("option:checked").textContent(), "Mobile");
   await project.selectOption("Website");
   await page.locator("#status", { hasText: "Cleanup tickets on" }).waitFor();
+  await page.unroute("**/api/events*"); // The harness holds it; from here the page hears of changes.
   await page.reload();
   await page.locator("#c-tickets select:enabled").waitFor();
   assert.equal(await project.locator("option:checked").textContent(), "Website", "the choice is saved");
+
+  // An Apple read that ends while the page is open shows without a reload.
+  const due = Date.now() + 2 * 24 * 60 * 60_000;
+  assert(await h.app.store.beginApple(demoObserver, "demo", "next", due));
+  await h.app.store.failApple(demoObserver, "next", due, "unavailable");
+  await h.tick();
+  await page.locator("#c-apple", { hasText: "Apple unavailable" }).waitFor();
 
   // A refused token is named on its field, and what was connected stays.
   await page.getByRole("button", { name: "Replace the Kanvil token" }).click();
