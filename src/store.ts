@@ -128,7 +128,7 @@ export type ReleaseRun = { id: number; htmlUrl: string | null };
 /** A release, promotion or deployment GitHub was asked to start: what it is of, and the tag's runs listed before it. */
 export type StartFields = { workflow: string; tag: string; sha: string; known: number[]; buildIntent?: string };
 /** `run` is null while GitHub's answer is awaited, and when it was lost or named none. `at` is when that wait ended. */
-export type StartRow = { sha: string; known: number[]; run: ReleaseRun | null; at: number };
+export type StartRow = { id: string; buildIntent: string | null; sha: string; known: number[]; run: ReleaseRun | null; at: number };
 
 /** Requests made to GitHub in the hour starting at `hour`, for one cause and with one kind of answer. */
 export type UsageRow = { hour: number; cause: Cause; answer: Answer; n: number };
@@ -766,6 +766,10 @@ export class Store {
     });
   }
 
+  async pendingBuild(repository: string, workflow: string) {
+    return !!await this.get("SELECT 1 FROM starts WHERE repository = ? AND workflow = ? AND build_intent IS NOT NULL AND run_id IS NULL LIMIT 1", repository, workflow);
+  }
+
   async dispatchedBuild(repository: string, runId: string) {
     const row = await this.get("SELECT build_intent FROM starts WHERE repository = ? AND run_id = ? AND build_intent IS NOT NULL", repository, Number(runId));
     return row && JSON.parse(String(row.build_intent)) as Record<string, unknown>;
@@ -795,8 +799,19 @@ export class Store {
 
   /** What was started for a tag of a workflow, newest first. */
   async startsOf(repository: string, workflow: string, tag: string): Promise<StartRow[]> {
-    const rows = await this.all(`SELECT sha, known, run_id AS "runId", html_url AS "htmlUrl", started_at AS at FROM starts WHERE repository = ? AND workflow = ? AND tag = ? ORDER BY number DESC`, repository, workflow, tag);
-    return rows.map(({ sha, known, runId, htmlUrl, at }) => ({ sha, known: JSON.parse(known as string), run: runId === null ? null : { id: runId, htmlUrl }, at }) as StartRow);
+    const rows = await this.all(`SELECT id, build_intent AS "buildIntent", sha, known, run_id AS "runId", html_url AS "htmlUrl", started_at AS at FROM starts WHERE repository = ? AND workflow = ? AND tag = ? ORDER BY number DESC`, repository, workflow, tag);
+    return rows.map(({ id, buildIntent, sha, known, runId, htmlUrl, at }) => ({ id, buildIntent, sha, known: JSON.parse(known as string), run: runId === null ? null : { id: runId, htmlUrl }, at }) as StartRow);
+  }
+
+  /** A dispatch response can be lost. Only a previously unseen run can belong to the newest unanswered start. */
+  async matchStart(starts: StartRow[], run: ReleaseRun) {
+    const named = starts.find(s => s.run?.id === run.id);
+    if (named) return named;
+    const pending = starts[0];
+    if (!pending || pending.run || pending.known.includes(run.id)) return;
+    if (!pending.buildIntent) return pending;
+    const bound = await this.run("UPDATE starts SET run_id = ?, html_url = ? WHERE id = ? AND run_id IS NULL", run.id, run.htmlUrl, pending.id);
+    if (bound || await this.get("SELECT 1 FROM starts WHERE id = ? AND run_id = ?", pending.id, run.id)) return pending;
   }
 
   // GitHub usage

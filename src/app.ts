@@ -921,7 +921,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       // A run is on the branch's head whatever commit it releases, so the commit is the one Pipeline started it for:
       // the run GitHub named, or, when the newest start's answer was lost, the one that was not listed before it. A run
       // Pipeline did not start is taken to be of its own commit.
-      const mine = standing && starts.find((s) => (s.run ? s.run.id === standing.id : s === started && !s.known.includes(standing.id)));
+      const mine = standing && await store.matchStart(starts, standing);
       if (standing) return { run: { id: standing.id, htmlUrl: standing.htmlUrl }, from: mine ? mine.sha : standing.headSha, created: false };
       // GitHub's run list can trail a dispatch it accepted. Until a run it did not list before shows up, the start
       // made moments ago stands; once one has, and finished, asking again is a retry.
@@ -1711,6 +1711,20 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     if (prior) return prior;
     const row = await store.flagRevision(repository);
     if (!row) throw conflict("Enroll this repository before reserving builds");
+    // A workflow can arrive before the dispatch response, or be the only evidence that GitHub accepted it.
+    // Recover by GitHub's title, never by a version or source supplied in the reservation.
+    if (input && await store.pendingBuild(repository, run.workflow) && !await store.dispatchedBuild(repository, runId)) {
+      const observed = await fromGitHub("the build run", () => github.getRun(repository, Number(runId)));
+      if (String(observed.id) !== runId || observed.headSha !== dispatchSha) throw conflict("Check the original dispatch identity");
+      const rebuild = rebuildRunTag(observed);
+      const tag = rebuild ? `rebuild ${rebuild}` : releaseRunTag(observed);
+      if (observed.event === "workflow_dispatch" && tag) {
+        await store.locked(async () => {
+          const starts = await store.startsOf(repository, run.workflow, tag);
+          await store.matchStart(starts, observed);
+        });
+      }
+    }
     const sha = input?.sha ?? url.searchParams.get("sha") ?? dispatchSha;
     if (!FULL_SHA.test(sha)) throw new HttpError(400, { error: "Supply a full selected commit SHA" });
     const build = await resolveBuild(repository, dispatchSha, sha, variant, row);

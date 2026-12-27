@@ -253,13 +253,16 @@ test("build evidence permits one same-source rebuild only for changed distributi
   expect(h.fake.taggedCommit(api, "v1.0.0")).toBe(sha);
 });
 
-test("a dispatched build cannot substitute another compatible source or version for the reviewed selection", async () => {
+test.each(["accepted", "lost response", "lost response then retry"])("a dispatched build cannot substitute another compatible source or version (%s)", async mode => {
   const { sha, input } = await candidate();
   await decide("distribution", 1);
   const head = h.fake.commit(api, "Compatible newer change");
-  const cut = await h.call("POST", "/api/releases", { ...release(sha), expectedRevision: 2 });
-  expect(cut.status).toBe(202);
-  const headers = await workflow(cut.body.release.run.id, "release.yml");
+  const cut = () => h.call("POST", "/api/releases", { ...release(sha), expectedRevision: 2 });
+  if (mode !== "accepted") h.fake.faults.dispatch.push({ kind: "create-then-status", status: 502 });
+  expect((await cut()).status).toBe(mode === "accepted" ? 202 : 502);
+  const id = h.fake.runs.at(-1)!.id;
+  if (mode === "lost response then retry") expect((await cut()).body.release.run.id).toBe(id);
+  const headers = await workflow(id, "release.yml");
   const body = { ...input, dispatchSha: head, variant: "distribution" };
   for (const change of [{ sha: head }, { version: "1.0.1" }]) {
     expect(await reserve({ ...body, ...change }, headers)).toMatchObject({ status: 409, body: { error: expect.stringContaining("dispatch") } });
