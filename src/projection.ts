@@ -1,3 +1,4 @@
+import type { Flag, Readiness } from "./feature-flags";
 import { formatLocal } from "./cron";
 import type { WorkflowJob, WorkflowRun } from "./github";
 import type { AttemptRow, AttemptState, CatchUp, OccurrenceRow, ScheduleRow, Store, TokenRow, WebhookRow } from "./store";
@@ -288,4 +289,19 @@ export function webhookView(w: WebhookRow | null) {
     delivery: w?.deliveredAt ? { at: iso(w.deliveredAt), event: w.event, repository: w.repository } : null,
     catchUp: w?.catchUp ? { at: iso(w.catchUp.at), found: catchUpFound(w.catchUp) } : null,
   };
+}
+
+const FLAG_STATES = {
+  development: { label: "In development", tone: "neutral" },
+  ready: { label: "Ready for decision", tone: "pending" },
+  held: { label: "On hold", tone: "warn" },
+  enabled: { label: "Enabled", tone: "ok" },
+  shipped: { label: "Shipped", tone: "ok" },
+  retired: { label: "Retired", tone: "neutral" },
+} satisfies Record<string, { label: string; tone: Tone }>;
+
+export function flagView(flag: Flag, readiness: Readiness | null) {
+  const state = flag.retired ? "retired" : flag.hold ? "held" : flag.shipped ? "shipped" :
+    flag.availability !== "dev" ? "enabled" : readiness?.ready ? "ready" : "development";
+  return { ...flag, readiness, state, ...FLAG_STATES[state], decisionRequired: state === "ready" };
 }

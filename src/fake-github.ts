@@ -1,6 +1,8 @@
 import { createHash, generateKeyPairSync, randomBytes, verify, type KeyObject } from "node:crypto";
 import { readWorkflow } from "./github";
 
+export const blobSha = (content: string) => createHash("sha1").update(content).digest("hex");
+
 /** Injected response for the next dispatch (or token) request. */
 export type Fault =
   | { kind: "status"; status: number; body?: unknown; headers?: Record<string, string> }
@@ -155,6 +157,8 @@ export class FakeGitHub {
   private tagListedAt = new Map<string, number>();
   /** Default-branch commits per repository, oldest first. */
   private history = new Map<string, { sha: string; message: string; date: number }[]>();
+  /** The build manifest at each commit. A later commit inherits it until replaced or removed. */
+  readonly flagManifests = new Map<string, string>();
   /** Tag refs per repository: tag name to the object it points at, a commit or an annotated tag. */
   private tagRefs = new Map<string, Map<string, { sha: string; type: "commit" | "tag" }>>();
   /** Annotated tag objects by SHA. */
@@ -313,6 +317,9 @@ export class FakeGitHub {
     announced(broken, "skipped", 41);
     done(cli, "ci.yml", "push", "main", "success", 100);
 
+    this.flagManifests.set(this.head(mobile).sha, JSON.stringify({ version: 1, features: [
+      { id: "offline", name: "Offline reading", rationale: "Read on flights", owner: "Mobile", activationTicket: "APP-1", prerequisites: ["APP-2"] },
+    ] }));
     headAt(worker, 60);
     this.setRefs(worker, { defaultBranch: "main", branches: ["main"], tags: ["v2.3.0", "v2.3.1"] });
     done(worker, "release.yml", "push", "v2.3.0", "success", 6 * 24 * 60);
@@ -355,6 +362,8 @@ export class FakeGitHub {
   commit(repository: string, message: string, date = this.now()): string {
     const commits = this.history.get(repository) ?? [];
     const sha = createHash("sha1").update(`${repository}\n${commits.length}\n${message}`).digest("hex");
+    const manifest = this.flagManifests.get(commits.at(-1)?.sha ?? "");
+    if (manifest !== undefined) this.flagManifests.set(sha, manifest);
     commits.push({ sha, message, date });
     this.history.set(repository, commits);
     return sha;
@@ -770,7 +779,6 @@ export class FakeGitHub {
     if ((rest.startsWith("actions/") && !token.permissions.actions) || (req.method === "GET" && this.refusedReads.has(path))) return denied();
     const refs = this.refs.get(repository) ?? { defaultBranch: "main", branches: ["main"], tags: [] };
     const workflows = this.workflows.get(repository) ?? [];
-    const blobSha = (content: string) => createHash("sha1").update(content).digest("hex");
 
     if (rest === "" && req.method === "GET") return Response.json({ full_name: repository, default_branch: refs.defaultBranch, html_url: `${this.web}/${repository}` });
 
@@ -841,6 +849,14 @@ export class FakeGitHub {
         return Response.json({ ref: body.ref, object: { sha: body.sha, type: "tag" } }, { status: 201 });
       }
       return notFound();
+    }
+
+    if (rest === "contents/.github/feature-flags.json" && req.method === "GET") {
+      if (!token.permissions.contents) return denied();
+      const ref = url.searchParams.get("ref") ?? "";
+      const file = this.history.get(repository)?.some((c) => c.sha === ref) && this.flagManifests.get(ref);
+      if (typeof file !== "string") return Response.json({ message: "Not Found" }, { status: 404 });
+      return Response.json({ type: "file", sha: blobSha(file), encoding: "base64", content: Buffer.from(file).toString("base64") });
     }
 
     if (rest === "contents/.github/workflows" && req.method === "GET") {

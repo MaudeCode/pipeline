@@ -1,6 +1,6 @@
 import { createMcpHandler, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
 import type { Logger } from "./log";
-import { PATCH_AFTER_MAX_DAYS } from "./validation";
+import { FLAG_ACTIONS, PATCH_AFTER_MAX_DAYS } from "./validation";
 
 type Args = Record<string, unknown>;
 
@@ -110,6 +110,28 @@ const TOOLS: Record<string, Tool> = {
     readOnly: true,
   },
   get_run: { route: "GET /api/runs/:id", description: "One workflow run with its jobs and their steps. Needs the runs permission.", ...inRepository },
+  list_feature_flags: {
+    route: "GET /api/feature-flags",
+    description: "Build audiences, feature availability, holds and live prerequisites. Pass revision for a historical snapshot. Needs release or flagOwner.",
+    ...repositoryOnly,
+    properties: { repository: REPOSITORY, revision: ID },
+  },
+  get_feature_flag: {
+    route: "GET /api/feature-flags",
+    description: "One feature with its decision history and the repository revision. Needs release or flagOwner.",
+    properties: { repository: REPOSITORY, featureId: { type: "string" } },
+    required: ["repository", "featureId"],
+    readOnly: true,
+  },
+  decide_feature_flag: {
+    route: "POST /api/feature-flags/decision",
+    description: "Record an owner decision. Needs flagOwner. Reuse requestId only for an identical retry. Releasing a hold leaves the feature Dev only.",
+    properties: {
+      repository: REPOSITORY, featureId: { type: "string" }, action: { type: "string", enum: FLAG_ACTIONS },
+      expectedRevision: ID, reason: { type: "string" }, requestId: { type: "string" },
+    },
+    required: ["repository", "featureId", "action", "expectedRevision", "reason", "requestId"],
+  },
   get_release: {
     route: "GET /api/releases",
     description: "The default branch's head, the latest vX.Y.Z release tag, how many commits are unreleased, suggested next tags, and the latest release's runs. mode says how the repository releases: \"tag\" (the tag starts its workflow) or \"dispatch\" (its release workflow is started and tags last). For dispatch, attempt is the newest release run for a later version that is running or failed ({tag, state, run}), or null. rebuild.available indicates whether to offer a new TestFlight build of rebuild.tag at head.sha. public is null unless the repository has a TestFlight Public workflow (testflight-public.yml taking tag); then it is {workflow, runs}, where runs holds the latest release's newest TestFlight Public run as {tag, state, run}, state being queued, running, succeeded or failed, and is empty when no matching submission run was found. Success describes the workflow, not Apple approval. deployment is null unless the repository has a staging or promotion workflow (deploy-staging.yml or promote-production.yml taking sha); then it is {staging, production, aheadOfProduction, canPromote, promoteBlocked}, where staging and production are each {workflow, deployedSha, latestRun, badge}: deployedSha is the commit that runs there, null when none was found, and latestRun its newest deployment run. canPromote is true when staging runs another commit than production, CI passed on it and no promotion is queued or running. promoteBlocked is {ci, reason} when only CI stands in the way, ci being running, failed or missing, else null. Needs the release permission.",

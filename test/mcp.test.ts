@@ -36,6 +36,9 @@ const TOOLS: Record<string, "read" | "destructive" | undefined> = {
   list_runs: "read",
   get_run: "read",
   get_job_log: "read",
+  list_feature_flags: "read",
+  get_feature_flag: "read",
+  decide_feature_flag: undefined,
   get_release: "read",
   cut_release: undefined,
   rebuild_release: undefined,
@@ -198,6 +201,24 @@ describe("the current protocol", () => {
     expect((await tool(client, "list_runs", { repository: REPOS[0], branch: "v1.0.0", event: "push" })).json().runs.map((r: { id: number }) => r.id)).toEqual([run.id]);
     const [job] = (await tool(client, "get_run", { id: run.id, repository: REPOS[0] })).json().jobs;
     expect((await tool(client, "get_job_log", { id: job.id, repository: REPOS[0] })).text).toBe("released\n");
+  });
+
+  test("feature flag tools enforce the operator's repository grant and reject self-approved release writes", async () => {
+    h = await harness({ demo: true });
+    const repository = "example-org/mobile";
+    const release = await connect((await issue({ release: true }, [repository])).secret);
+    const input = { repository, featureId: "offline" };
+    const write = { ...input, expectedRevision: 1, action: "hold", reason: "Keep private", requestId: crypto.randomUUID() };
+    expect((await tool(release, "list_feature_flags", { repository })).json().revision).toBe(1);
+    expect((await tool(release, "decide_feature_flag", write)).json().error).toContain("flagOwner");
+    const granted = await h.call("POST", "/api/tokens", { name: "owner", permissions: { flagOwner: true }, repositories: [repository] });
+    const owner = await connect(granted.body.secret);
+    expect((await tool(owner, "decide_feature_flag", { ...write, repository: REPOS[0] })).json().error).toContain("not installed");
+    expect((await tool(owner, "decide_feature_flag", write)).json().revision).toBe(2);
+    expect((await tool(release, "get_feature_flag", input)).json().flag.hold).toBe(write.reason);
+    const lift = { ...write, action: "release_hold", expectedRevision: 2, requestId: crypto.randomUUID() };
+    expect((await tool(release, "decide_feature_flag", lift)).json().error).toContain("flagOwner");
+    expect((await tool(release, "decide_feature_flag", { ...lift, action: "distribution" })).json().error).toContain("flagOwner");
   });
 
   test("the release tools cut a release from the head get_release returns, then follow its runs", async () => {
