@@ -489,6 +489,13 @@ test("a feature nobody outside the team ever had retires without a cleanup ticke
   expect((await enroll(api, [], 3)).status).toBe(200);
 });
 
+test("a feature in a public product waits for its ticket even before Apple is read", async () => {
+  const { report } = await shipment();
+  expect((await report()).status).toBe(200);
+  expect(await cleanupDetail()).toBeNull();
+  expect((await enroll(api, [], 2)).status).toBe(409);
+});
+
 test("shadow shipments leave no tracker work for a later live worker", async () => {
   const { tracker, report, archive, apple } = await shipment({ mode: "shadow" });
   await report();

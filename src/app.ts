@@ -2036,11 +2036,13 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     const removed = previous.flags.filter(f => !f.retired && catalog.flags.some(next => next.id === f.id && next.retired));
     if (!removed.length) return;
     const { app, records } = await cleanupHistory(repository);
+    const products = await store.buildHistory(repository);
     for (const flag of removed) {
       const record = records.get(flag.id);
-      // Never in a build that people outside the team could install, so there is nothing to prove.
-      if (!record) continue;
-      if (!enabledForDistribution(flag) || !record.ticket || record.quarantine || record.shipment.evidence.appId !== app?.appId) {
+      // A feature in no product made for people outside the team has nothing to prove. One that is in such a product
+      // may be public already, before Apple has been read and its ticket opened.
+      if (!record && !(app?.cleanup && products.some(p => p.receipt?.variant === "distribution" && p.receipt.included.includes(flag.id)))) continue;
+      if (!enabledForDistribution(flag) || !record?.ticket || record.quarantine || record.shipment.evidence.appId !== app?.appId) {
         throw new HttpError(409, { error: `Retiring ${flag.id} requires Distribution and a verified cleanup ticket` });
       }
     }

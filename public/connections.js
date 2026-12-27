@@ -40,7 +40,7 @@ function actions(what, name, on, body) {
   group.append(button(`Replace the ${name} ${what === "apple" ? "key" : "token"}`, "rotate-ccw", open, "quiet"), button(`Disconnect ${name}`, "ban", async () => {
     if (!(await confirmAction({ title: `Disconnect ${name}?`, body, action: "Disconnect", danger: true }))) return;
     connections = await api("DELETE", `${path}/${what}`);
-    projects = null;
+    if (what === "kanvil") projects = null;
     render();
     notify(`${name} disconnected`);
   }, "quiet"));

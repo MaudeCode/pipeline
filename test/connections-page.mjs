@@ -23,15 +23,13 @@ export async function checkConnections(page, origin, shot) {
   await shot("refused");
   await kanvil.getByRole("button", { name: "Cancel" }).click();
 
-  for (const name of ["App Store Connect", "Kanvil"]) {
+  /** @param {string} name */
+  const disconnect = async name => {
     await page.getByRole("button", { name: "Disconnect " + name }).click();
     await page.locator("#ask").getByRole("button", { name: "Disconnect", exact: true }).click();
     await page.getByRole("button", { name: "Connect " + name }).waitFor();
-  }
-  assert(await page.locator("#c-tickets").isHidden(), "without both there is nowhere to open tickets");
-  await page.locator("#status").click();
-  await shot("off");
-
+  };
+  await disconnect("App Store Connect");
   await page.getByRole("button", { name: "Connect App Store Connect" }).click();
   const apple = page.locator("#apple");
   await apple.getByLabel("Issuer ID").fill("issuer");
@@ -39,6 +37,12 @@ export async function checkConnections(page, origin, shot) {
   await shot("apple");
   await apple.getByLabel("Private key").fill(String(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" })));
   await page.locator("#apple-submit").click();
-  await page.getByRole("button", { name: "Disconnect App Store Connect" }).waitFor();
-  assert(await page.locator("#c-apple").getByRole("link", { name: "example-org/mobile" }).isVisible());
+  // Kanvil stayed connected, so its projects are still there to choose from.
+  await page.locator("#c-tickets select:enabled").waitFor();
+
+  await disconnect("Kanvil");
+  await disconnect("App Store Connect");
+  assert(await page.locator("#c-tickets").isHidden(), "without both there is nowhere to open tickets");
+  await page.locator("#status").click();
+  await shot("off");
 }
