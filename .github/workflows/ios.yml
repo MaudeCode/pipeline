@@ -7,9 +7,20 @@ on:
         type: string
         required: false
   pull_request:
-    paths: &ios-paths
-      - 'ios/**'
-      - 'public/lib/duo.js'
+    # Reserve the Mac runner for the native client and its direct bridge on PRs.
+    paths:
+      - &client 'ios/**'
+      - &bridge 'public/lib/duo.js'
+      - &icon 'design/Scheduler.icon/**'
+      - &workflow '.github/workflows/ios.yml'
+  push:
+    branches: [main]
+    # Exercise shared integration changes once they land.
+    paths:
+      - *client
+      - *bridge
+      - *icon
+      - *workflow
       - 'public/lib/api.js'
       - 'public/ui/filters.js'
       - 'public/ui/split.js'
@@ -23,11 +34,6 @@ on:
       - 'package.json'
       - 'bun.lock'
       - '.bun-version'
-      - 'design/Scheduler.icon/**'
-      - '.github/workflows/ios.yml'
-  push:
-    branches: [main]
-    paths: *ios-paths
 
 permissions:
   contents: read
