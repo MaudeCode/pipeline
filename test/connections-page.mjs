@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+
+/** Connect, choose where tickets go and disconnect, as the operator does. @param {import("playwright-core").Page} page @param {string} origin @param {(state: string) => Promise<void>} shot */
+export async function checkConnections(page, origin, shot) {
+  await page.goto(origin + "/connections");
+  const project = page.getByRole("combobox", { name: "Cleanup tickets for example-org/mobile" });
+  await page.locator("#c-tickets select:enabled").waitFor();
+  assert.equal(await project.locator("option:checked").textContent(), "Mobile");
+  await project.selectOption("Website");
+  await page.locator("#status", { hasText: "Cleanup tickets on" }).waitFor();
+  await page.reload();
+  await page.locator("#c-tickets select:enabled").waitFor();
+  assert.equal(await project.locator("option:checked").textContent(), "Website", "the choice is saved");
+
+  // A refused token is named on its field, and what was connected stays.
+  await page.getByRole("button", { name: "Replace the Kanvil token" }).click();
+  const kanvil = page.locator("#kanvil");
+  assert.equal(await kanvil.getByLabel("Address").inputValue(), "https://kanvil.example.com");
+  await kanvil.getByLabel("Token").fill("wrong");
+  await page.locator("#kanvil-submit").click();
+  await page.locator("#e-token", { hasText: "Kanvil refused this token" }).waitFor();
+  await shot("refused");
+  await kanvil.getByRole("button", { name: "Cancel" }).click();
+
+  for (const name of ["App Store Connect", "Kanvil"]) {
+    await page.getByRole("button", { name: "Disconnect " + name }).click();
+    await page.locator("#ask").getByRole("button", { name: "Disconnect", exact: true }).click();
+    await page.getByRole("button", { name: "Connect " + name }).waitFor();
+  }
+  assert(await page.locator("#c-tickets").isHidden(), "without both there is nowhere to open tickets");
+  await page.locator("#status").click();
+  await shot("off");
+
+  await page.getByRole("button", { name: "Connect App Store Connect" }).click();
+  const apple = page.locator("#apple");
+  await apple.getByLabel("Issuer ID").fill("issuer");
+  await apple.getByLabel("Key ID").fill("NEWKEY1234");
+  await shot("apple");
+  await apple.getByLabel("Private key").fill(String(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" })));
+  await page.locator("#apple-submit").click();
+  await page.getByRole("button", { name: "Disconnect App Store Connect" }).waitFor();
+  assert(await page.locator("#c-apple").getByRole("link", { name: "example-org/mobile" }).isVisible());
+}

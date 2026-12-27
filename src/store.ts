@@ -349,6 +349,8 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
   `CREATE TABLE IF NOT EXISTS flag_reminders (
      repository TEXT COLLATE nocase NOT NULL, feature_id TEXT NOT NULL, PRIMARY KEY(repository, feature_id)
    );`,
+  // App Store Connect and Kanvil as the operator connected them, sealed with a key made from the operator token.
+  `CREATE TABLE IF NOT EXISTS connections (id BIGINT PRIMARY KEY CHECK (id = 1), contents TEXT NOT NULL);`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -1263,6 +1265,15 @@ export class Store {
     const { leader, everyEvent, ...rest } = row;
     const catchUp = JSON.parse((row.catchUp as string | null) ?? "null") as CatchUp | null;
     return { ...rest, catchUp, caughtUp: leader !== null && catchUp?.copy === leader, everyEvent: everyEvent === null ? null : everyEvent === 1 } as WebhookRow;
+  }
+
+  async getConnections(): Promise<string | null> {
+    return ((await this.get("SELECT contents FROM connections")) as Raw | null)?.contents as string ?? null;
+  }
+
+  async setConnections(contents: string): Promise<void> {
+    await this.write([{ resource: "connections" }, { resource: "connections", by: this.copy }],
+      "INSERT INTO connections (id, contents) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET contents = excluded.contents", contents);
   }
 
   async deleteWebhook(): Promise<void> {

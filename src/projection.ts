@@ -296,6 +296,15 @@ export function webhookView(w: WebhookRow | null) {
   };
 }
 
+/** Whether Apple is being read for an app, and since when its last answer stands. */
+export function trackingView(app: Pick<AppleObserver, "repository" | "appId">, saved: Awaited<ReturnType<Store["appleObservation"]>>) {
+  const { observation, problem } = saved;
+  const badge = problem === "rate_limited" ? { label: "Rate limited", tone: "warn" as Tone } :
+    problem ? { label: "Apple unavailable", tone: "warn" as Tone } :
+    observation ? { label: "Tracking", tone: "ok" as Tone } : { label: "Checking", tone: "pending" as Tone };
+  return { repository: app.repository, appId: app.appId, badge, checkedAt: iso(observation?.verifiedAt ?? null) };
+}
+
 /** The last complete Apple answer, with its age. A stale answer must never advertise a current install. */
 export function distributionView(app: AppleObserver, saved: Awaited<ReturnType<Store["appleObservation"]>>, now: number) {
   const { observation, dueAt, problem, reading } = saved;
