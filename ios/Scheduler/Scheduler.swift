@@ -337,9 +337,12 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         }
     }
 
+    private static let pages = ["/": "schedules", "/history": "history", "/runs": "runs", "/releases": "releases",
+                                "/feature-flags": "feature-flags", "/tokens": "tokens", "/webhook": "webhook"]
+
     private func isPage(_ url: URL) -> Bool {
         isScheduler(url) && url.user == nil && url.password == nil && url.fragment == nil &&
-            ["", "/", "/history", "/runs", "/releases", "/tokens", "/webhook"].contains(url.path)
+            Self.pages[url.path.isEmpty ? "/" : url.path] != nil
     }
 
     private func loadPage(_ url: URL) {
@@ -387,7 +390,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         guard isScheduler(response.url), let http = response as? HTTPURLResponse else { return .allow }
         let page = http.value(forHTTPHeaderField: "X-Scheduler-Page") ?? ""
         nextPageIsSignedIn = http.statusCode == 200
-            && ["schedules", "history", "runs", "releases", "tokens", "webhook"].contains(page)
+            && Self.pages.values.contains(page)
         if (500...599).contains(http.statusCode), page != "login" {
             unavailable(http.url)
             return .cancel

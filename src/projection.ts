@@ -393,7 +393,7 @@ function flagDecision(included: boolean, hold: string | null) {
   return included ? "Included" : hold ? "Held" : "Excluded";
 }
 
-const FLAG_STATES = {
+export const FLAG_STATES = {
   development: { label: "In development", tone: "neutral" },
   ready: { label: "Ready for decision", tone: "pending" },
   held: { label: "On hold", tone: "warn" },

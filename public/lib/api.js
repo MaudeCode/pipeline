@@ -33,7 +33,7 @@ export async function api(method, path, body, obsolete) {
 /** @param {string} method @param {string} path @param {unknown} body @param {AbortSignal} signal @param {FullRead | null} read */
 async function request(method, path, body, signal, read) {
   const answered = () => read?.revisions.push(res.headers.get("X-Scheduler-Revision") ?? "");
-  const unavailable = (/** @type {string} */ why) => Object.assign(new Error(`Pipeline is unavailable (${why}), probably restarting. Try again in a moment.`), { retryable: method === "GET" });
+  const unavailable = (/** @type {string} */ why) => Object.assign(new Error(`Pipeline is unavailable (${why}), probably restarting. Try again in a moment.`), { uncertain: true, retryable: method === "GET" });
   /** @type {Response} */
   let res;
   try {
@@ -58,7 +58,7 @@ async function request(method, path, body, signal, read) {
     const retryable = method === "GET" && data?.retryable !== false && (res.status >= 500 || res.status === 408 || res.status === 429);
     // A refusal that would only be repeated, such as a run that is gone, is an answer.
     if (!retryable) answered();
-    throw Object.assign(new Error(data?.error ?? `HTTP ${res.status}`), { data, retryable });
+    throw Object.assign(new Error(data?.error ?? `HTTP ${res.status}`), { data, status: res.status, retryable, uncertain: res.status >= 500 });
   }
   answered();
   if (res.status === 204) return {};
@@ -68,6 +68,22 @@ async function request(method, path, body, signal, read) {
   // GitHub did not answer for some repositories, so the list may be missing what changed.
   if (result.unavailable?.length) read?.revisions.push("");
   return result;
+}
+
+/** Retry only writes with a server-side receipt. Never rebase an operator's decision onto a newer revision.
+ * @param {string} path @param {object} change */
+export async function saveRevision(path, change) {
+  const body = { ...change, requestId: crypto.randomUUID() };
+  try {
+    try {
+      return await api("POST", path, body);
+    } catch (error) {
+      if (!/** @type {any} */ (error).uncertain && !(error instanceof SyntaxError)) throw error;
+      return await api("POST", path, body);
+    }
+  } finally {
+    await refresh();
+  }
 }
 
 /** Reads for one selection share a lifetime, independently of writes and other panes. */
@@ -185,7 +201,8 @@ function asNewAs(read, wanted) {
 /** @param {Change} change */
 function relevant({ resource, repository }) {
   if (resource === "attempts" || resource === "schedules") return pageName === "schedules" || pageName === "history";
-  if (resource === "release" || resource === "distribution" || resource === "feature-flags") return pageName === "releases";
+  if (resource === "feature-flags") return pageName === "releases" || pageName === "feature-flags";
+  if (resource === "release" || resource === "distribution") return pageName === "releases";
   if (resource === "runs" || resource === "run") {
     const selected = new URLSearchParams(location.search).get("repository");
     return pageName === "runs" && (!selected || !repository || selected.toLowerCase() === repository.toLowerCase());

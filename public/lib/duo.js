@@ -11,6 +11,20 @@ export function startRail(refresh) {
   const tabs = Array.from(document.querySelectorAll(".side nav a"), node => /** @type {HTMLAnchorElement} */ (node));
   const current = tabs.find(link => link.hasAttribute("aria-current"));
   if (!current) return;
+  // Compact UIKit shows five destinations. Keep both release pages reachable without a More controller.
+  const destinations = tabs.filter(a => a.pathname !== "/feature-flags");
+  const releases = tabs.filter(a => a.pathname === "/releases" || a.pathname === "/feature-flags");
+  if (releases.includes(current)) {
+    const nav = document.createElement("nav");
+    nav.className = "subnav";
+    nav.setAttribute("aria-label", "Releases");
+    for (const link of releases) {
+      const a = /** @type {HTMLAnchorElement} */ (link.cloneNode(false));
+      a.textContent = link.title;
+      nav.append(a);
+    }
+    document.querySelector("main")?.prepend(nav);
+  }
   const documentId = crypto.randomUUID();
   const activePanel = () => document.querySelector("dialog[open], .popover-panel:popover-open");
   const detailOnly = () => !!document.querySelector(".split.has-selection") && !document.querySelector(".list-pane")?.checkVisibility();
@@ -76,8 +90,8 @@ export function startRail(refresh) {
       symbol: actionSymbols.get(node.dataset.railTool ?? ""), badge: Number(node.dataset.filterCount) || 0,
     }));
     return {
-      tab: current?.pathname,
-      tabs: tabs.map(a => ({ path: a.pathname, name: a.title, symbol: symbols.get(a.pathname), badge: Number(a.querySelector(".nav-count")?.textContent) || 0 })),
+      tab: current?.pathname === "/feature-flags" ? "/releases" : current?.pathname,
+      tabs: destinations.map(a => ({ path: a.pathname, name: a.title, symbol: symbols.get(a.pathname), badge: Number(a.querySelector(".nav-count")?.textContent) || 0 })),
       filters: filterState(), actions, modal: !!panel, back: !!panel || detailOnly() || !!history.state?.railRelated,
       context: JSON.stringify([documentId, location.href, panel?.id, actions, document.querySelector(".detail-bar [data-rail-tool=github]")?.getAttribute("href")]),
     };

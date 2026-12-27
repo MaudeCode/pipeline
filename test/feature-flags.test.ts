@@ -42,6 +42,60 @@ async function setup(extra?: { env: Record<string, string>; fetch: (req: Request
   return { done, blockers, tickets };
 }
 
+test("background review reminders survive failover and rearm only after a real transition", async () => {
+  const posts: { dedupeKey: string; links: { url: string }[] }[] = [];
+  const { done, tickets } = await setup({
+    env: { COWTAIL_URL: "https://inbox.example", COWTAIL_TOKEN: "synthetic", PUBLIC_URL: "https://pipeline.example" },
+    async fetch(req) {
+      if (req.url !== "https://inbox.example/api/items" || req.method !== "POST") return new Response(null, { status: 404 });
+      posts.push(await req.json());
+      return Response.json({}, { status: 201 });
+    },
+  });
+  const check = async () => {
+    h.clock.advance(120_000);
+    await h.tick();
+  };
+  await enroll();
+  await check();
+  expect(posts).toHaveLength(1);
+  expect(new URL(posts[0]!.links[0]!.url).searchParams.get("flag")).toBe(api + "/reader");
+  await h.restart();
+  await check();
+  tickets.delete("APP-2");
+  await check();
+  tickets.add("APP-2");
+  await check();
+  expect(posts).toHaveLength(1);
+  done.delete("APP-2");
+  await check();
+  done.add("APP-2");
+  await check();
+  expect(posts).toHaveLength(2);
+  await decide("hold", 1);
+  await check();
+  expect(posts).toHaveLength(2);
+  await decide("release_hold", 2);
+  await check();
+  expect(new Set(posts.map(p => p.dedupeKey)).size).toBe(3);
+});
+
+test("the operator can discover flags outside Releases and trace a retired feature to its own import", async () => {
+  h = await harness();
+  await enroll(api, []);
+  const first = new Date(h.clock.t + 1000).toISOString();
+  h.clock.advance(1000);
+  await enroll(api, [feature], 1);
+  h.clock.advance(1000);
+  await enroll(api, [], 2);
+  expect((await h.call("GET", path + "/repositories")).body).toEqual({ repositories: [api] });
+  const retired = await read(api, "&featureId=reader");
+  expect(retired.activity.map((a: any) => a.at)).toEqual([new Date(h.clock.t).toISOString(), first]);
+  const token = await h.call("POST", "/api/tokens", { name: "release", permissions: { release: true }, repositories: [web] });
+  const headers = { authorization: "Bearer " + token.body.secret };
+  expect((await h.call("GET", path + "/repositories", undefined, headers)).status).toBe(403);
+});
+
 test("the catalog distinguishes unenrolled, missing and inconsistent Git declarations and preserves retired identities", async () => {
   h = await harness();
   expect(await read()).toMatchObject({ status: "unregistered", revision: 0 });

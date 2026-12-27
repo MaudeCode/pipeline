@@ -219,6 +219,15 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await command("back", "");
     await page.locator(".list-pane").waitFor();
     assert.equal(await page.locator(".list-pane").evaluate(el => el.scrollTop), 72, "Back restores the hidden list after recovery");
+    await command("navigate", "/releases");
+    await page.locator('.subnav a[href="/feature-flags"]').click();
+    await page.waitForFunction(() => location.pathname === "/feature-flags" && window.railState?.tab === "/releases");
+    await command("openAction", "filter");
+    await page.waitForFunction(() => window.railState.filters?.fields.some(f => f.key === "availability"));
+    await page.evaluate(() => window.schedulerRail("setFilter", "state", window.railState.filters?.id ?? "", "held", 1));
+    await page.locator("#flag-list a", { hasText: "Cloud sync" }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("state"), "held");
+    assert.equal(await page.locator("#flag-list a").count(), 1);
     // The shipped 1.8 rail and an unrecognized wrapper both retain reachable web filters.
     for (const version of [1, 0]) {
       const fallback = await context.newPage();

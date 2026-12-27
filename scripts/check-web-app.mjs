@@ -5,6 +5,7 @@ import { checkAnswerAge } from "../test/answer-age.mjs";
 import { checkLiveRetry } from "../test/live-retry.mjs";
 import { checkReturnReads } from "../test/return-reads.mjs";
 import { checkWebhooksWorking } from "../test/webhooks-working.mjs";
+import { checkFlags } from "../test/flag-page.mjs";
 import { checkDuo } from "./check-duo.mjs";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -660,8 +661,17 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
         }
       }
     }
+    if (path === "/feature-flags") await page.locator("#flag-list a").first().waitFor();
     if (path === "/releases") await page.locator("#release-list strong", { hasText: /v1\.[45]/ }).waitFor();
     await page.screenshot({ path: `${out}/${engine}-${width}-${path.slice(1) || "schedules"}.png`, fullPage: true });
+    if (path === "/feature-flags") {
+      await page.locator("#flag-list a", { hasText: "Cloud sync" }).click();
+      await page.getByRole("button", { name: "Release hold" }).waitFor();
+      await atRest();
+      assert(await page.locator("#detail").evaluate(pane => pane.scrollWidth <= pane.clientWidth), "Hold detail fits");
+      await page.screenshot({ path: `${out}/${engine}-${width}-held.png` });
+      continue;
+    }
     if (path === "/history") {
       // A dispatch is two lines, its reason cut short; only one waiting for review is taller, by its actions on a phone.
       const tall = await page.locator("#history .timeline li").evaluateAll(rows => rows.filter(li => li.getBoundingClientRect().height > 64 && !li.querySelector(".row-action-group button")).length);
@@ -1274,6 +1284,7 @@ for (const size of sizes) {
 }
 // Keep short cases at the end to fill gaps as workers finish the viewport tour.
 cases.set("releases", releases);
+cases.set("flags", ({ page, origin }) => checkFlags(page, origin));
 cases.set("duo", ({ context, origin, engine, h }) => checkDuo(context, origin, sizes, out, engine, h));
 cases.set("refreshes", refreshes);
 cases.set("age", ({ context, origin, h }) => checkAnswerAge(context, origin, h));

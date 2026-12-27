@@ -3,6 +3,8 @@
 // its unreleased commits, cuts a release from the default branch head (tag last, from any of them) and follows its runs. A repository releases by
 // tag (the page creates the tag, which starts its workflow) or tag last (the page starts its release workflow, which
 // tags when it succeeds, and a failed version is offered again).
+import { flagLink } from "./ui/flags.js";
+import { readEdition, renderEdition } from "./ui/edition.js";
 import { showChecked, staleMark } from "./ui/checked.js";
 import { confirmAction } from "./ui/confirm.js";
 import { listFilters } from "./ui/filters.js";
@@ -264,7 +266,8 @@ const buildName = row => `${row.version} (${row.number})`;
 
 /** @param {any} flag */
 function flagDetail(flag) {
-  const value = el("span", flag.id);
+  const value = el("span");
+  value.append(flagLink(split.selected ?? "", flag.id));
   const readiness = flag.readiness;
   const reasons = [flag.reason];
   if (readiness?.unknown.length) reasons.push("Unknown " + readiness.unknown.join(", "));
@@ -281,7 +284,7 @@ function renderPreflight(build) {
     if (!build) return [];
     const { facts, fact } = factList();
     for (const flag of build.flags) fact(flag.decision, [flagDetail(flag)]);
-    return [...block(`Build flags · ${build.variant} · ${build.sha.slice(0, 7)} · revision ${build.revision}`).children, facts,
+    return [...block(`Build flags · ${build.variant} · ${build.sha.slice(0, 7)} · revision ${build.revision}`, flagLink(build.repository)).children, facts,
       ...build.blocked.map((/** @type {string} */ reason) => el("p", reason, "field-error"))];
   });
 }
@@ -313,6 +316,7 @@ function renderBuilds(v) {
   });
 
   const detail = history?.detail;
+  renderEdition(detail);
   $("d-build").hidden = !key || !!read.get(split.selected ?? "")?.error;
   show($("d-build"), [key, detail, v?.htmlUrl], () => {
     if (!key) return [];
@@ -386,7 +390,7 @@ function renderDetail() {
       },
       "danger",
     );
-    return [...detailHead(repositoryName(repository), `${repositoryOwner(repository)}${v ? ` · ${v.defaultBranch}` : ""}`, checked, ...(v ? [githubLink(v.htmlUrl)] : []), patch, remove).children];
+    return [...detailHead(repositoryName(repository), `${repositoryOwner(repository)}${v ? ` · ${v.defaultBranch}` : ""}`, checked, ...(v ? [githubLink(v.htmlUrl)] : []), ...(repository === first.linked ? [] : [patch, remove])).children];
   });
   showChecked(checked, v?.checkedAt, !unanswered && !read.has(repository));
 
@@ -550,6 +554,11 @@ async function load(repository, asked) {
     if (asked) query.set("fresh", "1");
     const result = await api("GET", `/api/releases?${query}`);
     if (!current()) return;
+    const detail = result.history?.detail;
+    if (detail?.archive && result.history.observer) {
+      detail.edition = await readEdition(repository, detail.archive.snapshot);
+      if (!current()) return;
+    }
     views[repository] = result;
     read.set(repository, { at: Date.now() });
   } catch (err) {
@@ -572,6 +581,7 @@ async function readAll(changes, asked) {
   if (!changes || changes.some((c) => c.resource === "releases") || (poll && Date.now() - inventoryAt >= ROW_FRESH_MS)) {
     try {
       ({ repositories } = await api("GET", "/api/release-repositories"));
+      includeLinked();
       unanswered = false;
     } catch (err) {
       unanswered = true;
@@ -759,7 +769,11 @@ function openAdder() {
 
 // Tracker changes and Apple expiry can occur without a GitHub delivery.
 const first = start(following(readAll, () => Boolean(view()?.build || view()?.history?.observer) || [...read.values()].some((r) => r.error)));
+function includeLinked() {
+  if (first.linked && !repositories.includes(first.linked)) repositories.push(first.linked);
+}
 repositories = first.repositories;
+includeLinked();
 for (const [r, embedded] of Object.entries(first.known)) views[r] = newer(views[r], embedded);
 settle();
 paintKept(split.render, () => {

@@ -319,7 +319,7 @@ test("every page has the same sidebar, marking itself or its section as the curr
   expect(schedules).toContain(link("/tokens", "Settings"));
   expect(schedules).not.toContain('href="/webhook"');
   expect(schedules).toContain('action="/logout"');
-  for (const [path, current, label] of [["/history", "/history", "History"], ["/runs", "/runs", "Runs"], ["/releases", "/releases", "Releases"], ["/tokens", "/tokens", "Settings"], ["/webhook", "/tokens", "Settings"]]) {
+  for (const [path, current, label] of [["/history", "/history", "History"], ["/runs", "/runs", "Runs"], ["/releases", "/releases", "Releases"], ["/feature-flags", "/feature-flags", "Feature Flags"], ["/tokens", "/tokens", "Settings"], ["/webhook", "/tokens", "Settings"]]) {
     const page = await sidebar(path!);
     expect(page).toContain(link(current!, label!, true));
     expect(page.replace(' aria-current="page"', "")).toBe(schedules.replace(' aria-current="page"', ""));

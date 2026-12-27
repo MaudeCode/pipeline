@@ -27,16 +27,16 @@ final class SchedulerControllerTests: XCTestCase {
 
     func testProcessLossRestoresTheSignedInSelectionOnlyOnce() throws {
         let (controller, web, origin) = try fixture()
-        web.currentURL = origin.appendingPathComponent("runs")
+        web.currentURL = origin.appendingPathComponent("feature-flags")
         controller.receiveRailMessage([
-            "generation": 0, "tabs": [["path": "/runs", "name": "Runs"]], "actions": [],
-            "tab": "/runs", "context": "runs", "back": false, "modal": false
+            "generation": 0, "tabs": [["path": "/feature-flags", "name": "Flags"]], "actions": [],
+            "tab": "/feature-flags", "context": "flags", "back": false, "modal": false
         ])
-        controller.receiveRailMessage(["generation": 0, "position": ["url": "/runs?run=42", "list": 80]])
+        controller.receiveRailMessage(["generation": 0, "position": ["url": "/feature-flags?state=held&flag=org/repo/reader", "list": 80]])
         controller.webViewWebContentProcessDidTerminate(web)
         // A second loss before the new rail arrives must not reuse the old document’s position.
         controller.webViewWebContentProcessDidTerminate(web)
-        XCTAssertEqual(web.requests.map { $0.url?.absoluteString }, [origin.absoluteString + "/runs?run=42", origin.absoluteString])
+        XCTAssertEqual(web.requests.map { $0.url?.absoluteString }, [origin.absoluteString + "/feature-flags?state=held&flag=org/repo/reader", origin.absoluteString])
         XCTAssertEqual(web.requests.map(\.httpMethod), ["GET", "GET"])
     }
 
