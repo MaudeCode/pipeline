@@ -506,6 +506,8 @@ A version tag is a `vX.Y.Z` tag, with or without a prerelease. A delivery that l
 
 ## Build feature flags
 
+Trusted build repositories appear automatically. Opening a catalog or preparing a build syncs its default-branch declaration. New IDs start in Dev and edits preserve existing choices. An invalid declaration, changed identity or unverified removal requires review. A verified public cleanup is picked up after merge. Manual import remains available for other repositories.
+
 Open **Flags** at `/feature-flags` and choose a repository to see its flags, each with its toggle. A flag's name opens its hold, cleanup, builds and history. Filter by where a flag ships, or search. Retired records show only with **Retired** chosen. `/feature-flags?repository=example-org/mobile` links to one repository and `/feature-flags?flag=example-org/mobile/offline` to one flag. Each repository's row counts its flags, and says how many are not public and how many shipped ones wait for cleanup.
 
 Each flag has one toggle with three states. **Dev** ships in Dev builds only. **Internal** adds internal TestFlight. **Public** adds public TestFlight and the App Store. A touch saves it for the next build. It changes neither Git nor any existing build and never dispatches a workflow. On a lost reply the page repeats the same request ID once. On a conflict the toggle returns to the current state.
@@ -669,6 +671,8 @@ Publication requires the matching verified product and an unambiguous valid Appl
 
 #### Website feed v1
 
+Xenon connected through Settings serves `/changelog/v1/xenon`. The selected beta’s `active` field is true only while the latest fresh Apple observation confirms availability. A Store entry uses cumulative notes since the last Store release.
+
 To opt in, set `"changelog":"books"` on an `APPLE_APPS` entry on every copy. Choose a unique lowercase name starting with a letter, then letters, digits or hyphens, at most 63 characters. Omit the field to keep the feed off. Both endpoints are public and take no credentials.
 
 - `GET /changelog/v1/books` returns `{"schema":1,"versions":[]}` before the first public release. Versions are newest first. Each has `version`, selected build `number`, `channel` (`beta` or `store`), ISO `releasedAt`, `notes` and `history`. The Store selection wins for that version, otherwise the highest confirmed public beta wins. A date is the first verified public beta observation or the confirmed Store release date. It describes publication, not a guarantee the build is still installable. History contains only confirmed public transitions with `number`, `channel`, `releasedAt` and `delta`. Every note has an opaque stable source `anchor`, approved `text` and public `highlights`. Render text as text.
@@ -698,6 +702,7 @@ A full allowance returns `429` with `Cache-Control: no-store` and `Retry-After: 
 The credentials are kept in the database, encrypted with a key made from the operator token (scrypt with a random salt). After the operator token changes they cannot be read, and the page asks for them again. Every copy uses a change at once. A ticket that has not opened yet follows a changed project, unless Kanvil was already asked for it and never answered. That one is settled in its first project. `APPLE_APPS` and `KANVIL_*` still work and win over the page, for another storefront, one particular beta group, Apple's webhook or a separate reader token. The page lists what they set and offers no change to it.
 
 ### Observing Apple distribution
+
 
 Observation is optional and read-only towards Apple and GitHub. It can run alongside an existing publisher before cutover. It never promotes a build, changes flags or sends external notifications. Opening cleanup tickets requires [separate enrollment](#retiring-shipped-flags). Confirmations can publish [release notes](#release-notes-and-public-changelogs) for builds with editorial revisions. The demo ignores Apple settings. Connect it from [the page](#connecting-apple-and-kanvil), or configure all server copies alike using two server-only JSON files.
 

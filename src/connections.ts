@@ -55,6 +55,7 @@ export function connectedApps({ apple, tickets }: Connections, trusted: BuildApp
     const identity = { repository, appId, bundleId, platform: "IOS" as const, storefront: "us", groupId: "", publicLink: "" };
     const project = tickets?.[repository.toLowerCase()];
     return {
+      ...(repository.toLowerCase() === "xenonbrowser/browser" && { changelog: "xenon" }),
       ...identity, issuerId, keyId, key, webhookSecret: randomBytes(32).toString("base64url"),
       scope: JSON.stringify([repository.toLowerCase(), appId, bundleId, "IOS", "us", "", ""]),
       ...(project && { cleanup: { projectId: project.id, mode: "live" as const, scope: "app" } }),

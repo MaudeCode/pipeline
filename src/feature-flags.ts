@@ -6,7 +6,7 @@ export type Flag = Declaration & Decision;
 export type Catalog = { sha: string; blob: string; flags: Flag[] };
 export type FlagAudit = FlagWrite & {
   actor: string;
-  authority: "operator" | "flagOwner";
+  authority: "operator" | "flagOwner" | "pipeline";
   at: string;
   before: Decision | string | null;
   after: Decision | string;
