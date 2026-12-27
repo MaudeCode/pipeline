@@ -126,8 +126,6 @@ export function validateToken(
     }
   }
 
-  if (permissions.flagOwner && repositories === null) errors.repositories = "List the repositories this token can make owner decisions for";
-
   const limits = input.limits ?? currentLimits;
   if (input.limits === null || typeof limits !== "object" || Array.isArray(limits)) {
     errors.limits = "Limits must be a JSON object";

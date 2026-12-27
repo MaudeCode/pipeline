@@ -323,7 +323,7 @@ The secret appears only in the response to `POST /api/tokens` and `POST /api/tok
 | `delete` | `none`, `own`, `all` | Deleting a schedule and its history. |
 | `attempts` | `none`, `own`, `all` | Reconciling and resolving attempts. |
 | `runs` | `true`, `false` | Reading workflow runs, their jobs and logs, in its repositories. |
-| `flagOwner` | `true`, `false` | Read, import and change feature flags and edit release notes for explicitly listed repositories. |
+| `flagOwner` | `true`, `false` | Read, import and change feature flags and edit release notes for its repositories. |
 | `release` | `true`, `false` | Reading and comparing Apple observations, reading release notes, build flags and a repository's release state, including the latest tag's runs, cutting releases, making them public on TestFlight, and [deploying to staging and production](#staging-and-production), in its repositories; reading the [Releases page's list](#cutting-releases) and adding its repositories to it, with their automatic patch release. |
 
 `own` means schedules this token created; `createdByToken` on a schedule names its creator and is `null` when the operator created it. The workflow and ref lists need `create` or `edit` to be granted. `GET /api/meta` and `GET /api/cron-preview` work for any token.
@@ -556,7 +556,7 @@ Add `featureId=offline` for one flag and its decision history, newest first. Its
 
 The three lists in `builds` are `dev`, `internalOnly` and `distribution`. Retired IDs appear in none. Use the internal preview only for a verified internal-only build that cannot be promoted. There is no separate App Store switch.
 
-The operator may delegate decisions by issuing an API token with `permissions: {"flagOwner":true}` and an explicit repository list. In the token editor, choose **Change feature flags** and select the repositories. Replacing permissions without it removes the grant. A release token can read flags in its repositories. It cannot import declarations, grant itself authority or change a flag.
+The operator may delegate decisions by issuing an API token with `permissions: {"flagOwner":true}`, for all repositories or a list. In the token editor, choose **Change feature flags**. Replacing permissions without it removes the grant. A release token can read flags in its repositories. It cannot import declarations, grant itself authority or change a flag.
 
 Call `POST /api/feature-flags/decision` with a body such as
 
