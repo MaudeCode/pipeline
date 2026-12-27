@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
+import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type GenerateKeyPairResult } from "jose";
 
 export type FakeUser = { sub: string; name?: string; email?: string; picture?: string; groups?: string[] };
 
@@ -33,6 +33,7 @@ export class FakeOidc {
   /** Requests to renew a session's tokens, granted or not. */
   renewals = 0;
   private held = new Map<string, { captured(): void; resume: Promise<void> }>();
+  private static keys?: Promise<[GenerateKeyPairResult, GenerateKeyPairResult]>;
   private signing!: CryptoKey;
   private foreign!: CryptoKey;
   private jwk!: Record<string, unknown>;
@@ -47,7 +48,7 @@ export class FakeOidc {
 
   static async start(now: () => number = Date.now): Promise<FakeOidc> {
     const fake = new FakeOidc(now);
-    const [own, other] = await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]);
+    const [own, other] = await (FakeOidc.keys ??= Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")]));
     fake.signing = own.privateKey;
     fake.foreign = other.privateKey;
     fake.jwk = { ...(await exportJWK(own.publicKey)), kid: "test-key", alg: "RS256", use: "sig" };

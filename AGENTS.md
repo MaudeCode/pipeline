@@ -4,7 +4,7 @@ Pipeline is one Bun process: API, web UI and scheduler loop over SQLite, or Post
 
 ## Validate every change
 
-Run all four before calling anything done. CI runs the same and blocks merge.
+Run `bun run check` before calling anything done. It runs all four checks below together, lets each finish its cleanup and fails if any fails. CI runs the same checks and blocks merge. To isolate a failure, select just the affected test or browser case.
 
 ```sh
 bun run typecheck
@@ -12,6 +12,13 @@ bun test
 scripts/with-postgres.sh bun test   # the same tests on a disposable Postgres 17 (Docker)
 bun run check:web          # every page, six viewports, Chromium and WebKit, against a slow fake GitHub
 ```
+
+### Keep the checks fast
+
+- Give each behavior an owner. Use Bun for server and pure client logic. Reserve Playwright for browser behavior such as layout, focus, history, navigation, live connections and the native bridge. Put geometry in `layout`, where the runner supplies every size. Add a journey once to `cases` in `scripts/check-web-app.mjs` so each engine runs it once. Use the supplied `Demo` fixture. Every case must work alone and alongside the others.
+- Seed the starting state through the harness. Drain pending fixture writes before counting live events. Wait for the result of the action, including a changed URL before Back. For runs and releases, install `trackReads(page)` before navigation and use `readsFinished(page)` after the action-specific signal to finish the batch. For polling, pause the browser clock and advance it with the harness clock after the previous batch. The runner rejects sleeps and network-idle waits.
+- Share only immutable fixture keys and the empty migrated schema. Keep databases, revision identities, tokens, fake requests and clocks private. Use `emptyDatabase()` for cold migrations and imports. Run the two database suites in parallel with each other. Keep tests within a suite serial because concurrent database creation can starve the multi-copy checks.
+- Compare full runs on the same host with the same Bun and Playwright versions. Inspect `data/browser-checks/timings.json` or the CI job summary for the slowest cases. Check both engine and viewport coverage and compare screenshot names before claiming a speedup. A focused run such as `bun run check:web /tmp/pipeline-focus webkit 951` or `bun run check:web /tmp/pipeline-focus chromium releases` leaves the full timing report intact. For a server failure use `bun test test/file.test.ts -t 'name'` with the same database wrapper as the failed run.
 
 To look at the app, use the fake GitHub engine. It needs no credentials and reaches nothing real:
 

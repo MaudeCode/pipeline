@@ -5,7 +5,13 @@
 set -euo pipefail
 image="${POSTGRES_IMAGE:-$(awk '/^FROM / {print $2}' "$(dirname "$0")/postgres.Dockerfile")}"
 password=postgres-password-for-tests
-id="$(docker run -d -e POSTGRES_PASSWORD="$password" -p 127.0.0.1::5432 "$image")"
+options=(-d -e POSTGRES_PASSWORD="$password" -p 127.0.0.1::5432)
+# Only the disposable suite can use volatile storage. Container smoke tests
+# stop and restart this same server and need their databases to survive.
+if [[ ${1:-} == bun && ${2:-} == test ]]; then
+  options+=(--tmpfs /var/lib/postgresql/data)
+fi
+id="$(docker run "${options[@]}" "$image")"
 trap 'docker rm -f -v "$id" >/dev/null' EXIT
 # The server that sets the database up listens on no network, so an answer over it is from the one that stays.
 ready() { docker exec -e PGPASSWORD="$password" "$id" psql -h 127.0.0.1 -U postgres -c 'SELECT 1' >/dev/null 2>&1; }

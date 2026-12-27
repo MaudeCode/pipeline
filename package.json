@@ -8,6 +8,8 @@
     "dev": "FAKE_GITHUB=1 FAKE_GITHUB_LATENCY_MS=${FAKE_GITHUB_LATENCY_MS:-250} OPERATOR_TOKEN=demo-operator-token COOKIE_SECURE=false DATA_DIR=./data bun --watch src/main.ts",
     "demo": "FAKE_GITHUB=1 OPERATOR_TOKEN=demo-operator-token COOKIE_SECURE=false DATA_DIR=./data bun src/main.ts",
     "test": "bun test",
+    "test:postgres": "scripts/with-postgres.sh bun test",
+    "check": "bun run --parallel --no-exit-on-error typecheck test test:postgres check:web",
     "typecheck": "tsc --noEmit",
     "check:web": "bun scripts/check-web-app.mjs"
   },

@@ -1,3 +1,4 @@
+import { trackReads, readsFinished } from "./browser-reads.mjs";
 import assert from "node:assert/strict";
 import { DEMO_REPOSITORIES, tagList } from "../src/fake-github";
 import { deliver, harness, OPERATOR_TOKEN, within } from "./harness";
@@ -50,25 +51,28 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
     const idle = async (path, read, check) => {
       const tab = await context.newPage();
       try {
+        await trackReads(tab);
         const now = Date.now();
         await tab.clock.install({ time: new Date(now) });
         await tab.clock.pauseAt(new Date(now + 1_000));
         await Promise.all([tab.waitForResponse((r) => new URL(r.url()).pathname === "/api/events"), tab.goto(origin + path)]);
         await tab.locator(".checked", { hasText: "Checked" }).waitFor();
-        await tab.waitForLoadState("networkidle");
+        await readsFinished(tab);
         let reads = 0;
-        tab.on("request", (r) => void (new URL(r.url()).pathname === read && reads++));
+        tab.on("request", request => {
+          const path = new URL(request.url()).pathname;
+          if (path === read || path === "/api/release-repositories") reads++;
+        });
         await check(tab, async (ms, expectRead) => {
           reads = 0;
-          // Releases can await its inventory before reading rows. Network idle alone can precede the row request.
+          // Releases can await its inventory before reading rows. Pin the expected row before advancing.
           const expected = expectRead && tab.waitForRequest(request => {
             const url = new URL(request.url());
             return url.pathname === read && (expectRead === true || url.searchParams.get("repository") === expectRead);
           });
           await tab.clock.fastForward(ms);
-          await tab.evaluate(() => fetch("/api/meta").then((r) => r.text()));
-          await tab.waitForLoadState("networkidle");
           await expected;
+          await readsFinished(tab);
           return reads;
         });
       } finally {
@@ -86,7 +90,7 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
         const route = await within(retry.promise, `${path} to retry its event stream`, 30_000);
         await route.continue();
         await tab.locator("#live-status").waitFor({ state: "detached" });
-        await tab.waitForLoadState("networkidle");
+        await readsFinished(tab);
         assert.equal(await asked(10 * MINUTE), 0, `${path}: it stops asking once the stream is back`);
       });
     }
