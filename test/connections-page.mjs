@@ -36,10 +36,10 @@ export async function checkConnections(page, origin, h, shot) {
   const disconnect = async name => {
     await page.getByRole("button", { name: "Disconnect " + name }).click();
     await page.locator("#ask").getByRole("button", { name: "Disconnect", exact: true }).click();
-    await page.getByRole("button", { name: "Connect " + name }).waitFor();
+    await page.getByRole("button", { name: "Connect " + name, exact: true }).waitFor();
   };
   await disconnect("App Store Connect");
-  await page.getByRole("button", { name: "Connect App Store Connect" }).click();
+  await page.getByRole("button", { name: "Connect App Store Connect", exact: true }).click();
   const apple = page.locator("#apple");
   await apple.getByLabel("Issuer ID").fill("issuer");
   await apple.getByLabel("Key ID").fill("NEWKEY1234");
@@ -49,6 +49,10 @@ export async function checkConnections(page, origin, h, shot) {
   // Kanvil stayed connected, so its projects are still there to choose from.
   await page.locator("#c-tickets select:enabled").waitFor();
 
+  await disconnect("Kanvil");
+  // Connected in another tab, its projects are offered here too.
+  assert.equal((await h.call("PUT", "/api/connections/kanvil", { url: "https://kanvil.example.com", token: "other" })).status, 200);
+  await page.locator("#c-tickets select:enabled").waitFor();
   await disconnect("Kanvil");
   await disconnect("App Store Connect");
   assert(await page.locator("#c-tickets").isHidden(), "without both there is nowhere to open tickets");

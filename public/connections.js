@@ -103,8 +103,7 @@ function sub(...parts) {
 
 /** Ask Kanvil which projects there are. The page stands without the answer. */
 async function readProjects() {
-  if (!connections.kanvil) return;
-  projects = await api("GET", path + "/projects").then(answer => answer.projects, error => error.message);
+  projects = connections.kanvil ? await api("GET", path + "/projects").then(answer => answer.projects, error => error.message) : null;
   render();
 }
 
@@ -128,9 +127,11 @@ const connect = (what, fields) => {
 };
 const dialogs = { apple: connect("apple", ["issuerId", "keyId", "privateKey"]), kanvil: connect("kanvil", ["url", "token"]) };
 
-connections = start(async () => {
+connections = start(async changes => {
   connections = await api("GET", path);
   render();
+  // Another tab may have connected a different Kanvil.
+  if (!changes?.every(c => c.resource === "distribution")) await readProjects();
 }).connections;
 render();
 void readProjects();

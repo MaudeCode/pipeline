@@ -313,6 +313,7 @@ test("release history distinguishes reservations from observed flags after a lat
 });
 
 const projectId = "01234567-89ab-4cde-8012-0123456789ab";
+const otherProject = "11234567-89ab-4cde-8012-0123456789ab";
 const cleanupDetail = async () => (await read(api, "&featureId=reader")).cleanup;
 
 async function mapSources(peer: ReturnType<typeof app>, sha: string) {
@@ -345,8 +346,9 @@ async function shipment({ mode = "live", second = false, ambiguous = false, page
   await setup({ env: { ...(!page && server), BUILD_WORKFLOWS: JSON.stringify(trust) }, async fetch(req) {
     const url = new URL(req.url);
     if (url.origin !== "https://tracker.example") return fetchApple(url, { headers: req.headers, method: req.method });
-    if (url.pathname === "/api/v1/projects") return Response.json([{ id: projectId, name: "Reader" }]);
-    if (url.pathname !== "/api/v1/projects/" + projectId + "/tickets") return new Response(null, { status: 404 });
+    if (url.pathname === "/api/v1/projects") return Response.json([{ id: projectId, name: "Reader" }, { id: otherProject, name: "Books" }]);
+    const project = [projectId, otherProject].find(id => url.pathname === "/api/v1/projects/" + id + "/tickets");
+    if (!project) return new Response(null, { status: 404 });
     if (req.method === "GET" && req.headers.get("authorization") === "Bearer synthetic") {
       tracker.searches++;
       await tracker.beforeSearch();
@@ -360,7 +362,7 @@ async function shipment({ mode = "live", second = false, ambiguous = false, page
     const id = body.requestId!;
     if (!id || id.length !== 36) return new Response(null, { status: 400 });
     const saved = created.get(id);
-    const ticket = { ...body, id: saved?.id ?? crypto.randomUUID(), projectId, key: saved?.key ?? "APP-" + (51 + created.size) };
+    const ticket = { ...body, id: saved?.id ?? crypto.randomUUID(), projectId: project, key: saved?.key ?? "APP-" + (51 + created.size) };
     if (created.has(id) && !Bun.deepEquals(created.get(id), ticket)) return new Response(null, { status: 409 });
     created.set(id, ticket);
     if (tracker.loseReply) throw new Error("lost response");
@@ -600,8 +602,16 @@ test("connected from the page alone, public TestFlight opens the one cleanup bef
   expect(await cleanupDetail()).toBeNull();
   apple.group = ["old"];
   h.clock.advance(16 * MINUTE);
+  tracker.unavailable = true;
   await h.tick();
-  const opened = { state: "outstanding", ticket: { key: "APP-51" }, evidence: { channel: "testflight", number: "41", availableAt: new Date(h.clock.now()).toISOString() } };
+  expect(await cleanupDetail()).toMatchObject({ state: "failed", problem: "Kanvil unavailable" });
+  const availableAt = new Date(h.clock.now()).toISOString();
+  // Its ticket has yet to open, so it opens in the project chosen since.
+  expect((await h.call("PUT", "/api/connections/tickets", { repository: api, projectId: otherProject })).status).toBe(200);
+  tracker.unavailable = false;
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  const opened = { state: "outstanding", ticket: { key: "APP-51", url: expect.stringContaining(otherProject) }, evidence: { channel: "testflight", number: "41", availableAt } };
   expect(await cleanupDetail()).toMatchObject(opened);
   apple.state = "READY_FOR_DISTRIBUTION";
   h.clock.advance(16 * MINUTE);

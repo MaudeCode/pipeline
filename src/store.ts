@@ -707,11 +707,12 @@ export class Store {
     }));
   }
 
-  async beginCleanup({ appId, platform, featureId }: Cleanup["shipment"]["evidence"], now: number) {
+  async beginCleanup(shipment: Cleanup["shipment"], now: number) {
+    const { appId, platform, featureId } = shipment.evidence;
     const attempt = randomUUID();
-    const won = await this.run(`UPDATE flag_cleanups SET attempt = ?, due_at = ?
+    const won = await this.run(`UPDATE flag_cleanups SET attempt = ?, due_at = ?, shipment = ?
       WHERE app_id = ? AND platform = ? AND feature_id = ? AND ticket IS NULL AND shadow_snapshots IS NULL AND quarantine IS NULL AND due_at <= ?`,
-      attempt, now + 60_000, appId, platform, featureId, now);
+      attempt, now + 60_000, JSON.stringify(shipment), appId, platform, featureId, now);
     return won ? attempt : null;
   }
 

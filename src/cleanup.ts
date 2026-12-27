@@ -120,16 +120,20 @@ export async function deliverCleanups(store: Store, config: Config, send: typeof
   if (!kanvil || !cleanupToken) return;
   for (const { cleanup, repository, appId, platform, bundleId } of config.apple) {
     if (cleanup?.mode !== "live") continue;
-    for (const { shipment } of await store.cleanups(repository, now())) {
+    const { url } = kanvil;
+    const { projectId } = cleanup;
+    for (const { shipment: saved } of await store.cleanups(repository, now())) {
+      // One that has not opened goes where the app's tickets go now. A request belongs to the project it was made in.
+      const shipment = saved.url === url && saved.projectId === projectId ? saved :
+        { ...saved, url, projectId, body: { ...saved.body, requestId: crypto.randomUUID() } };
       const e = shipment.evidence;
       if (e.appId !== appId || e.platform !== platform || e.bundleId !== bundleId || shipment.mode !== "live" ||
-          !trustedBuild(config, e) ||
-          shipment.url !== kanvil.url || shipment.projectId !== cleanup.projectId) continue;
+          !trustedBuild(config, e)) continue;
       const stillEnabled = async () => {
         const flag = (await store.flagRevision(repository))?.catalog.flags.find(f => f.id === e.featureId);
         return !!flag && enabledForDistribution(flag) && await store.leads();
       };
-      const attempt = await store.locked(async () => await stillEnabled() ? store.beginCleanup(e, now()) : null);
+      const attempt = await store.locked(async () => await stillEnabled() ? store.beginCleanup(shipment, now()) : null);
       if (!attempt) continue;
       let ticket = null;
       let problem = null;
