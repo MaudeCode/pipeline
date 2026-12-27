@@ -143,7 +143,9 @@ export async function deliverCleanups(store: Store, config: Config, send: typeof
       const e = shipment.evidence;
       if (e.appId !== appId || e.platform !== platform || e.bundleId !== bundleId || shipment.mode !== "live" ||
           !trustedBuild(config, e)) continue;
+      // Asked again just before a ticket is created: the operator may have turned tickets off while Kanvil searched.
       const stillEnabled = async () => {
+        if (config.kanvil !== kanvil || !config.apple.some(a => a.appId === appId && a.cleanup?.mode === "live" && a.cleanup.projectId === projectId)) return false;
         const flag = (await store.flagRevision(repository))?.catalog.flags.find(f => f.id === e.featureId);
         return !!flag && enabledForDistribution(flag) && await store.leads();
       };

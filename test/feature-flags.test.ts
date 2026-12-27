@@ -639,6 +639,18 @@ test("a ticket Kanvil may have opened is settled where it was asked for, whateve
   expect(created.size).toBe(1);
 });
 
+test("turning tickets off while Kanvil searches stops the ticket", async () => {
+  const { tracker, report, apple } = await shipment({ page: true });
+  await report();
+  apple.group = ["old"];
+  tracker.beforeSearch = async () => {
+    expect((await h.call("PUT", "/api/connections/tickets", { repository: api, projectId: null })).status).toBe(200);
+  };
+  await h.tick();
+  expect(tracker.searches).toBe(1);
+  expect(tracker.writes).toBe(0);
+});
+
 test("a source mapping with another commit stops the cleanup its receipt allows", async () => {
   const { tracker, report, apple } = await shipment();
   expect((await report()).status).toBe(200);
