@@ -1519,13 +1519,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     } catch {
       return json({ error: "Invalid Apple event" }, 400);
     }
-    const instance = data?.relationships?.instance?.data;
-    const events = new Map([
-      ["buildUploadStateUpdated", "buildUploads"],
-      ["buildBetaDetailExternalBuildStateUpdated", "buildBetaDetails"],
-      ["appStoreVersionAppVersionStateUpdated", "appStoreVersions"],
-    ]);
-    if (!instance?.id || !instance.type || events.get(data.type) !== instance.type) return new Response(null, { status: 204 });
+    if (!madeStale({ apple: data }, app.repository).length) return new Response(null, { status: 204 });
     await store.wakeApple(app.scope, createHash("sha256").update(body).digest("hex"));
     return new Response(null, { status: 202 });
   }
