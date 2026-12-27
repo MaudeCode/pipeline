@@ -32,11 +32,11 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Placeholder rows, a whole placeholder list | `skeletonItems`, `skeletonList` | `ui/list.js` |
 | Detail pane: bar with the way back and the actions over the title, hero, properties, titled block | `detailHead`, `hero`, `factList`, `block` | `ui/detail.js` |
 | Dialog frame, dialog holding a form | `dialogChrome`, `formDialog` | `ui/dialog.js` |
-| A question before an action, a request for one value, typed or picked | `confirmAction`, `askFor` | `ui/confirm.js` |
+| A question before an action, a request for one value, a request for one repository | `confirmAction`, `askFor`, `askRepository` | `ui/confirm.js` |
 | Searchable dropdown | `Combobox` | `ui/combobox.js` |
 | A list's filters: the button, its panel of fields, the chips, the URL | `listFilters` | `ui/filters.js` |
 | A panel opened below its button or above it near the bottom edge | `attachPopover`, `markFilter` | `ui/popover.js` |
-| Repositories as filter choices, the installed list, a repository checkbox picker, a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositoryPicker`, `repositoryLink` | `ui/repositories.js` |
+| Repositories as filter choices, the installed list, the organization and repository selects that pick one, a checkbox picker for several, a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositorySelects`, `repositoryPicker`, `repositoryLink` | `ui/repositories.js` |
 | Feature and verified inclusion links | `flagLink`, `releaseLink` | `ui/flags.js` |
 | Build notes previews, pending launches and editor | `readEdition`, `renderEdition` | `ui/edition.js` |
 | Confirmed revision writes with one retry using the same receipt | `saveRevision` | `lib/api.js` |
@@ -133,7 +133,7 @@ A split page. The list pane uses `listFilters` for repository, status and search
 
 The split list shows the feature, repository, availability and projected state. Counts above it cover decisions and cleanup across the registry. Repository, availability, state and search live in the URL. Retired records have their own state filter. The `flag` selection includes the repository so identical IDs remain distinct.
 
-The primary action in the list bar, repeated in the empty state, imports a repository's declarations: `askFor` picks the repository, then takes the reason, and `confirmAction` lists the commit and the features it adds, changes and retires. A flag whose declarations changed in Git offers the same import beside **Declarations**.
+The primary action in the list bar, repeated in the empty state, imports a repository's declarations: `askRepository` picks the organization and then the repository, `askFor` takes the reason, and `confirmAction` lists the commit and the features it adds, changes and retires. A flag whose declarations changed in Git offers the same import beside **Declarations**.
 
 The detail starts with the owner, activation ticket, readiness and hold. The availability picker describes the next builds before a reason and confirmation. A held flag offers only release of the hold. Verified receipts link to builds on Releases. The audit follows, including imports. Retired flags retain both histories with no controls.
 
@@ -213,7 +213,7 @@ Built by `dialogChrome` from a `<dialog data-title data-submit>` that holds only
 The header and actions do not shrink. The body scrolls within the dynamic safe content viewport. Touch inputs are at least 16 px to prevent focus zoom; permission radios use a 44 px label target.
 
 ### Confirmation
-`confirmAction` and `askFor` open `dialog.confirm`, the dialog frame at 420 px: the action as a question for its title ("Delete Nightly?"), what exactly it acts on as a `.facts` list when there is something to check (`facts`: a release names its repository and commit), what follows from it as one muted sentence, Cancel, and a submit that names the action, filled red (`.danger-fill`) when it destroys something. The browser's own `confirm()` and `prompt()` are never used.
+`confirmAction`, `askFor` and `askRepository` open `dialog.confirm`, the dialog frame at 420 px: the action as a question for its title ("Delete Nightly?"), what exactly it acts on as a `.facts` list when there is something to check (`facts`: a release names its repository and commit), what follows from it as one muted sentence, Cancel, and a submit that names the action, filled red (`.danger-fill`) when it destroys something. Submitting without a choice it needs keeps it open, with "Required" under that field. The browser's own `confirm()` and `prompt()` are never used.
 
 ### Schedule editor
 Name, then a **Workflow** section (organization, repository, workflow, branch or tag, inputs) and a **Timing** section (repeat builder and cron on the left, time zone and the next three runs on the right). The cron expression is read-only unless Repeat is Custom. `describeCron()` turns the four builder shapes into a sentence; anything else shows as code.

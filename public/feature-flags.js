@@ -1,7 +1,7 @@
 // @ts-check
 import { api, following, readGroup, refresh, saveRevision, start } from "./lib/api.js";
 import { pageTitle, plural, sameName, when } from "./lib/format.js";
-import { askFor, confirmAction } from "./ui/confirm.js";
+import { askFor, askRepository, confirmAction } from "./ui/confirm.js";
 import { block, detailHead, factList } from "./ui/detail.js";
 import { $, badge, bone, button, el, show, showCount } from "./ui/elements.js";
 import { listFilters } from "./ui/filters.js";
@@ -156,7 +156,7 @@ function importButton() {
     let installed = [];
     await installedRepositories(listed => { installed = listed; });
     if (!installed.length) throw new Error("No repositories to choose from");
-    const repository = await askFor({ title: "Import feature flags", label: "Repository", action: "Review", choices: repositoryChoices(installed) });
+    const repository = await askRepository({ title: "Import feature flags", action: "Review", repositories: installed });
     if (repository) await importFrom(repository);
   }, "primary");
 }

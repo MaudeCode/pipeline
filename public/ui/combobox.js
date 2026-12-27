@@ -4,6 +4,11 @@ import { $, el } from "./elements.js";
 
 /** @typedef {{ value: string, label: string, detail?: string }} ComboOption */
 
+/** Options with `current` kept selectable, marked as no longer listed. @param {ComboOption[]} options @param {string} current @param {string} [label] */
+export function keepCurrent(options, current, label = current) {
+  return current && !options.some((o) => o.value === current) ? [{ value: current, label, detail: "not found" }, ...options] : options;
+}
+
 /**
  * Searchable dropdown following the WAI-ARIA 1.2 combobox pattern. The visible input `f-<field>`
  * filters the listbox `l-<field>`; the hidden input `v-<field>` holds the submitted value.

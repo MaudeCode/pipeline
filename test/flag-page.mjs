@@ -62,15 +62,22 @@ export async function checkFlagImport(page, origin, shot) {
   // The filter panel has a Repository field of its own.
   const dialog = page.locator("#ask");
   const submit = page.locator("#ask-submit");
+  const organization = dialog.getByLabel("Organization", { exact: true });
+  const repositories = dialog.getByLabel("Repository", { exact: true });
   const pick = async (/** @type {string} */ repository) => {
     await start.click();
-    await dialog.getByLabel("Repository", { exact: true }).selectOption(repository);
+    await organization.selectOption("example-org");
+    await repositories.selectOption(repository);
     await submit.click();
   };
   await pick("example-org/api");
   await page.getByText("No .github/feature-flags.json on the default branch").waitFor();
   await start.click();
-  await dialog.getByLabel("Repository", { exact: true }).waitFor();
+  assert(await repositories.isDisabled(), "a repository was offered before its organization");
+  await organization.selectOption("acme-labs");
+  assert.deepEqual(await repositories.locator("option:enabled").allTextContents(), ["cli", "docs", "site"]);
+  await submit.click();
+  await dialog.locator(".field-error", { hasText: "Required" }).waitFor();
   await shot("import-repository");
   await page.keyboard.press("Escape");
   await pick("example-org/web");

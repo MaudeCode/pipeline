@@ -1,7 +1,8 @@
 // @ts-check
-// Choosing repositories: the grouped select and the checkbox picker.
+// Choosing repositories: the grouped filter, the organization and repository selects, and the checkbox picker.
 import { api, keepAnswer, recallAnswer } from "../lib/api.js";
-import { groupRepositories, repositoryName, sameName } from "../lib/format.js";
+import { groupRepositories, repositoryName, repositoryOwner, sameName } from "../lib/format.js";
+import { keepCurrent } from "./combobox.js";
 import { checkbox, el } from "./elements.js";
 
 const REPOSITORIES = "repositories";
@@ -21,6 +22,63 @@ export async function installedRepositories(use) {
   if (meta.repositoriesError) throw new Error(meta.repositoriesError);
   keepAnswer(REPOSITORIES, meta.repositories);
   use(meta.repositories);
+}
+
+/**
+ * Two selects that pick one repository: its organization, then the repository, off until there is an organization.
+ * `list` takes the repositories to offer. `choose` puts both on a stored one, which stays choosable when it is no
+ * longer listed. With none stored a lone organization is chosen and its repository is left to the person.
+ * @param {HTMLSelectElement} org @param {HTMLSelectElement} repository @param {() => void} [onChange] the person chose in either
+ */
+export function repositorySelects(org, repository, onChange = () => {}) {
+  /** Null until the repositories are known, when nothing can be called missing. @type {ReturnType<typeof groupRepositories> | null} */
+  let groups = null;
+  let stored = "";
+
+  /** `name` as GitHub currently spells it, if listed. @param {string} name @param {string[]} listed */
+  const listedAs = (name, listed) => listed.find((l) => sameName(l, name)) ?? name;
+
+  /** @param {HTMLSelectElement} select @param {string} placeholder @param {import("./combobox.js").ComboOption[]} options @param {string} value */
+  const fill = (select, placeholder, options, value) => {
+    const first = new Option(placeholder, "", true, true);
+    first.disabled = true;
+    select.replaceChildren(first, ...options.map((o) => new Option(o.detail && groups ? `${o.label} (${o.detail})` : o.label, o.value)));
+    select.value = value;
+  };
+
+  /** @param {string} owner @param {string} chosen */
+  const showRepositories = (owner, chosen) => {
+    const listed = groups?.find((g) => g.owner === owner)?.repositories ?? [];
+    const kept = stored && sameName(repositoryOwner(stored), owner) ? listedAs(stored, listed) : "";
+    fill(repository, owner ? "Choose a repository" : "Choose an organization first", keepCurrent(listed.map((r) => ({ value: r, label: repositoryName(r) })), kept, repositoryName(kept)), chosen && listedAs(chosen, listed));
+    repository.disabled = !owner;
+  };
+
+  const showStored = () => {
+    const owners = (groups ?? []).map((g) => g.owner);
+    const kept = stored && listedAs(repositoryOwner(stored), owners);
+    const owner = kept || (owners.length === 1 ? String(owners[0]) : "");
+    fill(org, "Choose an organization", keepCurrent(owners.map((o) => ({ value: o, label: o })), kept), owner);
+    showRepositories(owner, stored);
+  };
+
+  org.addEventListener("change", () => {
+    showRepositories(org.value, "");
+    onChange();
+  });
+  repository.addEventListener("change", onChange);
+
+  return {
+    /** @param {string[]} repositories */
+    list(repositories) {
+      groups = groupRepositories(repositories);
+      showStored();
+    },
+    choose(name = "") {
+      stored = name;
+      showStored();
+    },
+  };
 }
 
 /** One organization: a checkbox and a count for all of it, then a checkbox per repository. @param {ReturnType<typeof groupRepositories>[number]} group @param {string[]} chosen @param {string[] | null} installed */
