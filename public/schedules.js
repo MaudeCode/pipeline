@@ -1,12 +1,12 @@
 // @ts-check
 import { confirmAction } from "./ui/confirm.js";
-import { repositoryChoices, repositoryLink } from "./ui/repositories.js";
+import { repositoryChoices, repositoryLink, repositorySelects } from "./ui/repositories.js";
 import { listFilters } from "./ui/filters.js";
 import { splitPage } from "./ui/split.js";
-import { Combobox } from "./ui/combobox.js";
+import { Combobox, keepCurrent } from "./ui/combobox.js";
 import { updateRows, pickItem, skeletonItems } from "./ui/list.js";
 import { api, readGroup, refresh, start } from "./lib/api.js";
-import { CRON_SHAPES, describeCron, groupRepositories, pageTitle, repositoryName, repositoryOwner, sameName, when } from "./lib/format.js";
+import { CRON_SHAPES, describeCron, pageTitle, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList, hero } from "./ui/detail.js";
 import { formDialog } from "./ui/dialog.js";
 import { $, badge, button, el, relativeEl, show, showCount, untilEl } from "./ui/elements.js";
@@ -20,49 +20,7 @@ let schedules = [];
 /** @type {number | null} */
 let editingId = null;
 
-/** @typedef {import("./ui/combobox.js").ComboOption} ComboOption */
-
-/** Options with `current` kept selectable, marked as no longer listed. @param {ComboOption[]} options @param {string} current @param {string} [label] */
-function keepCurrent(options, current, label = current) {
-  return current && !options.some((o) => o.value === current) ? [{ value: current, label, detail: "not found" }, ...options] : options;
-}
-
-const orgSelect = /** @type {HTMLSelectElement} */ ($("f-org"));
-const repositorySelect = /** @type {HTMLSelectElement} */ ($("f-repository"));
-/** Repositories by organization; null until GitHub has answered. @type {ReturnType<typeof groupRepositories> | null} */
-let repositoryGroups = null;
-/** The repository the open editor started on. It stays choosable under its organization when GitHub no longer lists it. */
-let storedRepository = "";
-
-/** `name` as GitHub currently spells it, if listed. @param {string} name @param {string[]} listed */
-const listedAs = (name, listed) => listed.find((l) => sameName(l, name)) ?? name;
-
-/** @param {HTMLSelectElement} select @param {string} placeholder @param {ComboOption[]} options @param {string} value */
-function fillSelect(select, placeholder, options, value) {
-  const first = new Option(placeholder, "", true, true);
-  first.disabled = true;
-  // Without an answer from GitHub, nothing is known to be missing.
-  select.replaceChildren(first, ...options.map((o) => new Option(o.detail && repositoryGroups ? `${o.label} (${o.detail})` : o.label, o.value)));
-  select.value = value;
-}
-
-/** List the organization's repositories by short name, with `repository` selected. @param {string} owner @param {string} repository */
-function showRepositories(owner, repository) {
-  const listed = repositoryGroups?.find((g) => g.owner === owner)?.repositories ?? [];
-  const options = listed.map((r) => ({ value: r, label: repositoryName(r) }));
-  const stored = storedRepository && sameName(repositoryOwner(storedRepository), owner) ? listedAs(storedRepository, listed) : "";
-  fillSelect(repositorySelect, owner ? "Choose a repository" : "Choose an organization first", keepCurrent(options, stored, repositoryName(stored)), repository && listedAs(repository, listed));
-  repositorySelect.disabled = !owner;
-}
-
-/** Put both pickers on the stored repository. A new schedule has none, so a lone organization is preselected; no repository is, so GitHub is asked for nothing. */
-function showStoredRepository() {
-  const owners = (repositoryGroups ?? []).map((g) => g.owner);
-  const stored = storedRepository && listedAs(repositoryOwner(storedRepository), owners);
-  const owner = stored || (owners.length === 1 ? String(owners[0]) : "");
-  fillSelect(orgSelect, "Choose an organization", keepCurrent(owners.map((o) => ({ value: o, label: o })), stored), owner);
-  showRepositories(owner, storedRepository);
-}
+const repositories = repositorySelects(/** @type {HTMLSelectElement} */ ($("f-org")), /** @type {HTMLSelectElement} */ ($("f-repository")), () => void loadRepositoryOptions("", ""));
 
 const workflowPicker = new Combobox("workflow", () => {
   // A blank name takes the workflow's, so most schedules need no typing here.
@@ -448,7 +406,6 @@ async function load(changes) {
 /** @param {any} [s] */
 function openEditor(s) {
   editingId = s?.id ?? null;
-  storedRepository = s?.repository ?? "";
   $("editor-heading").textContent = s ? `Edit ${s.name}` : "New schedule";
   editor.open((form) => {
     if (s) {
@@ -458,7 +415,7 @@ function openEditor(s) {
         input.value = f === "inputs" ? JSON.stringify(s.inputs, null, 2) : s[f];
       }
     }
-    showStoredRepository();
+    repositories.choose(s?.repository);
     timezonePicker.value = s?.timezone ?? defaultZone;
     showCron(s?.cron ?? "0 3 * * *");
   });
@@ -489,11 +446,6 @@ function init() {
   renderSchedules();
   for (const id of ["f-repeat", "f-weekday", "f-monthday", "f-time", "f-minute"]) $(id).addEventListener("input", syncCron);
   $("f-cron").addEventListener("input", previewCron);
-  repositorySelect.addEventListener("change", () => void loadRepositoryOptions("", ""));
-  orgSelect.addEventListener("change", () => {
-    showRepositories(orgSelect.value, "");
-    void loadRepositoryOptions("", "");
-  });
   for (const b of document.querySelectorAll("#new-schedule, [data-new-schedule]")) b.addEventListener("click", () => openEditor());
   void loadEditorOptions().catch((err) => notify(err.message, true));
 }
@@ -502,10 +454,7 @@ function init() {
 async function loadEditorOptions() {
   const meta = await api("GET", "/api/meta");
   if (meta.repositoriesError) notify(meta.repositoriesError, true);
-  else {
-    repositoryGroups = groupRepositories(meta.repositories);
-    showStoredRepository();
-  }
+  else repositories.list(meta.repositories);
   setTimeZones(meta.timeZones);
 }
 

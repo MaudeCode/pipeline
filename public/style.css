@@ -552,7 +552,7 @@ dialog { padding: 0; border: 1px solid var(--line-strong); border-radius: var(--
 /* A question before an action: the same frame, narrower. Its submit is red when it destroys something. */
 dialog.confirm { width: min(420px, calc(100% - 32px)); }
 dialog.confirm .dialog-body { padding-top: var(--space-3); }
-dialog.confirm .dialog-body p { color: var(--fg-muted); }
+dialog.confirm .dialog-body > p { color: var(--fg-muted); }
 /* What the action acts on, one fact to a line, above what follows from it. */
 dialog.confirm .facts { margin-bottom: var(--space-3); }
 button.primary.danger-fill { background: var(--error); color: #fff; }

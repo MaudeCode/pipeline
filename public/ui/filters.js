@@ -1,12 +1,12 @@
 // @ts-check
 // The filters of a list: one small button that opens a panel of fields, chips naming what is narrowing the list,
 // and the URL holding it all. Every list page makes one with `listFilters`; none builds filter controls itself.
-import { button as iconButton, choiceOptions, el, svgIcon } from "./elements.js";
+import { button as iconButton, el, svgIcon } from "./elements.js";
 import { attachPopover, markFilter } from "./popover.js";
 
 /**
- * @typedef {import("./elements.js").Choice} Choice
- * @typedef {import("./elements.js").ChoiceGroup} ChoiceGroup
+ * @typedef {{ value: string, label: string }} Choice
+ * @typedef {{ group: string, options: Choice[] }} ChoiceGroup
  * @typedef {object} Field
  * @property {string} key the URL parameter, and the name in `values`
  * @property {string} label
@@ -15,6 +15,17 @@ import { attachPopover, markFilter } from "./popover.js";
  * @property {(Choice | ChoiceGroup)[]} [options] a select's choices; `setOptions` replaces them later
  * @property {string} [placeholder] a search box's hint
  */
+
+/** A select's options, grouped ones under their heading. @param {(Choice | ChoiceGroup)[]} choices @returns {HTMLElement[]} */
+function choiceOptions(choices) {
+  return choices.map((c) => {
+    if (!("group" in c)) return new Option(c.label, c.value);
+    const group = el("optgroup");
+    group.label = c.group;
+    group.append(...choiceOptions(c.options));
+    return group;
+  });
+}
 
 /**
  * @param {object} options
