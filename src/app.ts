@@ -2,6 +2,7 @@ import { buildFlags, decideFlag, flagReadiness, importFlags, manifestStatus, pro
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
+import { observeApple } from "./apple";
 import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Identity, type Principal } from "./auth";
 import type { Config } from "./config";
 import { DatabaseUnavailable, postgres, sqlite } from "./database";
@@ -9,12 +10,12 @@ import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFL
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, OUTCOMES, announced, deployedRunSha, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
+import { DEPLOY_JOBS, OUTCOMES, announced, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateDeployment, validateHistory, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
 import { madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -117,7 +118,7 @@ function sessionView(identity: Identity) {
 /** The first letters of up to two words of a name, for someone with no picture. */
 const initials = (name: string) => (name.match(/\p{L}+/gu) ?? []).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
 
-export type AppOptions = { config: Config; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** How Cowtail and Kanvil are reached; tests record requests here. */ fetch?: typeof fetch };
+export type AppOptions = { config: Config; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail, Apple and Kanvil. */ fetch?: typeof fetch };
 export type App = Awaited<ReturnType<typeof createApp>>;
 
 class HttpError extends Error {
@@ -190,6 +191,8 @@ export const TOKEN_ROUTES = new Set([
   "GET runs",
   "GET runs/:id",
   "GET jobs/:id/log",
+  "GET distribution",
+  "POST distribution/compare",
   "GET feature-flags",
   "POST feature-flags/decision",
   "GET releases",
@@ -235,10 +238,11 @@ function authorize(principal: Principal, actions: Action | Action[], schedule?: 
   if (!scopes.some((s) => covers(s, token, schedule))) throw denied;
 }
 
-export async function createApp({ config, now = Date.now, deadline, log = new Logger(undefined, now), fetch: serviceFetch }: AppOptions) {
+export async function createApp({ config, now = Date.now, deadline, log = new Logger(undefined, now), fetch: send = globalThis.fetch }: AppOptions) {
   log.addSecret(config.operatorToken);
   if (config.kanvil) log.addSecret(config.kanvil.token);
   log.addSecret(config.github.privateKey);
+  for (const app of config.apple) log.addSecret(app.webhookSecret);
   if (config.databaseUrl) {
     log.addSecret(config.databaseUrl);
     log.info("DATABASE_URL is set, so Postgres is used and any SQLite database in DATA_DIR is not");
@@ -247,7 +251,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
   const source = JSON.stringify([config.github.apiUrl, config.github.appId, config.fakeGitHub]);
   if (config.cowtail) {
     log.addSecret(config.cowtail.token);
-    store.onOutcome = new CowtailNotifier(config.cowtail, log, serviceFetch).notify;
+    store.onOutcome = new CowtailNotifier(config.cowtail, log, send).notify;
   }
   const webhookSecret = (await store.getWebhook())?.secret;
   if (webhookSecret) log.addSecret(webhookSecret);
@@ -985,6 +989,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
         });
         await Promise.all([pass(leads), leads && catchUp()]);
         if (leads) await rereadMarked();
+        if (leads && config.apple.length) await observeApple(store, config.apple, send, now, deadline);
         await saveUsage();
         await store.dropExpired(now());
       } catch (err) {
@@ -1492,6 +1497,37 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     if (found.failed) log.info("Found failed webhook deliveries", { failed: found.failed, repositories: missed });
   }
 
+  /** Check the exact bytes delivered, before decoding any field. */
+  async function signedBody(req: Request, secret: string, apple = false) {
+    const limit = apple ? 64 * 1024 : WEBHOOK_LIMIT_BYTES;
+    if (Number(req.headers.get("content-length")) > limit) throw new HttpError(413, { error: "Payload too large" });
+    const body = Buffer.from(await req.arrayBuffer());
+    if (body.length > limit) throw new HttpError(413, { error: "Payload too large" });
+    const digest = createHmac("sha256", secret).update(body).digest("hex");
+    const expected = Buffer.from((apple ? "hmacsha256=" : "sha256=") + digest);
+    const given = Buffer.from(req.headers.get(apple ? "x-apple-signature" : "x-hub-signature-256") ?? "");
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      log.warn("Webhook delivery rejected", { reason: "signature", delivery: req.headers.get("x-github-delivery") });
+      throw new HttpError(401, { error: "Invalid signature" });
+    }
+    return body.toString();
+  }
+
+  async function appleDelivery(req: Request, appId: string) {
+    const app = config.apple.find(a => a.appId === appId);
+    if (!app) return json({ error: "Unknown app" }, 404);
+    const body = await signedBody(req, app.webhookSecret, true);
+    let data;
+    try {
+      data = JSON.parse(body)?.data;
+    } catch {
+      return json({ error: "Invalid Apple event" }, 400);
+    }
+    if (!madeStale({ apple: data }, app.repository).length) return new Response(null, { status: 204 });
+    await store.wakeApple(app.scope, createHash("sha256").update(body).digest("hex"));
+    return new Response(null, { status: 202 });
+  }
+
   /**
    * A webhook delivery from the GitHub App. A signed one is recorded, and what it makes out of date is read again, so a
    * job starting or a run finishing is on open pages in moments and on the next page to open.
@@ -1499,14 +1535,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
   async function delivery(req: Request): Promise<Response> {
     const hook = await store.getWebhook();
     if (!hook) return json({ error: "The webhook is not set up" }, 404);
-    if (Number(req.headers.get("content-length")) > WEBHOOK_LIMIT_BYTES) return json({ error: "Payload too large" }, 413);
-    const body = await req.text();
-    const expected = Buffer.from(`sha256=${createHmac("sha256", hook.secret).update(body).digest("hex")}`);
-    const given = Buffer.from(req.headers.get("x-hub-signature-256") ?? "");
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      log.warn("Webhook delivery rejected", { reason: "signature", delivery: req.headers.get("x-github-delivery") });
-      return json({ error: "Invalid signature" }, 401);
-    }
+    const body = await signedBody(req, hook.secret);
     let payload: Delivery;
     try {
       payload = JSON.parse(body);
@@ -1556,7 +1585,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
     if (revision) return json({ ...base, status: "historical", flags: selected, audit: row.audit });
     const manifest = await manifestFor(repository);
     const status = manifestStatus(catalog, manifest);
-    const readiness = flagReadiness(config.kanvil, serviceFetch);
+    const readiness = flagReadiness(config.kanvil, send);
     const flags = await Promise.all(selected.map(async f => flagView(f, f.retired ? null : await readiness(f))));
     const current = { ...base, status, head: manifest.sha };
     if (featureId !== null) return json({ ...current, flag: flags[0], history: await store.flagHistory(repository, featureId, row.revision) });
@@ -1615,7 +1644,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       let readiness;
       if (promotes(flag, write.action)) {
         if (manifestStatus(catalog, await manifestFor(repository)) !== "current") throw new HttpError(409, { error: "Import the current declarations first" });
-        readiness = await flagReadiness(config.kanvil, serviceFetch)(flag);
+        readiness = await flagReadiness(config.kanvil, send)(flag);
       }
       const result = decideFlag(flag, write, readiness);
       if (!result.after) throw new HttpError(409, { error: result.error });
@@ -1770,6 +1799,20 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
         if (!(await store.removeReleaseRepository(repository))) throw new HttpError(404, { error: "That repository is not on the list" });
         return json({ repositories: await store.listReleaseRepositories() });
       }
+    }
+
+    if (resource === "distribution" && ((method === "GET" && parts.length === 1) ||
+      (method === "POST" && parts.length === 2 && (rawId === "compare" || rawId === "import")))) {
+      const repository = await repositoryFor(principal, "release", url);
+      const app = config.apple.find(a => a.repository.toLowerCase() === repository.toLowerCase());
+      if (!app) return json({ error: "No Apple observer for this repository" }, 404);
+      if (method === "GET") return json(distributionView(app, await store.appleObservation(app.scope), now()));
+      const apply = rawId === "import";
+      if (apply) operatorOnly(principal);
+      const records = validateHistory(await readJson(req), app, now());
+      if (!records) return json({ error: "Expected this app, platform and 1–500 historical build records" }, 400);
+      const result = await store.appleHistory(app.scope, records, apply);
+      return json(result, apply && result.conflicts.length ? 409 : 200);
     }
 
     const rebuild = rawId === "rebuild" && parts.length === 2 && method === "POST";
@@ -2088,6 +2131,7 @@ export async function createApp({ config, now = Date.now, deadline, log = new Lo
       headers.set("Location", "/");
       return new Response(null, { status: 303, headers });
     }
+    if (method === "POST" && path.startsWith("/webhooks/apple/")) return appleDelivery(req, path.slice("/webhooks/apple/".length));
     if (method === "POST" && path === WEBHOOK_PATH) return github.countAs("webhook", () => delivery(req));
     const signedInPage = method === "GET" ? PAGES[path] : undefined;
     if (signedInPage) {

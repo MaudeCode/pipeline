@@ -282,6 +282,28 @@ export function validateDeployment(body: unknown, canonicalRepository: (r: strin
   return { ok: true, value: { repository, sha } };
 }
 
+export type BuildMapping = {
+  id: string; version: string; number: string; sha: string; source: string;
+  tag?: string; publicAt?: string; storeAt?: string;
+};
+
+/** An operator's historical evidence never sets live state or asserts feature contents. */
+export function validateHistory(body: Record<string, unknown>, app: { appId: string; platform: string }, now: number): BuildMapping[] | null {
+  if (body.appId !== app.appId || body.platform !== app.platform || !Array.isArray(body.records) || !body.records.length || body.records.length > 500) return null;
+  const records: BuildMapping[] = [];
+  for (const row of body.records) {
+    if (!row || typeof row !== "object") return null;
+    const { id, version, number, sha, source, tag, publicAt, storeAt } = row;
+    if (![id, version, number, sha, source].every(s => text(s) && s.length <= 256 && !s.includes("\0")) || !FULL_SHA.test(sha)) return null;
+    if (tag !== undefined && (!parseVersion(text(tag)) || tag !== text(tag) || tag.slice(1).split("-")[0] !== version)) return null;
+    for (const date of [publicAt, storeAt]) {
+      if (date !== undefined && (typeof date !== "string" || !/^\d{4}-\d\d-\d\dT/.test(date) || !(Date.parse(date) <= now))) return null;
+    }
+    records.push({ id, version, number, sha, source, tag, publicAt, storeAt });
+  }
+  return records;
+}
+
 export type Declaration = { id: string; name: string; rationale: string; owner: string; activationTicket: string; prerequisites: string[] };
 export const FLAG_ACTIONS = ["dev", "internal", "distribution", "hold", "release_hold", "shipped"] as const;
 export type FlagWrite = { expectedRevision: number; requestId: string; reason: string } & (

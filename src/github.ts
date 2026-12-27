@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createPrivateKey, sign, type KeyObject } from "node:crypto";
+import { createPrivateKey, type KeyObject } from "node:crypto";
 import type { Logger } from "./log";
-import { signedTag, type TagSigner } from "./signing";
+import { signedJwt, signedTag, type TagSigner } from "./signing";
 import type { AttemptOutcome, DispatchRequest, UsageRow } from "./store";
 
 export const API_VERSION = "2026-03-10";
@@ -148,10 +148,6 @@ type Token = { value: string; expiresAt: number; installation: number; scope: st
 /** What GitHub answered a read, with the ETag that asks whether it still holds. Kept only when it has one. */
 type KeptAnswer = { etag: string | null; bytes: number; body: unknown; next: string | null };
 
-function base64url(data: string | Buffer): string {
-  return Buffer.from(data).toString("base64url");
-}
-
 function encodePath(...parts: string[]): string {
   return parts.map(encodeURIComponent).join("/");
 }
@@ -200,10 +196,7 @@ export class GitHubClient {
 
   private appJwt(): string {
     const now = Math.floor(this.opts.now() / 1000);
-    const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-    const payload = base64url(JSON.stringify({ iat: now - 60, exp: now + 540, iss: this.opts.appId }));
-    const signature = sign("sha256", Buffer.from(`${header}.${payload}`), this.key).toString("base64url");
-    const jwt = `${header}.${payload}.${signature}`;
+    const jwt = signedJwt(this.key, { iat: now - 60, exp: now + 540, iss: this.opts.appId });
     this.opts.log.addSecret(jwt);
     return jwt;
   }

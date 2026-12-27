@@ -1,3 +1,4 @@
+import type { AppleApp } from "./config";
 import type { Flag, Readiness } from "./feature-flags";
 import { formatLocal } from "./cron";
 import type { WorkflowJob, WorkflowRun } from "./github";
@@ -288,6 +289,33 @@ export function webhookView(w: WebhookRow | null) {
     createdAt: iso(w?.createdAt ?? null),
     delivery: w?.deliveredAt ? { at: iso(w.deliveredAt), event: w.event, repository: w.repository } : null,
     catchUp: w?.catchUp ? { at: iso(w.catchUp.at), found: catchUpFound(w.catchUp) } : null,
+  };
+}
+
+/** The last complete Apple answer, with its age. A stale answer must never advertise a current install. */
+export function distributionView(app: AppleApp, saved: Awaited<ReturnType<Store["appleObservation"]>>, now: number) {
+  const { observation, dueAt, problem, reading } = saved;
+  const { repository, appId, bundleId, platform, storefront, groupId } = app;
+  const fresh = !!observation && !problem && !reading && dueAt > now;
+  const current = new Map(observation?.builds.map(build => [build.id, build]));
+  const builds = (observation?.history ?? []).map(item => {
+    const build = current.get(item.id);
+    const expired = build ? build.expired || (build.expiresAt !== null && build.expiresAt <= now) : null;
+    return {
+      ...item, ...build, present: !!build, expired, expiresAt: iso(build?.expiresAt ?? null),
+      internalAt: iso(item.internalAt ?? null), publicAt: iso(item.publicAt ?? null), storeAt: iso(item.storeAt ?? null),
+      mapping: item.mapping ?? null,
+      lastVerified: build ? { internal: build.internalActive, public: build.publicActive, store: build.storeActive } : null,
+      internalActive: fresh && !expired && !!build?.internalActive,
+      publicActive: fresh && !expired && !!build?.publicActive,
+      storeActive: fresh && !!build?.storeActive,
+    };
+  });
+  return {
+    repository, appId, bundleId, platform, storefront, groupId, fresh, problem, reading,
+    verifiedAt: iso(observation?.verifiedAt ?? null), nextReadAt: iso(dueAt || null),
+    groupEnabled: observation?.groupEnabled ?? null, builds,
+    selections: (observation?.selections ?? []).map(s => ({ ...s, lastVerifiedLive: s.live, live: fresh && s.live })),
   };
 }
 

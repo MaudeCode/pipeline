@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import type { App } from "../src/app";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, REBUILD_RELEASE, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeWorkflow } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, onServer, TEST_ORIGIN, within, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, onServer, TEST_ORIGIN, tickCopies as tick, within, type Harness } from "./harness";
 
 let h: Harness | undefined;
 let db: SQL | undefined;
@@ -22,14 +22,6 @@ const ask = async (copy: App, method: string, path: string, body?: unknown) => {
 };
 const call = async (copy: App, method: string, path: string) => (await ask(copy, method, path)).body;
 const get = (copy: App, path: string) => call(copy, "GET", path);
-/** One turn of each copy's loop, and what it finds to do. */
-async function tick(...copies: App[]) {
-  for (const copy of copies) {
-    await copy.tick();
-    await copy.drain();
-  }
-}
-
 describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
   /** An app on a database whose clock is the test's: there, `clock_timestamp()` is the function made here. */
   async function first(env: Record<string, string> = {}) {

@@ -47,16 +47,29 @@ function movesRelease(event: string, payload: Delivery, view: SavedRelease): boo
   return event === "push" && [view.defaultBranch, payload?.repository?.default_branch].some((branch) => ref === `refs/heads/${branch}`);
 }
 
+/** The receiver chooses the provider. A GitHub event name can never impersonate an Apple delivery. */
+type AppleEvent = { apple?: { type?: string; relationships?: { instance?: { data?: { type?: string; id?: string } } } } };
+const APPLE_EVENTS = new Map([
+  ["buildUploadStateUpdated", "buildUploads"],
+  ["buildBetaDetailExternalBuildStateUpdated", "buildBetaDetails"],
+  ["appStoreVersionAppVersionStateUpdated", "appStoreVersions"],
+]);
+
 /**
- * What a delivery makes out of date: a repository's list of `runs`, one `run`'s jobs, its `release` view, or the list of
+ * Apple can only invalidate its configured app's distribution observation.
+ * GitHub can invalidate a repository's list of `runs`, one `run`'s jobs, its `release` view, or the list of
  * `installed` repositories. GitHub sends the events about that one to every App, subscribed or not, naming no `repository`.
  * `release` is the saved view, null without one. A push, or a branch or tag created or deleted, is about the release view
  * alone: the runs it starts have deliveries of their own. Any other event may have changed anything.
  */
-export function madeStale(event: string, repository: string | null, payload: Delivery, release: SavedRelease | null): Change[] {
+export function madeStale(event: string | AppleEvent, repository: string | null, payload: Delivery = null, release: SavedRelease | null = null): Change[] {
   if (event === "installation" || event === "installation_repositories") return [{ resource: "installed" }];
   if (!repository) return [];
   const about = (resource: string, id?: unknown): Change => ({ resource, repository, ...(Number.isSafeInteger(id) && { id: id as number }) });
+  if (typeof event !== "string") {
+    const instance = event.apple?.relationships?.instance?.data;
+    return instance?.id && instance.type && APPLE_EVENTS.get(event.apple?.type ?? "") === instance.type ? [about("distribution")] : [];
+  }
   if (event === "push" || event === "create" || event === "delete") return !release || movesRelease(event, payload, release) ? [about("release")] : [];
   const job = event === "workflow_job";
   const run = event === "workflow_run" ? payload?.workflow_run : undefined;
