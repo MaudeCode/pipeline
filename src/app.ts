@@ -1762,6 +1762,18 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
         return json(saved);
       });
     }
+    // The build's own notes, from its reviewed source. Which build that is comes from GitHub's signature, not the request.
+    const editing = path === "notes" && req.method === "POST";
+    if (editing || (req.method === "GET" && (path === "notes" || path === "notes/history"))) {
+      const reserved = async () => {
+        if (!await read()) throw new HttpError(404, { error: "No reservation for this run" });
+      };
+      await reserved();
+      const body = editing ? { ...await readJson(req), repository, runId } : null;
+      const response = await editions(repository, body, runId, path === "notes/history", "workflow:" + runId, reserved);
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    }
     const preview = path === "preview" && req.method === "GET";
     if (!preview && !(path === "reserve" && req.method === "POST")) throw new HttpError(404, { error: "Unknown build operation" });
     const input = preview ? null : buildInput(await readJson(req));
@@ -1884,18 +1896,22 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     const target = new URL(url);
     if (body) target.searchParams.set("repository", typeof body.repository === "string" ? body.repository : "");
     const repository = await repositoryFor(principal, editing ? "flagOwner" : ["release", "flagOwner"], target);
+    return editions(repository, body, url.searchParams.get("runId"), history, editing ? await ownerActor(req, principal) : "", () => checkOwner(principal, repository));
+  }
+
+  /** Read or save the release notes of one build, or their history, for whoever may: `check` says so again under the lock. */
+  async function editions(repository: string, body: Record<string, unknown> | null, reading: string | null, history: boolean, actor: string, check: () => Promise<unknown>) {
     const app = observer(repository);
     if (!app) throw new HttpError(404, { error: "No Apple observer for this repository" });
     const write = body && noteWrite(body);
-    if (editing && !write) throw new HttpError(400, { error: "Invalid release notes" });
-    const actor = write && await ownerActor(req, principal);
+    if (body && !write) throw new HttpError(400, { error: "Invalid release notes" });
     return store.locked(async () => {
-      if (write) await checkOwner(principal, repository);
+      if (write) await check();
       const edits = await store.noteEdits(app.scope);
       const revision = edits.at(-1)?.revision ?? 0;
       const publications = await store.notePublications(app.scope);
       if (history) return json({ revision, edits, publications });
-      const runId = write?.runId ?? url.searchParams.get("runId") ?? "";
+      const runId = write?.runId ?? reading ?? "";
       const saved = await store.buildForRun(repository, runId);
       if (!saved || saved.snapshot.appId !== app.appId || saved.snapshot.bundleId !== app.bundleId ||
           saved.snapshot.platform !== app.platform) throw new HttpError(404, { error: "Build not found" });
@@ -1917,7 +1933,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
           publications.some(p => p.snapshotId === snapshot.id && p.channel !== "internal")) {
         throw new HttpError(409, { error: "Snapshot or revision changed, or already public" });
       }
-      const edit = prepareEdition(snapshot, write, edits, actor!, new Date(now()).toISOString());
+      const edit = prepareEdition(snapshot, write, edits, actor, new Date(now()).toISOString());
       if (!edit) throw new HttpError(409, { error: "Unknown flag or changed source association" });
       await store.appendEdition(app, edit);
       await refreshNotes(store, app, (await store.appleObservation(app.scope)).observation);
