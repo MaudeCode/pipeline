@@ -329,6 +329,12 @@ export class FakeGitHub {
       { id: "search", name: "Smart search", rationale: "Find related pages", owner: "Search", activationTicket: "APP-5", prerequisites: ["APP-6"] },
       { id: "themes", name: "Custom themes", rationale: "Choose a reading palette", owner: "Mobile", activationTicket: "APP-7", prerequisites: [] },
     ] }));
+    // Imported with its first two. The third came to the branch since.
+    this.flagManifests.set(this.head(docs).sha, JSON.stringify({ version: 1, features: [
+      { id: "versions", name: "Version picker", rationale: "Read the docs of an older release", owner: "Docs", activationTicket: "DOC-1", prerequisites: [] },
+      { id: "feedback", name: "Page feedback", rationale: "Say whether a page helped", owner: "Docs", activationTicket: "DOC-2", prerequisites: [] },
+      { id: "print", name: "Print layout", rationale: "Print a chapter on paper", owner: "Docs", activationTicket: "DOC-3", prerequisites: [] },
+    ] }));
     // Declared in Git and not imported yet, so an operator has something to enroll.
     this.flagManifests.set(this.head(web).sha, JSON.stringify({ version: 1, features: [
       { id: "checkout", name: "One-page checkout", rationale: "Pay without leaving the cart", owner: "Web", activationTicket: "APP-11", prerequisites: ["APP-12"] },

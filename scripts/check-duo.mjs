@@ -225,7 +225,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await command("openAction", "filter");
     await page.waitForFunction(() => window.railState.filters?.fields.some(f => f.key === "state"));
     await page.evaluate(() => window.schedulerRail("setFilter", "state", window.railState.filters?.id ?? "", "internal", 1));
-    await page.locator("#flag-list a", { hasText: "Offline reading" }).waitFor();
+    await page.locator("#flag-list a", { hasText: "mobile" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("state"), "internal");
     assert.equal(await page.locator("#flag-list a").count(), 1);
     // The shipped 1.8 rail and an unrecognized wrapper both retain reachable web filters.

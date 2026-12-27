@@ -668,8 +668,13 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
     if (path === "/releases") await page.locator("#release-list strong", { hasText: /v1\.[45]/ }).waitFor();
     await page.screenshot({ path: `${out}/${engine}-${width}-${path.slice(1) || "schedules"}.png`, fullPage: true });
     if (path === "/feature-flags") {
-      await page.locator("#flag-list a", { hasText: "Cloud sync" }).click();
-      await page.locator("#detail", { hasText: "Owner review before the next beta" }).getByRole("radiogroup").waitFor();
+      await page.locator("#flag-list a", { hasText: "mobile" }).click();
+      await page.locator("#detail h2", { hasText: "mobile" }).waitFor();
+      await atRest();
+      assert(await page.locator("#detail").evaluate(pane => pane.scrollWidth <= pane.clientWidth), "Flags fit");
+      await page.screenshot({ path: `${out}/${engine}-${width}-flags-repository.png` });
+      await page.locator("#detail .flag-rows a", { hasText: "Cloud sync" }).click();
+      await page.locator("#detail", { hasText: "Owner review before the next beta" }).getByRole("radiogroup", { name: "Ships in", exact: true }).waitFor();
       await atRest();
       assert(await page.locator("#detail").evaluate(pane => pane.scrollWidth <= pane.clientWidth), "Hold detail fits");
       await page.screenshot({ path: `${out}/${engine}-${width}-held.png` });

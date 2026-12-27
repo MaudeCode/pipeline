@@ -7,11 +7,16 @@ import { $, button, transition } from "./elements.js";
 /** Whether the detail pane sits beside the list, so something should always be showing in it. */
 const wide = () => getComputedStyle(document.documentElement).getPropertyValue("--single-pane").trim() !== "1";
 
-/** The page's split, for the parts of a pane that need it without being handed it. @type {{ back: string, choose(id: null): void } | null} */
+/** The page's split, for the parts of a pane that need it without being handed it. @type {{ back: string, up?: () => Up | null, choose(id: null): void } | null} */
 let page = null;
 
-/** The button that returns to the list, in the bar of a detail pane. Only shown where one pane shows at a time. */
-export const backButton = () => button(page?.back ?? "Back", "arrow-left", async () => page?.choose(null), "quiet back");
+/** The way out of something opened inside a detail pane, back to that pane. @typedef {{ label: string, go: () => void }} Up */
+
+/** The button that returns one level: to the detail pane from something opened inside it, else to the list. The list is on screen beside a wide pane, so there only the first of these shows. */
+export const backButton = () => {
+  const up = page?.up?.();
+  return button(up?.label ?? page?.back ?? "Back", "arrow-left", async () => up ? up.go() : page?.choose(null), up ? "quiet back up" : "quiet back");
+};
 
 /** The narrowest list, and the least room its detail keeps beside it. */
 const LIST_MIN = 220;
@@ -67,8 +72,9 @@ function resizable(split) {
  * @param {() => void} options.render draws the list and the detail for the current choice
  * @param {(id: string | null, fromHistory: boolean) => void} [options.changed] the choice changed (clicked, or Back and Forward): reset what belonged to the old one, start loading the new. From history the URL's other parameters may have changed too.
  * @param {(id: string | null) => Record<string, string>} [options.params] other parameters the page keeps in its URL
+ * @param {() => Up | null} [options.up] the way back to the chosen item while the page shows something inside it
  */
-export function splitPage({ param, back, render, changed, params }) {
+export function splitPage({ param, back, render, changed, params, up }) {
   /** @type {string | null} */
   let selected = new URLSearchParams(location.search).get(param);
 
@@ -110,7 +116,7 @@ export function splitPage({ param, back, render, changed, params }) {
     else draw();
   }
 
-  page = { back, choose };
+  page = { back, up, choose };
   resizable($("split"));
 
   /** The items the page last settled against, in list order. @type {(string | number)[]} */

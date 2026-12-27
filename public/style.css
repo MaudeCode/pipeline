@@ -299,6 +299,10 @@ button.chip.removable svg { width: 12px; height: 12px; color: var(--fg-muted); }
 /* A setting in effect, such as a filter that is narrowing the list. */
 .page-head button.icon.active, button.icon.active, .toolbar button.active { color: var(--accent-text); background: var(--accent-soft); }
 .back { display: none; }
+/* The way out of something opened inside the pane comes before its title, as nothing else on screen leads back. */
+.back.up { display: inline-flex; }
+.detail-head:has(.up) .detail-bar { display: contents; }
+.detail-head:has(.up) .toolbar { order: 2; }
 
 .hero { margin: var(--space-4) 0; }
 .hero h3 { margin-bottom: 2px; }
@@ -610,7 +614,7 @@ body.login-page { display: block; overflow-y: auto; }
   .split > .grip, .split.has-selection .list-pane, .split:not(.has-selection) .detail-pane { display: none; }
   .back { display: inline-flex; }
   .detail-head { display: contents; }
-  .detail-bar { position: sticky; top: 0; z-index: 2; justify-content: space-between; min-height: var(--head); max-width: none !important; margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--space-2); background: var(--bg); border-bottom: 1px solid var(--line); }
+  .detail-bar, .detail-head:has(.up) .detail-bar { display: flex; position: sticky; top: 0; z-index: 2; justify-content: space-between; min-height: var(--head); max-width: none !important; margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--space-2); background: var(--bg); border-bottom: 1px solid var(--line); }
   .detail-bar .toolbar { margin-left: auto; }
   .detail-title { padding: var(--space-3) 0 0; }
   .detail-title h2 { font-size: var(--text-xl); white-space: normal; overflow-wrap: anywhere; }
@@ -684,14 +688,17 @@ body.login-page { display: block; overflow-y: auto; }
 :root[data-duo] main { flex: 1; }
 /* The detail header changes height on fold. Keep the pane offset owned by the Duo bridge. */
 :root[data-duo] .detail-pane { overflow-anchor: none; }
-:root[data-duo] .side, :root[data-duo] [data-rail-tool], :root[data-duo] .back { display: none; }
+:root[data-duo] .side, :root[data-duo] [data-rail-tool], :root[data-duo] .back:not(.up) { display: none; }
 :root[data-duo] .subnav-session { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; }
 :root[data-duo] .filter-close { display: flex; margin-left: auto; }
 :root[data-duo] .popover-panel { max-height: calc(100dvh - 16px); overflow-y: auto; }
 :root[data-duo] :is(#status, #live-status) { bottom: var(--space-3); }
 
+/* UIKit's own back button is there only while one pane shows. */
+@container style(--single-pane: 1) { :root[data-duo] .back { display: none; } }
+
 /* Feature decisions and release notes share the width of the detail pane. */
-.flag-counts, #flag-error { padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
+#flag-error { padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }
 .flag-rationale { margin: var(--space-3) 0; overflow-wrap: anywhere; }
 /* One toggle with a few states. The radio inside each keeps the keyboard and screen readers. */
 .segmented { display: inline-flex; max-width: 100%; padding: 2px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-field); }
@@ -700,6 +707,14 @@ body.login-page { display: block; overflow-y: auto; }
 .segmented label:has(:checked) { background: var(--accent); color: var(--accent-fg); }
 .segmented label:has(:disabled:not(:checked)) { color: var(--fg-faint); cursor: default; }
 .segmented label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* A repository's flags: the feature, and where it ships at the end of its row or, without the room, under it. */
+.flag-rows li { flex-wrap: wrap; padding: var(--space-3) 0; }
+.flag-rows .what { position: relative; flex: 1 1 200px; min-width: 0; }
+.flag-rows .what > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flag-rows .what a { color: var(--fg); font-weight: 500; }
+/* The whole of the text opens the flag, for a thumb. */
+.flag-rows .what a::after { content: ""; position: absolute; inset: 0; }
+.flag-rows .segmented { flex: none; }
 .facts .held dd { flex-wrap: nowrap; }
 #detail .block:has(.segmented) + .facts { margin-top: var(--space-3); }
 #d-preflight .block-head { flex-wrap: wrap; }

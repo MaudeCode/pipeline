@@ -14,7 +14,7 @@ import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFL
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, FLAG_STATES, OUTCOMES, announced, buildHistoryView, buildView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome, trackingView } from "./projection";
+import { DEPLOY_JOBS, FLAG_STATES, OUTCOMES, announced, buildHistoryView, buildView, catalogView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome, trackingView } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
@@ -1970,7 +1970,8 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     const builds = status === "current" ? {
       dev: buildFlags(flags, "dev"), internalOnly: buildFlags(flags, "internalOnly"), distribution: buildFlags(flags, "distribution"),
     } : null;
-    return json({ ...current, flags: flags.map(flag => ({ ...flag, cleanup: cleanup(flag) })), builds });
+    const listed = flags.map(flag => ({ ...flag, cleanup: cleanup(flag) }));
+    return json({ ...current, badge: catalogView(status, listed), flags: listed, builds });
   }
 
   async function ownerActor(req: Request, principal: Principal) {

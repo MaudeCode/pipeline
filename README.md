@@ -258,7 +258,7 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `GET /api/builds/v1/notes/history` | Workflow only. The app’s editions and publications. |
 | `POST /api/builds/v1/receipt` | Workflow only. Record the inspected product for this snapshot. |
 | `GET /api/feature-flags/repositories` | Enrolled repositories, including those outside the Releases list. A token with `release` or `flagOwner` sees its own. |
-| `GET /api/feature-flags` | [Build flags](#build-feature-flags) for `repository`, optionally `featureId` or `revision`. Requires `release` or `flagOwner`. |
+| `GET /api/feature-flags` | [Build flags](#build-feature-flags) for `repository`, optionally `featureId` or `revision`. `badge` says what the repository's flags still need. Requires `release` or `flagOwner`. |
 | `GET /api/feature-flags/import` | What an import of `repository` would do now, writing nothing. Requires `flagOwner` or the operator. |
 | `POST /api/feature-flags/import` | Import declarations from the default branch. Requires `flagOwner` or the operator. |
 | `POST /api/feature-flags/decision` | Choose where a flag ships. Requires `flagOwner` or the operator. |
@@ -506,7 +506,7 @@ A version tag is a `vX.Y.Z` tag, with or without a prerelease. A delivery that l
 
 ## Build feature flags
 
-Open **Flags** at `/feature-flags`. Filter by repository, where a flag ships and search. The default list excludes retired records. Select **Retired** to see them. A link such as `/feature-flags?flag=example-org/mobile/offline` opens one record. The counts cover features that are not public and shipped ones waiting for cleanup.
+Open **Flags** at `/feature-flags` and choose a repository to see its flags, each with its toggle. A flag's name opens its hold, cleanup, builds and history. Filter by where a flag ships, or search. Retired records show only with **Retired** chosen. `/feature-flags?repository=example-org/mobile` links to one repository and `/feature-flags?flag=example-org/mobile/offline` to one flag. Each repository's row counts its flags, and says how many are not public and how many shipped ones wait for cleanup.
 
 Each flag has one toggle with three states. **Dev** ships in Dev builds only. **Internal** adds internal TestFlight. **Public** adds public TestFlight and the App Store. A touch saves it for the next build. It changes neither Git nor any existing build and never dispatches a workflow. On a lost reply the page repeats the same request ID once. On a conflict the toggle returns to the current state.
 
@@ -536,7 +536,7 @@ Commit `.github/feature-flags.json` to the default branch of a repository the Gi
 
 Use exactly those fields. IDs start with a lower-case ASCII letter and contain up to 100 lower-case letters, digits, dots, underscores or hyphens. Use ticket keys such as `APP-17`, unique prerequisites and a separate activation ticket. Tickets are references for people. Pipeline never reads them, and their status changes no decision or build. Each file holds at most 100 features and 256,000 characters, each feature up to 50 prerequisites. An empty features array is valid.
 
-Then choose **Import feature flags** (the plus icon) on the Flags page and pick the repository. The page names the commit and what the import adds, changes and retires before it records anything. When the file changes later, a flag whose **Declarations** read `inconsistent` offers the same import. Enrolling holds back releases of the repository from Pipeline until its [build workflow is trusted](#frozen-builds-v1).
+Then choose **Import feature flags** (the plus icon) on the Flags page and pick the repository. The page names the commit and what the import adds, changes and retires before it records anything. When the file changes later, the repository reads **Changed in Git** and offers the same import above its flags. Enrolling holds back releases of the repository from Pipeline until its [build workflow is trusted](#frozen-builds-v1).
 
 Over the API, `GET /api/feature-flags/import?repository=owner/repo` returns the `sha`, `revision` and `changes` to review, or the refusal the import would give. The operator or a `flagOwner` token then calls `POST /api/feature-flags/import` with `{repository, sha}`, the `sha` being the full current default-branch SHA the review named. `reason`, `expectedRevision` (zero for the first import) and `requestId` are optional. Pipeline resolves the head and reads that exact commit. The first successful import enrolls the repository. Reimport after changing the file. Existing IDs retain their decisions. A new ID starts Dev only. An ID stays bound to its activation ticket. Omitting an ID on import retires it permanently. Repositories configured for [cleanup](#retiring-shipped-flags) also require a verified shipment, linked ticket and current Distribution decision. A held ID cannot be removed. A missing or malformed file never retires anything.
 

@@ -613,6 +613,7 @@ test("connected from the page alone, public TestFlight opens the one cleanup bef
   await h.tick();
   const opened = { state: "outstanding", ticket: { key: "APP-51", url: expect.stringContaining(otherProject) }, evidence: { channel: "testflight", number: "41", availableAt } };
   expect(await cleanupDetail()).toMatchObject(opened);
+  expect((await read()).badge).toEqual({ label: "1 for cleanup", tone: "ok" });
   apple.state = "READY_FOR_DISTRIBUTION";
   h.clock.advance(16 * MINUTE);
   await h.tick();
@@ -636,6 +637,18 @@ test("a ticket Kanvil may have opened is settled where it was asked for, whateve
   await h.tick();
   expect(await cleanupDetail()).toMatchObject({ state: "outstanding", ticket: { url: expect.stringContaining(projectId) }, problem: null });
   expect(created.size).toBe(1);
+});
+
+test("turning tickets off while Kanvil searches stops the ticket", async () => {
+  const { tracker, report, apple } = await shipment({ page: true });
+  await report();
+  apple.group = ["old"];
+  tracker.beforeSearch = async () => {
+    expect((await h.call("PUT", "/api/connections/tickets", { repository: api, projectId: null })).status).toBe(200);
+  };
+  await h.tick();
+  expect(tracker.searches).toBe(1);
+  expect(tracker.writes).toBe(0);
 });
 
 test("a source mapping with another commit stops the cleanup its receipt allows", async () => {

@@ -8,21 +8,21 @@ export async function checkFlags(page, origin) {
   assert.equal(response?.status(), 200, "open a filtered decision directly");
   const detail = page.locator("#detail");
   await detail.getByRole("heading", { name: "Reader mode" }).waitFor();
-  const toggle = detail.getByRole("radiogroup", { name: "Ships in" });
+  const toggle = detail.getByRole("radiogroup", { name: "Ships in", exact: true });
   /** @param {string} name */
   const choice = name => toggle.getByRole("radio", { name, exact: true });
   await toggle.waitFor();
   const selected = page.url();
   const resume = () => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
-  await page.route(url => url.pathname === "/api/feature-flags" && !url.searchParams.has("featureId"),
+  await page.route(url => url.pathname === "/api/feature-flags" && url.searchParams.get("repository") === "example-org/mobile" && !url.searchParams.has("featureId"),
     route => route.fulfill({ status: 502, json: { error: "Catalog unavailable" } }), { times: 1 });
   await resume();
-  await page.locator("#flag-error", { hasText: "Catalog unavailable" }).waitFor();
+  await detail.locator(".field-error", { hasText: "Catalog unavailable" }).waitFor();
   assert.equal(page.url(), selected, "a failed refresh preserves the filtered deep link");
   assert.equal(await detail.locator("h2").textContent(), "Reader mode");
   assert.equal(await toggle.count(), 0);
   await resume();
-  await page.locator("#flag-error").waitFor({ state: "hidden" });
+  await toggle.waitFor();
   const decisions = "**/api/feature-flags/decision";
   // Let the server commit, then lose just its first reply.
   await page.route(decisions, async route => {
@@ -33,6 +33,8 @@ export async function checkFlags(page, origin) {
   const replay = page.waitForResponse(r => r.url().endsWith("/feature-flags/decision") && r.status() !== 502);
   await choice("Internal").check();
   assert.equal((await replay).status(), 200);
+  await detail.locator("input[value=internal]:checked:enabled").waitFor(); // It stays open, though the filter now leaves it out.
+  await detail.getByRole("button", { name: "Back to mobile" }).click();
   await page.locator("#flag-empty", { hasText: "No matching flags" }).waitFor();
   await page.goto(origin + "/feature-flags?flag=example-org/mobile/reader");
   await toggle.waitFor();
@@ -66,7 +68,7 @@ export async function checkFlags(page, origin) {
  * @param {import("playwright-core").Page} page @param {string} origin @param {(state: string) => Promise<unknown>} shot */
 export async function checkFlagImport(page, origin, shot) {
   await page.goto(origin + "/feature-flags");
-  await page.locator("#flag-list a", { hasText: "Reader mode" }).waitFor();
+  await page.locator("#flag-list a", { hasText: "mobile" }).waitFor();
   const start = page.locator("#flag-import-mount").getByRole("button", { name: "Import feature flags" });
   // The filter panel has a Repository field of its own.
   const dialog = page.locator("#ask");
@@ -93,25 +95,52 @@ export async function checkFlagImport(page, origin, shot) {
   await dialog.getByText("One-page checkout").waitFor();
   await shot("import-review");
   await submit.click();
-  await page.locator("#flag-list a", { hasText: "One-page checkout" }).waitFor();
+  await page.waitForURL(url => url.searchParams.get("repository") === "example-org/web");
+  await page.locator("#detail .flag-rows a", { hasText: "One-page checkout" }).waitFor();
 }
 
-/** Back restores a non-default selection even when the current flag is excluded by the previous filters.
+/** A repository, its flags with a toggle each, one flag, and the way back through them.
  * @param {import("playwright-core").Page} page @param {string} origin */
 export async function checkFlagHistory(page, origin) {
-  const selected = "example-org/mobile/reader";
-  await page.goto(origin + "/feature-flags?" + new URLSearchParams({ flag: selected }));
-  const detail = page.locator("#detail h2");
-  await detail.getByText("Reader mode").waitFor();
-  await page.locator("#flag-list a", { hasText: "Cloud sync" }).click();
-  await page.waitForURL(url => url.searchParams.get("flag") === "example-org/mobile/sync");
+  await page.setViewportSize({ width: 951, height: 585 });
+  await page.goto(origin + "/feature-flags");
+  const title = page.locator("#detail h2");
+  const rows = page.locator("#detail .flag-rows li");
+  const repositories = page.locator("#flag-list a");
+  await repositories.nth(1).waitFor();
+  assert.deepEqual(await repositories.locator(".name").allTextContents(), ["docs", "mobile"], "one row per repository");
+  await repositories.filter({ hasText: "mobile" }).click();
+  await title.getByText("mobile").waitFor();
+  assert.equal(await rows.count(), 5, "only this repository's active flags");
+
+  // A toggle saves in its row, leaves the others alone and keeps the keyboard.
+  const reader = page.getByRole("radiogroup", { name: "Reader mode ships in" });
+  await reader.getByRole("radio", { name: "Public" }).focus();
+  const saved = page.waitForResponse(r => r.url().endsWith("/feature-flags/decision"));
+  await reader.getByRole("radio", { name: "Public" }).check();
+  assert.equal((await saved).status(), 200);
+  await page.waitForFunction(() => document.activeElement?.matches('[aria-label="Reader mode ships in"] [value=distribution]:checked:enabled'));
+  assert.equal(await page.locator("#detail input[value=distribution]:checked").count(), 1);
+
+  await rows.getByRole("link", { name: "Cloud sync" }).click();
+  await title.getByText("Cloud sync").waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("flag"), "example-org/mobile/sync");
+  await page.getByRole("button", { name: "Back to mobile" }).click();
+  await page.waitForURL(url => !url.searchParams.has("flag"));
+  await title.getByText("mobile").waitFor();
+  await page.goForward();
+  await title.getByText("Cloud sync").waitFor();
+
+  // A filter leaves the flag and lists only repositories holding a match. Back undoes the choice of another.
   await page.locator("#flag-filter-button").click();
   await page.locator("#flag-state").selectOption("retired");
   await page.keyboard.press("Escape");
-  await page.waitForURL(url => url.searchParams.get("flag") === "example-org/mobile/legacy");
-  await detail.getByText("Classic layout").waitFor();
+  await rows.getByText("Classic layout").waitFor();
+  assert(!new URL(page.url()).searchParams.has("flag"), "the flag that closed left the URL");
+  assert.deepEqual(await repositories.locator(".name").allTextContents(), ["mobile"]);
+  await page.goto(origin + "/feature-flags?flag=example-org/mobile/sync");
+  await repositories.filter({ hasText: "docs" }).click();
+  await title.getByText("docs").waitFor();
   await page.goBack();
-  await page.locator("#flag-list a", { hasText: "Reader mode" }).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get("flag"), selected);
-  assert.equal(await detail.textContent(), "Reader mode");
+  await title.getByText("Cloud sync").waitFor();
 }

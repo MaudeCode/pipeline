@@ -1,14 +1,16 @@
 // @ts-check
+// Feature flags, one app at a time: the enrolled repositories, the chosen one's flags with a toggle each, and inside
+// that a single flag with its builds and history.
 import { api, following, readGroup, refresh, saveRevision, start } from "./lib/api.js";
-import { pageTitle, sameName, when } from "./lib/format.js";
+import { pageTitle, repositoryName, repositoryOwner, when } from "./lib/format.js";
 import { askRepository, confirmAction } from "./ui/confirm.js";
 import { block, detailHead, factList } from "./ui/detail.js";
-import { $, badge, bone, button, el, segmented, show, showCount } from "./ui/elements.js";
+import { $, badge, bone, button, el, segmented, show, showCount, transition } from "./ui/elements.js";
 import { listFilters } from "./ui/filters.js";
 import { releaseLink } from "./ui/flags.js";
-import { pickItem, skeletonItems } from "./ui/list.js";
+import { pickItem, skeletonList } from "./ui/list.js";
 import { notify } from "./ui/notify.js";
-import { installedRepositories, repositoryChoices, repositoryLink } from "./ui/repositories.js";
+import { installedRepositories, repositoryLink } from "./ui/repositories.js";
 import { splitPage } from "./ui/split.js";
 
 const path = "/api/feature-flags";
@@ -19,85 +21,113 @@ const reach = /** @type {Record<string, string>} */ ({
 const actions = /** @type {Record<string, string>} */ ({ ...audiences, hold: "Hold", release_hold: "Release hold", shipped: "Shipped", import: "Import",
 });
 const variants = /** @type {Record<string, string>} */ ({ dev: "Dev", internalOnly: "Internal", distribution: "Public" });
-/** @type {any[]} */
-let rows = [];
+/** The enrolled repositories, their flags null until read. `stale` says why the last read failed.
+ * @typedef {{ repository: string, flags: any[] | null, status?: string, badge?: { label: string, tone: string }, stale?: string }} Enrolled */
+let enrolled = /** @type {Enrolled[]} */ ([]);
 let loaded = false;
 const reads = readGroup();
 let reading = "";
 /** @type {{key: string, data: any} | undefined} */
 let lastDetail;
-/** @type {Map<string, string>} */
-let unavailable = new Map();
+/** The flag open inside its repository, as `owner/repository/id`. */
+let flag = "";
+/** Follow the URL, where links that name only a flag are complete too. */
+function readFlag() {
+  const url = new URL(location.href);
+  flag = url.searchParams.get("flag") ?? "";
+  if (!flag) return;
+  url.searchParams.set("repository", flag.split("/").slice(0, 2).join("/"));
+  history.replaceState(history.state, "", url);
+}
+readFlag();
 const filters = listFilters({
   name: "flag", label: "Filter feature flags", mount: $("flag-filter-mount"),
   fields: [
-    { key: "repository", label: "Repository", kind: "select", any: "All repositories" },
     { key: "state", label: "Ships in", kind: "select", any: "Active flags" },
-    { key: "q", label: "Search", kind: "search", placeholder: "Feature or repository" },
+    { key: "q", label: "Search", kind: "search", placeholder: "Feature" },
   ],
   sync: () => split.syncUrl(),
   onChange(_values, _key, fromHistory) {
-    if (!fromHistory) settle();
+    if (fromHistory) return;
+    flag = "";
+    split.syncUrl();
+    settle();
   },
 });
 const split = splitPage({
-  param: "flag", back: "Back to flags", render, params: () => filters.params(),
+  param: "repository", back: "Back to repositories", render,
+  params: () => ({ ...filters.params(), ...(flag && { flag }) }),
   changed(_id, fromHistory) {
-    // The filters restore first. Wait for the destination selection before choosing a fallback.
-    if (fromHistory) settle(false);
+    if (!fromHistory) flag = "";
+    else {
+      const left = flag;
+      readFlag();
+      if (left && !flag) refocus = `[data-flag="${CSS.escape(left)}"] a`;
+      settle(false);
+    }
   },
+  up: () => flag ? { label: "Back to " + repositoryName(split.selected ?? ""), go: closeFlag } : null,
 });
 
-function shown() {
-  const { repository, state } = filters.values;
-  return rows.filter(f => (state ? f.state === state : !f.retired) && (!repository || sameName(repository, f.repository)) &&
-    filters.matches([f.key, f.name, f.owner, f.rationale].join(" ")));
+/** The repository's flags that pass the filters. @param {Enrolled} e */
+function matching({ flags }) {
+  const { state } = filters.values;
+  return (flags ?? []).filter(f => (state ? f.state === state : !f.retired) && filters.matches([f.id, f.name, f.owner, f.rationale].join(" ")));
 }
 
-function selectionError() {
-  return unavailable.get(split.selected?.split("/").slice(0, 2).join("/") ?? "");
+/** While a filter is on, only repositories with something to show are listed. */
+function shown() {
+  return enrolled.filter(e => !loaded || e.stale || !Object.keys(filters.params()).length || matching(e).length || (flag && e.repository === split.selected));
 }
 
 function settle(redraw = true) {
-  split.settle(shown().map(f => f.key), loaded && !selectionError());
+  split.settle(shown().map(e => e.repository), loaded);
   if (redraw) split.render();
 }
 
 function render() {
   const list = shown();
-  showCount("flags-count", list.length);
+  showCount("flags-count", list.reduce((n, e) => n + matching(e).length, 0));
   const empty = $("flag-empty");
-  empty.hidden = !loaded || !!list.length || !$("flag-error").hidden;
-  show(empty, !rows.length, () => rows.length ? [el("p", "No matching flags")] : [el("p", "No features enrolled"), importButton()]);
-  show($("flag-list"), [loaded, list, split.selected, filters.params()], () => !loaded ? skeletonItems(4) : list.map(f => {
-    const { li, a } = pickItem({ name: f.name, sub: f.repository, status: f,
-      mark: f.stale ? { icon: "triangle-alert", label: f.stale } : undefined,
-      lead: f.label });
-    split.link(a, f.key);
+  empty.hidden = !!list.length || !$("flag-error").hidden;
+  show(empty, !enrolled.length, () => enrolled.length ? [el("p", "No matching flags")] : [el("p", "No features enrolled"), importButton()]);
+  show($("flag-list"), [loaded, list, split.selected, filters.params()], () => list.map(e => {
+    const status = e.stale ? { label: "Not up to date", tone: "warn" } : e.badge ?? { label: "Loading", tone: "neutral" };
+    const { li, a } = pickItem({ name: repositoryName(e.repository), sub: repositoryOwner(e.repository), status, trail: e.flags ? status.label : "",
+      mark: e.stale ? { icon: "triangle-alert", label: e.stale } : undefined, lead: e.flags ? String(matching(e).length) : undefined });
+    split.link(a, e.repository);
+    // The row leads to all of the repository's flags, also while one is open.
+    const url = new URL(a.href);
+    url.searchParams.delete("flag");
+    a.href = url.href;
     return li;
   }));
-  const selected = rows.find(f => f.key === split.selected);
-  document.title = selected ? pageTitle(selected.name, "Feature Flags") : pageTitle("Feature Flags");
-  const key = selected?.key ?? "";
-  if (key && reading === key) return;
+  const chosen = enrolled.find(e => e.repository === split.selected);
+  const selected = chosen?.flags?.find(f => f.key === flag);
+  document.title = pageTitle(...(selected ? [selected.name] : chosen ? [repositoryName(chosen.repository)] : []), "Feature Flags");
+  const detail = $("detail");
+  if (selected) return renderFlag(selected);
+  reads.cancel();
+  reading = "";
+  delete detail.dataset.key;
+  show(detail, [chosen, chosen && matching(chosen), split.selected, flag], () => chosen ? drawRepository(chosen) : []);
+  focusAgain();
+}
+
+/** One flag, first as the list has it and then with its builds and history. @param {any} selected */
+function renderFlag(selected) {
+  const { key } = selected;
+  if (reading === key) return;
   reads.cancel();
   reading = key;
   const detail = $("detail");
-  if (!selected) {
-    delete detail.dataset.key;
-    const problem = selectionError() ?? ($("flag-error").hidden ? null : $("flag-error").textContent);
-    show(detail, [split.selected, problem], () => split.selected ?
-      [detailHead("Feature Flags", problem ?? [bone("w3")])] : []);
-    return;
-  }
-  if (selected.stale) {
-    const saved = lastDetail && lastDetail.key === key ? lastDetail.data : null;
-    show(detail, [selected, saved], () => saved ? draw(selected, saved) :
-      [head(selected), el("p", selected.stale, "field-error")]);
-    return;
-  }
-  if (detail.dataset.key !== selected.key) show(detail, [key, "loading"], () => [head(selected), bone("w3")]);
-  detail.dataset.key = selected.key;
+  const saved = () => (lastDetail && lastDetail.key === key ? lastDetail.data : null);
+  /** @param {string} problem */
+  const stale = problem => show(detail, [selected, problem, saved()], () => saved() ? draw({ ...selected, stale: problem }, saved()) :
+    [head(selected), el("p", problem, "field-error")]);
+  if (selected.stale) return stale(selected.stale);
+  if (detail.dataset.key !== key) show(detail, [key, "loading"], () => [head(selected), bone("w3")]);
+  detail.dataset.key = key;
   void reads.get(path + "?" + new URLSearchParams({ repository: selected.repository, featureId: selected.id })).then(data => {
     if (!data || key !== reading) return;
     if (data.revision !== selected.revision) {
@@ -107,16 +137,76 @@ function render() {
     }
     lastDetail = { key, data };
     show(detail, [selected, data], () => draw({ ...selected, ...data.flag, cleanup: data.cleanup, status: data.status }, data));
-    if (refocus) /** @type {HTMLElement | null} */ (detail.querySelector(".segmented :checked"))?.focus();
-    refocus = false;
+    focusAgain();
   }).catch(error => {
     if (key !== reading) return;
     reading = "";
     if (!error.retryable) lastDetail = undefined;
-    const saved = lastDetail && lastDetail.key === key ? lastDetail.data : null;
-    show(detail, [key, error.message, saved], () => saved ? draw({ ...selected, stale: error.message }, saved) :
-      [head(selected), el("p", error.message, "field-error")]);
+    stale(error.message);
   });
+}
+
+/** What to focus in the detail once it is drawn again, so the keyboard stays with what was used. */
+let refocus = "";
+function focusAgain() {
+  const at = refocus && /** @type {HTMLElement | null} */ ($("detail").querySelector(refocus));
+  if (!at) return;
+  refocus = "";
+  at.focus();
+}
+
+/** Open a flag over its repository's, one step of history further. @param {string} key */
+function openFlag(key) {
+  flag = key;
+  split.syncUrl(true);
+  history.replaceState({ ...history.state, within: true }, "");
+  refocus = ".back";
+  $("detail").scrollTo(0, 0);
+  transition(split.render, "forward");
+}
+
+/** Back to the repository's flags: the step of history before, or for a link straight to the flag, in its place. */
+function closeFlag() {
+  if (history.state?.within) return history.back();
+  refocus = `[data-flag="${CSS.escape(flag)}"] a`;
+  flag = "";
+  split.syncUrl();
+  transition(split.render, "back");
+}
+
+/** Declarations that no longer match what was imported. @param {{ repository: string, status?: string }} e */
+function declarations({ repository, status }) {
+  if (!status || status === "current") return [];
+  const { fact, facts } = factList();
+  fact("Declarations", [status === "missing" ? "Missing from Git" : "Changed in Git", status === "inconsistent" ? button("Import declarations", "refresh-cw", () => importFrom(repository), "quiet") : ""], "held");
+  return [facts];
+}
+
+/** A repository's flags, each with where it ships. @param {Enrolled} e */
+function drawRepository(e) {
+  const { repository, flags, stale } = e;
+  const listed = matching(e);
+  const list = el("ul", undefined, "rows flag-rows");
+  for (const f of listed) {
+    const li = el("li");
+    li.dataset.flag = f.key;
+    const what = el("div", undefined, "what");
+    const name = el("a", f.name);
+    name.href = "/feature-flags?" + new URLSearchParams({ flag: f.key });
+    name.onclick = event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.button) return;
+      event.preventDefault();
+      openFlag(f.key);
+    };
+    const { cleanup } = f;
+    what.append(name, el("span", f.hold ? "On hold · " + f.hold : cleanup ? ["Cleanup " + cleanup.state, cleanup.ticket?.key].filter(Boolean).join(" · ") : f.rationale, "sub"));
+    li.append(what, f.retired || f.stale ? badge(f) : audience(f, f.name + " ships in"));
+    list.append(li);
+  }
+  return [detailHead(repositoryName(repository), [repositoryLink(repository)], releaseLink(repository)),
+    ...(stale ? [el("p", stale, "field-error")] : []),
+    ...declarations(e),
+    listed.length ? list : !flags && !stale ? skeletonList("rows", 4) : stale ? "" : el("p", flags?.length ? "No matching flags" : "No features declared", "muted")];
 }
 
 /** @param {any} f */
@@ -141,6 +231,7 @@ async function importFrom(repository) {
   ].filter(Boolean).join(" ") || "Existing decisions stay unchanged." })) return;
   await saveRevision(path + "/import", { repository, sha, expectedRevision: revision });
   notify("Flags imported");
+  if (split.selected !== repository && enrolled.some(e => e.repository === repository)) split.choose(repository, true);
 }
 
 function importButton() {
@@ -154,21 +245,18 @@ function importButton() {
   }, "primary");
 }
 
-/** True while the choice just saved is redrawn, so the keyboard stays on it. */
-let refocus = false;
-
 /** @param {any} f @param {string} action */
 const decide = (f, action) => saveRevision(path + "/decision", { repository: f.repository, featureId: f.id, action, expectedRevision: f.revision });
 
-/** Where a feature ships: one toggle with three states, saved as it is touched. @param {any} f */
-function audience(f) {
-  const { node, set } = segmented("Ships in", audiences, async action => {
+/** Where a feature ships: one toggle with three states, saved as it is touched. @param {any} f @param {string} [label] one of several on screen needs its own */
+function audience(f, label = "Ships in") {
+  const { node, set } = segmented(label, audiences, async action => {
     set(action, true);
-    refocus = true;
+    refocus = `[role=radiogroup][aria-label="${CSS.escape(label)}"] :checked`;
     try {
       await decide(f, action);
     } catch (error) {
-      refocus = false;
+      refocus = "";
       reset();
       notify(/** @type {Error} */ (error).message, true);
     }
@@ -185,7 +273,6 @@ function draw(f, data) {
   const { fact, facts } = factList();
   if (f.stale) fact("Last known", [el("span", f.stale, "field-error")]);
   if (f.hold) fact("On hold", [f.hold, button("Release hold", "x", () => decide(f, "release_hold"), "quiet")], "held");
-  if (f.status !== "current") fact("Declarations", [f.status, f.status === "inconsistent" ? button("Import declarations", "refresh-cw", () => importFrom(f.repository), "quiet") : ""]);
   const cleanup = f.cleanup;
   if (cleanup) {
     const link = el("a", cleanup.ticket?.key);
@@ -198,56 +285,41 @@ function draw(f, data) {
   for (const a of data.activity) history.fact(actions[a.action] ?? a.action, [when(a.at), el("span", [a.actor, a.reason].filter(Boolean).join(" · "), "sub")]);
   return [head(f), el("p", f.rationale, "flag-rationale"),
     f.retired || f.stale ? badge(f) : block("Ships in", undefined, audience(f), el("p", reach[f.availability], "field-hint")),
-    ...(facts.childElementCount ? [facts] : []),
+    ...(facts.childElementCount ? [facts] : []), ...declarations(f),
     ...(data.included.length ? [block("Builds", undefined, builds.facts)] : []),
     block("History", undefined, history.facts)];
 }
 
 async function load() {
   const { repositories } = await api("GET", path + "/repositories").catch(error => {
-    if (!error.retryable) {
-      rows = [];
-      lastDetail = undefined;
-    }
-    unavailable = new Map(rows.map(f => [f.repository, error.message]));
-    rows = rows.map(f => ({ ...f, stale: error.message }));
+    enrolled = error.retryable ? enrolled.map(e => ({ ...e, stale: error.message, flags: e.flags?.map(f => ({ ...f, stale: error.message })) ?? null })) : [];
+    if (!error.retryable) lastDetail = undefined;
     reading = "";
-    loaded = true;
-    $("flag-counts").hidden = true;
     $("flag-error").hidden = false;
     $("flag-error").textContent = error.message;
     split.render();
     throw error;
   });
-  filters.setOptions("repository", repositoryChoices(repositories));
-  const failures = /** @type {string[]} */ ([]);
-  const transient = new Map();
-  rows = (await Promise.all(repositories.map(async (/** @type {string} */ repository) => {
+  enrolled = await Promise.all(repositories.map(async (/** @type {string} */ repository) => {
     try {
-      const data = await api("GET", path + "?" + new URLSearchParams({ repository }));
-      return data.flags.map((/** @type {any} */ f) => ({ ...f, repository, key: repository + "/" + f.id, revision: data.revision, status: data.status }));
+      const { flags, revision, status, badge } = await api("GET", path + "?" + new URLSearchParams({ repository }));
+      return { repository, status, badge, flags: flags.map((/** @type {any} */ f) => ({ ...f, repository, key: repository + "/" + f.id, revision, status })) };
     } catch (error) {
-      const { message, retryable } = /** @type {any} */ (error);
-      failures.push(repository + " · " + message);
-      if (!retryable) return [];
-      transient.set(repository, message);
-      return rows.filter(f => f.repository === repository).map(f => ({ ...f, stale: message }));
+      const { message: stale, retryable } = /** @type {any} */ (error);
+      const last = retryable ? enrolled.find(e => e.repository === repository) : undefined;
+      return { repository, status: last?.status, stale, flags: last?.flags?.map(f => ({ ...f, stale })) ?? null };
     }
-  }))).flat();
-  unavailable = transient;
+  }));
   const saved = lastDetail;
-  if (saved && !rows.some(f => f.key === saved.key && f.revision === saved.data.revision)) lastDetail = undefined;
-  $("flag-error").hidden = !failures.length;
-  $("flag-error").textContent = failures.join(" · ");
-  const unreleased = rows.filter(f => !f.retired && f.availability !== "distribution").length;
-  const cleanup = rows.filter(f => !f.retired && (f.cleanup ? ["pending", "failed", "outstanding"].includes(f.cleanup.state) : f.shipped && f.availability === "distribution")).length;
-  $("flag-counts").hidden = !!failures.length;
-  $("flag-counts").textContent = [unreleased + " not public", cleanup && cleanup + " for cleanup"].filter(Boolean).join(" · ");
+  if (saved && !enrolled.some(e => e.flags?.some(f => f.key === saved.key && f.revision === saved.data.revision))) lastDetail = undefined;
+  $("flag-error").hidden = true;
   loaded = true;
   reading = ""; // A new receipt can arrive without advancing the flag revision.
-  const selected = rows.find(f => f.key === split.selected);
-  if (selected?.retired && !filters.values.state) filters.set("state", "retired");
+  // A flag that is gone gives way to its repository's others.
+  const chosen = enrolled.find(e => e.repository === split.selected);
+  if (!chosen || !chosen.stale && !chosen.flags?.some(f => f.key === flag)) flag = "";
   settle();
+  split.syncUrl();
   return false;
 }
 
@@ -255,7 +327,7 @@ const importer = importButton();
 importer.dataset.railTool = "add";
 $("flag-import-mount").append(importer);
 const first = start(following(load, () => true));
-filters.setOptions("repository", repositoryChoices(first.repositories));
+enrolled = first.repositories.map((/** @type {string} */ repository) => ({ repository, flags: null }));
 filters.setOptions("state", Object.entries(first.states).map(([value, state]) => ({ value, label: /** @type {any} */ (state).label })));
-split.render();
+settle();
 void refresh();
