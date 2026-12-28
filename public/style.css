@@ -335,6 +335,7 @@ button.chip.removable svg { width: 12px; height: 12px; color: var(--fg-muted); }
 .rows li > span:last-child { margin-left: auto; flex: none; color: var(--fg-muted); font-size: var(--text-sm); white-space: nowrap; }
 .rows li > span:last-child:has(button) { display: inline-flex; align-items: center; gap: var(--space-1); }
 /* Two lines at most, so a long commit message is still read and a row is never taller than that. */
+#relay-failures li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .rows .label { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 
 /* A run's jobs: each folds to one line (dot, name and current step, result, time, log) and opens to its steps. */

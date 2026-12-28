@@ -281,6 +281,8 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `POST /api/tokens/:id/regenerate` | Replace the secret. Returns `{token, secret}`. |
 | `DELETE /api/tokens/:id` | Revoke. |
 | `GET /api/webhook` | The [webhook](#webhook): `badge` (`Off`, `No delivery yet`, `Catching up`, `Catch-up failed`, `Events missing` or `Working`), whether it is `working`, the `events` to subscribe the App to, its `secret` (`null` while off), the last `delivery` (`at`, `event`, `repository`), and the last `catchUp` (`at`, and `found`, a sentence on what it found or why it failed). Operator only, like the next three. |
+| `GET /api/relay?repository=&after=` | [Relay delivery health](#relay-delivery-health). Requires `relay` and an installed repository in scope. The operator can omit the repository. |
+| `POST /api/relay/replay` | Requeue a retained failure with `repository`, `deliveryId` and `generation`. Same permission and scope as the read. |
 | `GET /api/webhook/events` | Asks GitHub (`GET /app`) which of those events the App is subscribed to: `events`, each with its `name`, `badge` (`On` or `Missing`) and, for a missing one, what is `late` without it; and `settingsUrl`, the page of the App's settings where they are turned on. `502` when GitHub can't be asked. |
 | `POST /api/webhook` | Make a new secret, which turns the webhook on or replaces the old secret at once. `201` with the same shape. |
 | `GET /api/connections` | What is [connected](#connecting-apple-and-kanvil): `apple` (`keyId`) and `kanvil` (`url`, and `fixed` when the server's settings decide it), each `null` while off, `unreadable` when they were saved under another operator token, and `apps`, each with its `repository`, `badge`, `checkedAt` and the `project` its cleanup tickets go to. No key or token is returned. Operator only, like the next five. |
@@ -328,6 +330,7 @@ The secret appears only in the response to `POST /api/tokens` and `POST /api/tok
 | `delete` | `none`, `own`, `all` | Deleting a schedule and its history. |
 | `attempts` | `none`, `own`, `all` | Reconciling and resolving attempts. |
 | `runs` | `true`, `false` | Reading workflow runs, their jobs and logs, in its repositories. |
+| `relay` | `true`, `false` | Inspect Relay health and requeue failed webhooks for its repositories. Off by default. |
 | `flagOwner` | `true`, `false` | Read, import and change feature flags and edit release notes for its repositories. |
 | `release` | `true`, `false` | Reading and comparing Apple observations, reading release notes, build flags and a repository's release state, including the latest tag's runs, cutting releases, making them public on TestFlight, and [deploying to staging and production](#staging-and-production), in its repositories; reading the [Releases page's list](#cutting-releases) and adding its repositories to it, with their automatic patch release. |
 
@@ -388,6 +391,8 @@ Lowering a limit doesn't change existing schedules, which keep running. It appli
 | `list_occurrences(scheduleId?, repository?, outcome?, limit?)` | `GET /api/occurrences` |
 | `reconcile_attempt(id)` | `POST /api/attempts/:id/reconcile` |
 | `resolve_attempt(id, outcome, runId?)` | `POST /api/attempts/:id/resolve` |
+| `get_relay_health(repository, after?)` | `GET /api/relay` |
+| `replay_webhook(repository, deliveryId, generation)` | `POST /api/relay/replay` |
 | `list_runs(repository?, workflow?, branch?, event?, limit?)` | `GET /api/runs` |
 | `get_run(id, repository)` | `GET /api/runs/:id` |
 | `get_job_log(id, repository)` | `GET /api/jobs/:id/log` |
@@ -491,6 +496,48 @@ Each replica also opens a separate v1 `live` socket to each listener. Relay repl
 Only the [public Xenon feed](#release-notes-and-public-changelogs) goes to the cache. Each scheduler tick and live reconnect checks the last complete, fresh Apple observation against the persisted public history. Private builds, empty feeds and failed or pending observations cannot replace cached content. A change to the anonymous bytes, including beta eligibility or expiry, gets a new revision under the shared database lock. The revision belongs to one app scope. Relay receives the full response and its strong ETag when behind. A lost acknowledgement is safe to retry. A conflicting or newer gateway revision stops that update. Keep both databases when recovering, restore missing history before resuming, and never reset the revision to force a write.
 
 Read `GET /changelog/v1/xenon` on the public gateway without credentials. It returns 503 before the first seed, then the last good JSON even when Pipeline is offline. Send its quoted ETag in `If-None-Match` to get 304 while unchanged. Keep the last response on failure. Relay has no public event stream. Set `RELAY_PUBLIC_URL` on every copy to the gateway’s public origin. After a matching acknowledgement or reconnect, Pipeline requires a 304 with that exact ETag from this origin before marking the revision verified in `relay_changelogs`. It follows no redirects and sends no token. Failed verification retries on a later tick. Without this setting, feeds can be cached but website readiness stays unconfirmed. This step does not dispatch a website workflow.
+
+#### Relay delivery health
+
+Use a gateway with private v1 `health` and `replay` support. Settings → Webhook
+keeps GitHub delivery and catch-up visible independently. Relay reads both
+listeners on separate authenticated sockets, including when pulls have stopped.
+A and B are the configured listeners in port order. Pipeline A and B correspond
+to their delivery credentials, `peer-a` and `peer-b`. Only sockets that pulled
+work count. One missing link degrades the pair. An unreachable listener is
+disconnected. A listener that opens but supplies no valid snapshot is stale.
+If neither answers, counts are unknown. A new queue can have no success yet.
+
+Both listeners share one durable queue. Depth includes leased, retrying and
+retained deliveries. Oldest is the earliest known arrival still outstanding.
+Legacy entries can have unknown age and source. Last success is an acknowledgement
+within the last seven days. Each page lists up to 50 failures. To continue,
+pass the last `deliveryId` as `after` when `more` is true. The page filters loaded
+failures by source and search text. Only the operator can request the global
+view, including storage pressure and unassigned failures. Token reads and writes
+require the **relay** permission and are limited to the named GitHub repository
+and its configured Apple app. The MCP tools use the same routes.
+
+For a refusal, check the provider's signing settings, route and processing logs.
+For an expired lease, check connectivity and worker capacity. Restore space or
+drain the backlog before retrying a full queue. Confirm replay on the failed row,
+or submit its exact ID and generation. A 202 queues the original event through
+the usual signature and receipt checks. A 409 means the failure no longer
+matches. After a 503 read again before retrying. The gateway compares the
+generation atomically even across both copies and restarts. Pipeline records
+the actor, ID, generation, time and result for 30 days. An interrupted request
+stays unknown. No payloads or credentials are recorded in this audit.
+
+With Cowtail configured, the Pipeline leader probes Relay on scheduler ticks,
+independently of the gateway delivery loop. A missing link, admission pressure,
+retained failures or an outstanding event at least five minutes old opens an
+incident. Repeated samples share a durable notification key. Fresh evidence
+of recovery sends an informational item. A lost read never clears a queue
+incident. Cowtail items have no approval action. Monitoring requires a running
+Pipeline copy and its database. Monitor Pipeline readiness separately during
+rollout. To roll back, restore the previous Pipeline image before downgrading
+the gateway and keep both databases.
+
 
 ### Missed deliveries
 

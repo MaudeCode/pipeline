@@ -48,6 +48,15 @@ const repositoryOnly = { properties: { repository: REPOSITORY }, required: ["rep
 const inRepository = { properties: { id: ID, repository: REPOSITORY }, required: ["id", "repository"], readOnly: true };
 
 const TOOLS: Record<string, Tool> = {
+  get_relay_health: {
+    route: "GET /api/relay", description: "Relay connections and delivery queue for one repository. Needs relay. Pass the last deliveryId as after for another page.",
+    ...repositoryOnly, properties: { repository: REPOSITORY, after: { type: "string" } },
+  },
+  replay_webhook: {
+    route: "POST /api/relay/replay", description: "Requeue one retained failure after correcting its cause. Needs relay. Use deliveryId and generation from get_relay_health.",
+    properties: { repository: REPOSITORY, deliveryId: { type: "string" }, generation: { type: "integer", minimum: 0 } },
+    required: ["repository", "deliveryId", "generation"],
+  },
   list_repositories: {
     route: "GET /api/meta",
     description: "Repositories this token can schedule.",

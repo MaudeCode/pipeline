@@ -1,6 +1,7 @@
 import type { CowtailConfig } from "./config";
 import type { Logger } from "./log";
-import type { Outcome } from "./store";
+import { relayHealth, type RelayQuery } from "./relay";
+import type { Store, Outcome } from "./store";
 
 const TIMEOUT_MS = 10_000;
 
@@ -56,6 +57,10 @@ export class CowtailNotifier {
       dedupeKey: `pipeline:${o.type}:${key}`,
       context: { repository: o.repository, workflow: o.workflow, ...("schedule" in o && { schedule: o.schedule }) },
     };
+    return this.post(body);
+  }
+
+  private post(body: object): { url: string; init: RequestInit } {
     return {
       url: `${this.config.url}/api/items`,
       init: {
@@ -66,6 +71,34 @@ export class CowtailNotifier {
         redirect: "manual",
       },
     };
+  }
+
+  /** Probe the gateway from Pipeline independently of the delivery workers. Unknown counts cannot clear incidents. */
+  async monitor(store: Store, query: RelayQuery, now: () => number) {
+    const { state, queue } = await relayHealth(query, null);
+    const signals = [
+      ["connections", state !== "healthy", "Relay connections interrupted", "All Relay connections restored"],
+      ["backlog", queue && queue.oldest !== null && now() - queue.oldest >= 300_000, "Relay backlog over five minutes", "Relay backlog cleared"],
+      ["failed", queue && queue.failed > 0, "Relay deliveries need replay", "No retained Relay failures"],
+      ["storage", queue && queue.pressure, "Relay storage or queue full", "Relay storage available"],
+    ] as const;
+    await Promise.all(signals.map(async ([name, active, title, recovered]) => {
+      if (active === null) return;
+      const event = await store.relayIncident(name, active);
+      if (!event) return;
+      const { url, init } = this.post({
+        kind: active ? "failure" : "fyi", urgency: active ? "today" : "whenever",
+        title: active ? title : recovered, dedupeKey: `pipeline:relay:${name}:${event}`,
+        links: this.config.publicUrl ? [{ label: "Webhook", url: this.config.publicUrl + "/webhook" }] : [],
+      });
+      try {
+        const res = await this.fetchFn(url, init);
+        if (res.ok) await store.sentRelayIncident(event);
+        else this.log.warn("Cowtail refused a Relay notification", { name, status: res.status });
+      } catch {
+        this.log.warn("Cowtail Relay notification failed", { name });
+      }
+    }));
   }
 
   notify = (o: Outcome): void => {

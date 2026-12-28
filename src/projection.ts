@@ -465,3 +465,27 @@ export function changelogView(app: AppleApp, publications: Publication[], builds
   });
   return { schema: 1, versions };
 }
+
+export function relayView({ state, copies, queue }: Awaited<ReturnType<typeof import("./relay").relayHealth>>) {
+  const status = {
+    healthy: { label: "Connected", tone: "ok" },
+    degraded: { label: "Degraded", tone: "warn" },
+    disconnected: { label: "No delivery workers", tone: "error" },
+    offline: { label: "Disconnected", tone: "error" },
+    stale: { label: "Stale connection", tone: "warn" },
+  };
+  return {
+    state, badge: status[state],
+    copies: copies.map(copy => ({ ...copy, peers: copy.peers.map(peer => ({ ...peer,
+      badge: peer.connected === null ? null : { label: "Pipeline " + peer.name.slice(-1).toUpperCase() + (peer.connected ? " connected" : " disconnected"),
+        tone: peer.connected ? "ok" : "error" },
+    })), badge: copy.state === "online" ? status.healthy :
+      copy.state === "offline" ? status.offline : status.stale })),
+    queue: queue && {
+      ...queue, storage: queue.pressure ? { label: "Free space or drain queue", tone: "error" } : null, oldest: iso(queue.oldest), lastSuccess: iso(queue.lastSuccess),
+      failures: queue.failures.map(row => ({
+        ...row, reason: row.reason === "expired" ? "Lease expired. Check worker connectivity." : "Refused. Check signing settings and processing logs.",
+      })),
+    },
+  };
+}

@@ -468,3 +468,12 @@ export function noteWrite(body: Record<string, unknown>) {
   return { ...change, runId, snapshotId, entries };
 }
 export type NoteWrite = NonNullable<ReturnType<typeof noteWrite>>;
+
+export function relayId(id: unknown): id is string {
+  return typeof id === "string" && /^[a-f0-9]{64}$/.test(id);
+}
+
+export function relayReplay({ deliveryId, generation }: Record<string, unknown>) {
+  return relayId(deliveryId) && typeof generation === "number" && Number.isSafeInteger(generation) && generation >= 0
+    ? { deliveryId, generation } : null;
+}

@@ -18,6 +18,8 @@ const bearer = (secret: string) => ({ authorization: `Bearer ${secret}` });
 
 /** Every tool and the hint it must carry. */
 const TOOLS: Record<string, "read" | "destructive" | undefined> = {
+  get_relay_health: "read",
+  replay_webhook: undefined,
   list_repositories: "read",
   list_workflows: "read",
   list_refs: "read",
@@ -56,8 +58,8 @@ const TOOLS: Record<string, "read" | "destructive" | undefined> = {
   add_release_repository: undefined,
 };
 
-async function issue(permissions: object = {}, repositories: string[] | null = null) {
-  const res = await h.call("POST", "/api/tokens", { name: "agent", permissions, repositories });
+async function issue(permissions: object = {}, repositories: string[] | null = null, name = "agent") {
+  const res = await h.call("POST", "/api/tokens", { name, permissions, repositories });
   expect(res.status).toBe(201);
   return { id: res.body.token.id as number, secret: res.body.secret as string };
 }
@@ -489,4 +491,32 @@ describe("live updates", () => {
       await reader.cancel();
     });
   }
+});
+
+test("Relay health and replay share repository authorization and only queue the observed failure once", async () => {
+  h = await harness({ demo: true });
+  const repository = "example-org/web";
+  const health = "/api/relay?repository=" + repository;
+  const initial = await h.call("GET", health);
+  expect(initial.status).toBe(200);
+  expect(initial.body).toMatchObject({ state: "degraded", queue: { failed: 1 } });
+  const { deliveryId, generation } = initial.body.queue.failures[0];
+  const write = { repository, deliveryId, generation };
+  const denied = await issue({ runs: true, release: true });
+  expect((await h.call("POST", "/api/relay/replay", write, bearer(denied.secret))).status).toBe(403);
+  const granted = await issue({ relay: true }, [repository], "responder");
+  const client = await connect(granted.secret);
+  const other = "example-org/api";
+  expect((await tool(client, "get_relay_health", { repository: other })).isError).toBe(true);
+  expect((await tool(client, "replay_webhook", { ...write, repository: other })).isError).toBe(true);
+  const read = await tool(client, "get_relay_health", { repository });
+  expect(read.json().queue.failures).toEqual(initial.body.queue.failures);
+  expect(read.text).not.toContain((await h.app.store.getWebhook())!.secret);
+  expect((await tool(client, "replay_webhook", write)).json()).toEqual({ result: "queued" });
+  await h.restart();
+  expect((await h.call("POST", "/api/relay/replay", write)).status).toBe(409);
+  expect(await h.sql("SELECT actor, result FROM relay_replays ORDER BY result")).toEqual([
+    { actor: "token:" + granted.id, result: "queued" }, { actor: "operator:bearer", result: "stale" },
+  ]);
+  expect((await h.call("GET", health)).body.queue.failed).toBe(0);
 });

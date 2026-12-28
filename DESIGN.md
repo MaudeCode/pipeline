@@ -166,6 +166,12 @@ A split page. The list is a `.pick-list` of tokens: a dot (green once used), the
 
 ## Webhook page
 
+With Relay configured, the page leads with `relayPanel` in `public/webhook.js`.
+It uses `factList` and server badges for listener and worker health and a single
+shared queue. `listFilters` narrows failed delivery rows by repository or app
+and search. The replay icon opens `confirmAction` with the full delivery ID.
+The GitHub controls below keep working when Relay disconnects.
+
 A plain page under Settings. Off, it is the empty state: "No webhook yet" and the accent "+" that makes a secret. On: the `hero` (Last delivery, its relative time at hero size, the event and its repository as a `repositoryLink` under it; "None yet" in faint until one arrives), then `.facts`: Status (the server's badge: No delivery yet, Catching up, Catch-up failed, Events missing or Working), Last catch-up once there has been one (when, and in muted text what it found or why it failed), Content type, and each under its own name the Payload URL and the Secret as `.copy-field`s (a read-only mono input and a copy icon button). Under them the block **Events**: `.rows`, one per event the App should send, by the name GitHub's settings give it, with the server's badge, On or Missing. GitHub is asked when the page opens and on each return to it; until it answers each badge is a bone. A missing event has what is late without it as a muted second line, and while any is missing the block's heading links to the App's settings on GitHub, "Turn on in the App's settings". When GitHub cannot be asked, one muted line says so and why in place of the badges. The heading's icon buttons turn the webhook off, which goes back to the empty state, and make a new secret, each after a danger confirmation. The payload URL is this page's origin plus the path the server gives.
 
 ## Connections page

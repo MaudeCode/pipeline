@@ -14,13 +14,13 @@ import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFL
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { DEPLOY_JOBS, FLAG_STATES, OUTCOMES, announced, buildHistoryView, buildView, catalogView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome, trackingView } from "./projection";
+import { relayView, DEPLOY_JOBS, FLAG_STATES, OUTCOMES, announced, buildHistoryView, buildView, catalogView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome, trackingView } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateAppleWebhook, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
-import { connectRelay, relayApp, RELAY_BODY_LIMIT, type CachePeer } from "./relay";
+import { relayId, relayReplay, FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateAppleWebhook, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { connectRelay, relayApp, RELAY_BODY_LIMIT, type CachePeer, diagnostics, relayHealth, replay, type RelayQuery } from "./relay";
 import { APPLE_PATH, WEBHOOK_PATH, webhookLimit, madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -130,7 +130,7 @@ function sessionView(identity: Identity) {
 /** The first letters of up to two words of a name, for someone with no picture. */
 const initials = (name: string) => (name.match(/\p{L}+/gu) ?? []).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
 
-export type AppOptions = { config: Config; demoObserver?: AppleObserver; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail, Apple and Kanvil. */ fetch?: typeof fetch };
+export type AppOptions = { config: Config; demoRelay?: RelayQuery; demoObserver?: AppleObserver; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail, Apple and Kanvil. */ fetch?: typeof fetch };
 export type App = Awaited<ReturnType<typeof createApp>>;
 
 class HttpError extends Error {
@@ -184,6 +184,7 @@ function id(raw: string | undefined): number {
 
 /** The only API routes an API token can reach; `authorize` then decides what it may do there. */
 export const TOKEN_ROUTES = new Set([
+  "GET relay", "POST relay/replay",
   "GET meta",
   "GET cron-preview",
   "GET workflows",
@@ -257,7 +258,7 @@ function authorize(principal: Principal, actions: Action | Action[], schedule?: 
   if (!scopes.some((s) => covers(s, token, schedule))) throw denied;
 }
 
-export async function createApp({ config, demoObserver, now = Date.now, deadline, log = new Logger(undefined, now), fetch: send = globalThis.fetch }: AppOptions) {
+export async function createApp({ config, demoRelay, demoObserver, now = Date.now, deadline, log = new Logger(undefined, now), fetch: send = globalThis.fetch }: AppOptions) {
   /** What the server's own settings name. What the operator connects on the page adds to it, in `applyConnections`. */
   const given = { apple: config.apple, kanvil: config.kanvil, cleanupToken: config.cleanupToken };
   config = { ...config };
@@ -272,9 +273,11 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   }
   const store = await Store.open(config.databaseUrl ? postgres(config.databaseUrl) : sqlite(config.dbPath));
   const source = JSON.stringify([config.github.apiUrl, config.github.appId, config.fakeGitHub]);
-  if (config.cowtail) {
+  const queryRelay = config.relay ? diagnostics(config.relay) : demoRelay;
+  const notifier = config.cowtail && new CowtailNotifier(config.cowtail, log, send);
+  if (config.cowtail && notifier) {
     log.addSecret(config.cowtail.token);
-    store.onOutcome = new CowtailNotifier(config.cowtail, log, send).notify;
+    store.onOutcome = notifier.notify;
   }
   const trustedApps = config.builds?.apps.filter(a => a.platform === "IOS") ?? [];
   /** The server's settings decide what is tracked of an app they name, whatever the page has saved. */
@@ -1080,6 +1083,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
 
   let dispatching: Promise<void> | undefined;
   let maintenance: Promise<void> | undefined;
+  let monitoring: Promise<void> | undefined;
   const ticks = new Set<Promise<void>>();
 
   function tick(): Promise<void> {
@@ -1092,6 +1096,11 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
           log.error("Renewing this copy failed", { error: err });
           return false;
         });
+        if (leads && queryRelay && notifier && !monitoring) {
+          monitoring = notifier.monitor(store, queryRelay, now)
+            .catch(() => log.warn("Relay monitoring failed"))
+            .finally(() => { monitoring = undefined; });
+        }
         await Promise.all([pass(leads), leads && catchUp()]);
         if (leads) await rereadMarked();
         if (leads && config.apple.length) {
@@ -1102,6 +1111,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
         await saveUsage();
         await store.dropExpired(now());
         await relay?.refresh();
+        await monitoring;
       } catch (err) {
         // The database is away, and the next tick finds whether it is back.
         log.error("Tick failed", { error: err });
@@ -1154,6 +1164,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   async function drain(): Promise<void> {
     if (leaving) await relay?.drained;
     await Promise.allSettled(ticks);
+    await monitoring;
     for (const key of settling.keys()) settled(key);
     await checking;
     await saveUsage();
@@ -1245,7 +1256,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     "/releases": { name: "releases", label: "Releases", icon: "tag", data: releasesView },
     "/feature-flags": { name: "feature-flags", label: "Feature Flags", icon: "flag", data: async () => ({ repositories: await flagRepositories(), states: FLAG_STATES }) },
     "/tokens": { name: "tokens", label: "Tokens", icon: "key-round", settings: true, data: async () => ({ tokens: (await store.listTokens()).map(tokenView) }) },
-    "/webhook": { name: "webhook", label: "Webhook", icon: "webhook", settings: true, data: async () => ({ webhook: await webhook(), path: WEBHOOK_PATH }) },
+    "/webhook": { name: "webhook", label: "Webhook", icon: "webhook", settings: true, data: async () => ({ webhook: await webhook(), path: WEBHOOK_PATH, relay: !!queryRelay }) },
     "/connections": { name: "connections", label: "Connections", icon: "link", settings: true, data: async () => ({ connections: await connectionsView() }) },
   };
 
@@ -2232,6 +2243,31 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     const route = (id: boolean) => `${method} ${parts.map((p, i) => (id && i === 1 ? ":id" : p)).join("/")}`;
     if (principal.kind === "token" && !TOKEN_ROUTES.has(route(true)) && !TOKEN_ROUTES.has(route(false))) {
       throw new HttpError(403, { error: "API tokens cannot use this route" });
+    }
+
+    if (resource === "relay" && ((method === "GET" && parts.length === 1) ||
+        (method === "POST" && rawId === "replay" && parts.length === 2))) {
+      const body = method === "POST" ? await readJson(req) : null;
+      const target = new URL(url);
+      if (body) target.searchParams.set("repository", typeof body.repository === "string" ? body.repository : "");
+      const repository = principal.kind === "operator" && !target.searchParams.get("repository")
+        ? null : await repositoryFor(principal, "relay", target);
+      const scope = repository ? { repository, appId: observer(repository)?.appId ?? null } : null;
+      if (!queryRelay) throw new HttpError(404, { error: "Relay is not configured" });
+      if (!body) {
+        const after = url.searchParams.get("after");
+        if (after !== null && !relayId(after)) throw new HttpError(400, { error: "Invalid cursor" });
+        return json(relayView(await relayHealth(queryRelay, scope, after)));
+      }
+      const input = relayReplay(body);
+      if (!input) throw new HttpError(400, { error: "Choose a failed delivery and its generation" });
+      const { deliveryId, generation } = input;
+      const request = await store.beginReplay(deliveryId, generation, await ownerActor(req, principal), now());
+      const result = await replay(queryRelay, scope, deliveryId, generation);
+      await store.finishReplay(request, result);
+      if (result === "queued") return json({ result }, 202);
+      if (result === "stale") throw new HttpError(409, { error: "This failure is no longer available" });
+      throw new HttpError(503, { error: result === "offline" ? "Relay is offline" : "Replay unconfirmed. Refresh delivery status." });
     }
 
     if (resource === "meta" && parts.length === 1 && method === "GET") {
