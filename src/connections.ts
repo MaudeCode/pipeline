@@ -3,7 +3,7 @@ import { appleKey, type AppleApp, type BuildApp } from "./config";
 
 /** What the operator connected on the Connections page. One sealed row holds it all. */
 export type Connections = {
-  apple?: { issuerId: string; keyId: string; privateKey: string };
+  apple?: { issuerId: string; keyId: string; privateKey: string; webhooks?: Record<string, string[]> };
   kanvil?: { url: string; token: string };
   /** The project each app's cleanup tickets go to, by lower-case repository. */
   tickets?: Record<string, Project>;
@@ -56,7 +56,7 @@ export function connectedApps({ apple, tickets }: Connections, trusted: BuildApp
     const project = tickets?.[repository.toLowerCase()];
     return {
       ...(repository.toLowerCase() === "xenonbrowser/browser" && { changelog: "xenon" }),
-      ...identity, issuerId, keyId, key, webhookSecret: randomBytes(32).toString("base64url"),
+      ...identity, issuerId, keyId, key, webhookSecrets: apple.webhooks?.[appId] ?? [],
       scope: JSON.stringify([repository.toLowerCase(), appId, bundleId, "IOS", "us", "", ""]),
       ...(project && { cleanup: { projectId: project.id, mode: "live" as const, scope: "app" } }),
     };

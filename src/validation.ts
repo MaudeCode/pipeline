@@ -296,6 +296,17 @@ export function validateAppleKey(body: Record<string, unknown>): Validation<{ is
   return Object.keys(errors).length ? { ok: false, errors } : { ok: true, value };
 }
 
+/** Replace the whole signing set. A second secret allows overlap while Apple and Relay switch. */
+export function validateAppleWebhook(body: Record<string, unknown>): Validation<{ appId: string; secrets: string[] }> {
+  const { appId, secrets } = body;
+  if (typeof appId !== "string" || !/^[0-9]+$/.test(appId)) return { ok: false, errors: { appId: "Enter the numeric App Store ID" } };
+  if (!Array.isArray(secrets) || secrets.length > 2 || new Set(secrets).size !== secrets.length ||
+      secrets.some(s => typeof s !== "string" || !/^[!-~]{16,256}$/.test(s))) {
+    return { ok: false, errors: { secrets: "Send up to two distinct secrets of 16 to 256 printable ASCII characters without spaces" } };
+  }
+  return { ok: true, value: { appId, secrets } };
+}
+
 /** The Kanvil address and token someone entered, the address as requests to it start. */
 export function validateKanvil(body: Record<string, unknown>): Validation<{ url: string; token: string }> {
   const { value, errors } = textFields(body, { url: "address", token: "token" });

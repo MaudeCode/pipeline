@@ -330,3 +330,31 @@ test("the webhook's secret is the operator's alone", async () => {
   const token = (await h.call("POST", "/api/tokens", { name: "agent", repositories: null, permissions: { read: "all", runs: true, release: true } })).body.secret;
   for (const [method, path] of [["GET", "/api/webhook"], ["POST", "/api/webhook"], ["GET", "/api/webhook/events"]] as const) expect((await h.call(method, path, undefined, { authorization: `Bearer ${token}` })).status).toBe(403);
 });
+
+test("GitHub retries roll back failed marks and commit one delivery across copies and restart", async () => {
+  h = await harness();
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+  const other = h.at(await h.start());
+  const id = crypto.randomUUID();
+  const send = (to = h.at(h.app), body = JSON.stringify({ repository: { full_name: repository } })) =>
+    deliverBody(to, secret, "push", body, id);
+  const before = await h.app.store.revision();
+  const failure = spyOn(h.app.store, "recordDelivery").mockRejectedValueOnce(new Error("write failed"));
+  try {
+    expect((await send()).status).toBe(500);
+    expect(failure).toHaveBeenCalledTimes(1);
+  } finally {
+    failure.mockRestore();
+  }
+  expect(await h.app.store.revision()).toBe(before);
+  const results = await Promise.all([send(), send(other)]);
+  expect(results.map(r => r.status)).toEqual([204, 204]);
+  const through = await h.app.store.revision();
+  const changes = await h.app.store.changesBetween(before, through);
+  expect(changes?.filter(c => c.resource === "webhook")).toHaveLength(1);
+  expect(changes?.filter(c => c.resource === "release")).toHaveLength(1);
+  await h.restart();
+  expect((await send()).status).toBe(204);
+  expect((await send(other, "{}")).status).toBe(409);
+  expect(await h.app.store.revision()).toBe(through);
+});

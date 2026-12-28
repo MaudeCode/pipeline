@@ -1,4 +1,4 @@
-import { createPrivateKey, type KeyObject } from "node:crypto";
+import { X509Certificate, createPrivateKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSshKey, type TagSigner } from "./signing";
@@ -30,6 +30,7 @@ export type Config = {
   kanvil: { url: string; token: string } | null;
   /** Pocket ID (or any OIDC provider) sign-in; null when OIDC_ISSUER_URL is unset. */
   oidc: OidcConfig | null;
+  relay: { host: string; token: string; ca: string; ports: [number, number] } | null;
   apple: AppleApp[];
   builds: { audience: string; apps: BuildApp[] } | null;
   github: {
@@ -178,6 +179,22 @@ function loadTagSigner(env: Env, errors: string[]): TagSigner | null {
   return parsed && { name, email, ...parsed };
 }
 
+/** One private Caddy host, with a listener per gateway and a token per Pipeline copy. */
+function loadRelay(env: Env, errors: string[]): Config["relay"] {
+  const host = env.RELAY_HOST?.trim();
+  const token = secret(env, "RELAY_TOKEN");
+  const ca = secret(env, "RELAY_CA");
+  if (host === undefined && token === undefined && ca === undefined) return null;
+  try {
+    if (!host || host.length > 253 || !host.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)) ||
+        !token || !/^[!-~]{32,256}$/.test(token) || !ca || !new X509Certificate(ca).ca) throw new Error();
+    return { host, token, ca, ports: [11443, 12443] };
+  } catch {
+    errors.push("Relay requires RELAY_HOST (DNS name only), RELAY_TOKEN and RELAY_CA (private root certificate)");
+    return null;
+  }
+}
+
 export class ConfigError extends Error {}
 
 export function loadConfig(env: Env = process.env): Config {
@@ -218,6 +235,7 @@ export function loadConfig(env: Env = process.env): Config {
     dispatchTimeoutMs: positive(env, "DISPATCH_TIMEOUT_SECONDS", 15, errors) * 1000,
     fakeGitHub,
     fakeGitHubLatencyMs: Math.max(Number(env.FAKE_GITHUB_LATENCY_MS) || 0, 0),
+    relay: loadRelay(env, errors),
     cowtail: loadCowtail(env, errors),
     builds: loadBuilds(env, errors),
     apple: fakeGitHub ? [] : loadApple(env, errors),
@@ -249,7 +267,7 @@ export type AppleApp = {
   cleanup?: { projectId: string; mode: "shadow" | "live"; scope: string };
   repository: string; appId: string; bundleId: string; platform: "IOS"; storefront: string;
   /** Both empty: every external group with a public link counts. */
-  groupId: string; publicLink: string; webhookSecret: string; changelog?: string;
+  groupId: string; publicLink: string; webhookSecrets: string[]; changelog?: string;
   issuerId: string; keyId: string; key: KeyObject;
   /** Persisted observations of another app, group or country must never answer this configuration. */
   scope: string;
@@ -297,7 +315,7 @@ function loadApple(env: Env, errors: string[]): AppleApp[] {
       const key = appleKey(privateKey);
       if (!key) throw new Error();
       const scope = JSON.stringify([repository.toLowerCase(), appId, bundleId, platform, storefront, groupId, publicLink]);
-      return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecret, issuerId, keyId, key, scope, changelog, cleanup };
+      return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecrets: [webhookSecret], issuerId, keyId, key, scope, changelog, cleanup };
     });
   } catch {
     errors.push("Invalid APPLE_APPS or APPLE_ACCOUNTS. Check app identities, unique repositories, changelog names and secrets, storefronts, groups and P-256 account keys");

@@ -91,6 +91,9 @@ Every secret can be given directly or as `<NAME>_FILE` pointing at a file.
 | `OPERATOR_TOKEN` / `_FILE` | required | Administrator credential for the UI and API, at least 16 characters. Generate one with `openssl rand -base64 32`. |
 | `GITHUB_APP_ID` | required | Numeric GitHub App ID. |
 | `GITHUB_APP_PRIVATE_KEY` / `_FILE` | required | The App's PEM private key. |
+| `RELAY_HOST` | unset | Private DNS name of the [Relay gateway](#relay-gateway), without scheme, port or path. All three Relay settings go together. |
+| `RELAY_CA` / `_FILE` | unset | PEM root certificate of the gateway's private Caddy CA. |
+| `RELAY_TOKEN` / `_FILE` | unset | This replica's bearer token for both listeners. Provision a separate token per replica. |
 | `APPLE_APPS` / `_FILE` | unset | Private JSON array of [Apple observers](#observing-apple-distribution), including per-app webhook secrets. |
 | `APPLE_ACCOUNTS` / `_FILE` | unset | Private JSON map of team API keys for those observers. |
 | `TAG_SIGNING_KEY` / `_FILE` | unset | OpenSSH ed25519 private key, without a passphrase, that signs the release tags Pipeline cuts. Unset, tags are unsigned. See [Signed release tags](#signed-release-tags). |
@@ -281,12 +284,13 @@ Signed-in pages embed their first view so the browser can show it before making 
 | `POST /api/webhook` | Make a new secret, which turns the webhook on or replaces the old secret at once. `201` with the same shape. |
 | `GET /api/connections` | What is [connected](#connecting-apple-and-kanvil): `apple` (`keyId`) and `kanvil` (`url`, and `fixed` when the server's settings decide it), each `null` while off, `unreadable` when they were saved under another operator token, and `apps`, each with its `repository`, `badge`, `checkedAt` and the `project` its cleanup tickets go to. No key or token is returned. Operator only, like the next five. |
 | `GET /api/connections/projects` | Asks Kanvil for the `projects` (`id`, `name`) its token can add tickets to. |
-| `PUT /api/connections/apple` | Connect App Store Connect with `issuerId`, `keyId` and `privateKey`. Apple is asked first, and a refusal is `422` naming the field. This and the next two answer with the shape of `GET /api/connections`. |
+| `PUT /api/connections/apple` | Connect App Store Connect with `issuerId`, `keyId` and `privateKey`. Apple is asked first, and a refusal is `422` naming the field. This and the next three answer with the shape of `GET /api/connections`. |
+| `PUT /api/connections/apple-webhook` | Operator only. Replace a connected app’s [signing secrets](#connecting-apple-and-kanvil) with `{"appId":"123456789","secrets":["…"]}`. Returns no secrets. Unknown app IDs get 404, disconnected or file-managed apps 409 and invalid or reused secrets 422. |
 | `PUT /api/connections/kanvil` | Connect Kanvil with `url` and `token`, checked the same way. |
 | `PUT /api/connections/tickets` | Send the cleanup tickets of `repository` to `projectId`, or to nowhere with `null`. |
 | `DELETE /api/connections/apple`, `DELETE /api/connections/kanvil` | Disconnect it and delete its credentials. |
 | `DELETE /api/webhook` | Turn the webhook off: its secret is deleted and GitHub is [checked every minute](#how-old-an-answer-can-be) again. `200` with the same shape. |
-| `POST /webhooks/github` | Where the GitHub App delivers. No auth: a delivery must carry `X-Hub-Signature-256` made with the secret. `204` when accepted, `401` for a bad signature, `404` while the webhook is off, `400` for a body that isn't JSON, `413` over 1 MB. |
+| `POST /webhooks/github` | Where the GitHub App delivers. No auth: a delivery must carry `X-Hub-Signature-256` made with the secret. `204` when accepted, `401` for a bad signature, `404` while the webhook is off, `409` for a reused delivery ID with a different body, `400` for a body that isn't JSON, `413` over 1 MB. |
 | `GET /api/github-usage?hours=` | How many requests Pipeline made to GitHub and what for, in the current hour and those before it (default 24, max 720). Returns `{usage, installations}`. Each `usage` row is `{hour, cause, answer, n}`: `cause` is `page` (a signed-in browser), `api` (a bearer token, MCP included), `webhook` (checking what a delivery is about, [looking for missed ones](#missed-deliveries), and reading [saved answers](#saved-answers) again), `scheduler` (dispatches and run checks) or `patch` (automatic patch checks), and `answer` is `ok`, `unchanged` (a `304`, which costs no rate limit), `limited` (refused by a rate limit) or `failed` (any other error, or no answer). A read several callers share counts for the one that started it. Counts are saved once per tick and kept for 30 days. `installations` is each installation's newest rate limit since startup: `{installation, remaining, resetAt}`. Operator only. |
 | `GET /healthz` | Liveness, no auth. |
 | `GET /readyz` | `200` when requests may be sent here: the database is reachable and this copy is not stopping. `503` otherwise, with `status` `not_ready` or `stopping`. Also the version, last completed dispatch pass time, and whether this copy does the [background work](#copies) (`backgroundWork`; `null` when the database does not answer); no auth. |
@@ -460,7 +464,24 @@ Set it up from **Settings → Webhook** (`/webhook`):
 
 To stop using it, press **Turn off** on the Webhook page. That deletes the secret, refuses deliveries (`404`), and has GitHub checked every minute again from then on. Do that too when you untick **Active** in the App's settings: GitHub does not tell Pipeline of it, so the page would go on saying the webhook works.
 
-GitHub must be able to reach `/webhooks/github` over the internet; the rest of the site can stay private. A new secret replaces the old one at once, so deliveries are refused (`401`) until the App has it. A delivery carries no instruction Pipeline acts on beyond reading GitHub again, so a forged one could only cost reads; the signature still keeps that from happening.
+GitHub must be able to reach `/webhooks/github` directly or through Relay. The rest of the site can stay private. A new secret replaces the old one at once, so deliveries are refused (`401`) until the App has it. A delivery carries no instruction Pipeline acts on beyond reading GitHub again, so a forged one could only cost reads; the signature still keeps that from happening.
+
+### Relay gateway
+
+Leave all three Relay settings unset for direct delivery only. To use the v1 gateway, give every Pipeline copy the same `RELAY_HOST` and `RELAY_CA_FILE`. Mount its own `RELAY_TOKEN_FILE` matching the gateway’s `peer-a` or `peer-b` (32 random bytes encoded as hex). Each copy connects outbound over Tailscale to **both** `wss://<host>:11443/v1/pipeline` and `wss://<host>:12443/v1/pipeline`, including when another copy leads the scheduler. Pipeline checks the certificate and hostname and sends its bearer token on the HTTP upgrade. The gateway needs no Pipeline listener or provider API credentials.
+
+Provision the same provider signing secrets on both gateway copies and in Pipeline. Keep direct hooks available while switching the provider URLs, and drain queued events before disabling Relay. Route providers back to the direct endpoints to roll back. Keep the shared Postgres database and its receipts across replica changes. SQLite remains for single-copy service.
+
+The [v1 fixtures](test/relay-v1.json) preserve the original bytes. Each connection has one request outstanding. Pipeline sends `{"v":1,"type":"next"}`, backs off with jitter on `empty`, and accepts only a v1 `delivery` with a UUID lease. The text limit is 2 MiB per delivery and 1 KiB per control message. Only these JSON POSTs are reconstructed in process.
+
+| Route | Headers | Base64-decoded limit | Identity |
+|---|---|---|---|
+| `/webhooks/github` | `x-hub-signature-256`, `x-github-event`, `x-github-delivery` | 1 MiB | GitHub delivery ID |
+| `/webhooks/apple/<numeric appId>` | `x-apple-signature` | 64 KiB | SHA-256 hex of the body |
+
+Both paths verify the original signature even on retries. The delivery ID is lowercase SHA-256 hex of the UTF-8 route, a zero byte and the identity. Legacy direct GitHub calls without an ID still work but cannot be deduplicated. The database retains just the ID and body hash in each receipt, committed with the corresponding invalidation or observer wake. Replays with the same bytes succeed without repeating the work. A conflicting body gets 409.
+
+Pipeline replies with `ack` only after commit, or `retry` on failure, echoing the ID and lease. It waits for `ok` or `stale` before pulling again. A disconnect leaves the lease for Relay to reclaim. Ping/pong runs every 15 seconds, reconnects use jittered exponential backoff capped at 30 seconds, and shutdown stops pulling and drains active work. Existing catch-up and provider rate limits still apply.
 
 ### Missed deliveries
 
@@ -701,14 +722,15 @@ A full allowance returns `429` with `Cache-Control: no-store` and `Retry-After: 
 
 The credentials are kept in the database, encrypted with a key made from the operator token (scrypt with a random salt). After the operator token changes they cannot be read, and the page asks for them again. Every copy uses a change at once. A ticket that has not opened yet follows a changed project, unless Kanvil was already asked for it and never answered. That one is settled in its first project. `APPLE_APPS` and `KANVIL_*` still work and win over the page, for another storefront, one particular beta group, Apple's webhook or a separate reader token. The page lists what they set and offers no change to it.
 
-### Observing Apple distribution
+For a connected app, set the webhook signing secret separately using `PUT /api/connections/apple-webhook`. Use one unique secret per numeric App Store ID (16–256 visible ASCII characters, no spaces). The operator supplies the full list on each write. To rotate, send both the current and new secret, switch the provider and gateway, drain outstanding deliveries, then send only the new secret. Send `[]` to disable the hook without stopping polling. The secrets are sealed with the connection, never returned, and removed when Apple is disconnected or the issuer changes. File-managed observers keep their own settings.
 
+### Observing Apple distribution
 
 Observation is optional and read-only towards Apple and GitHub. It can run alongside an existing publisher before cutover. It never promotes a build, changes flags or sends external notifications. Opening cleanup tickets requires [separate enrollment](#retiring-shipped-flags). Confirmations can publish [release notes](#release-notes-and-public-changelogs) for builds with editorial revisions. The demo ignores Apple settings. Connect it from [the page](#connecting-apple-and-kanvil), or configure all server copies alike using two server-only JSON files.
 
 - `APPLE_APPS_FILE` holds an array with one entry per repository. For example, `[{"repository":"example-org/mobile","appId":"123456789","bundleId":"org.example.mobile","platform":"IOS","account":"mobile","groupId":"external-group-id","publicLink":"https://testflight.apple.com/join/Example1","storefront":"gb","webhookSecret":"replace-with-a-unique-random-secret"}]`. Use the numeric App Store ID as a string, the external beta group's ID and exact invite link, a lowercase two-letter storefront and a different secret of at least 16 characters per app. This observer supports iOS. Xenon requires `us`. App IDs and repository names must be unique. Changing the app, platform, bundle, group, link or storefront starts a separate observation history.
 - `APPLE_ACCOUNTS_FILE` maps those account names to App Store Connect team API credentials, for example `{"mobile":{"issuerId":"issuer","keyId":"key","privateKey":"PEM contents with escaped newlines"}}`. Grant read access to the configured apps, builds, groups and Store versions. Pipeline signs short-lived tokens on the server. The public storefront lookup receives no token.
-- In App Store Connect, point the app's [webhook](https://developer.apple.com/documentation/appstoreconnectapi/configuring-webhook-notifications/) at `POST /webhooks/apple/<appId>` with that app's secret. Subscribe to build upload state, external build state and App Store version state changes. Pipeline verifies the HMAC-SHA256 signature in `x-apple-signature` over the original bytes (64 KiB maximum). An invalid signature gets 401. A supported event gets 202 and schedules a read on the next tick. Other signed events get 204. No event field sets availability. The last 128 payload digests per app suppress replays.
+- In App Store Connect, point the app's [webhook](https://developer.apple.com/documentation/appstoreconnectapi/configuring-webhook-notifications/) at `POST /webhooks/apple/<appId>` with that app's secret. Subscribe to build upload state, external build state and App Store version state changes. Pipeline verifies the HMAC-SHA256 signature in `x-apple-signature` over the original bytes (64 KiB maximum). An invalid signature gets 401. A supported event gets 202 and schedules a read on the next tick. Other signed events get 204. No event field sets availability. The [delivery receipt](#relay-gateway) suppresses replays across restarts and both transports.
 
 The background leader also checks at startup when due and every 15 minutes. An expiring database lease protects each read across failover. A notification during a read leaves another read due. Failures keep the previous complete answer and retry after a minute. A 429 pauses the account according to Retry-After, with a one-minute fallback. No webhook can shorten that pause.
 
