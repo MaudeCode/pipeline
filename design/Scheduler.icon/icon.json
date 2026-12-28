@@ -1,23 +1,23 @@
 {
   "fill": {
-    "automatic-gradient": "extended-srgb:0.03000,0.29000,0.95000,1.00000"
+    "automatic-gradient": "extended-srgb:0.08500,0.09200,0.13000,1.00000"
   },
   "groups": [
     {
       "layers": [
         {
-          "image-name": "Stopwatch.svg",
-          "name": "Stopwatch",
+          "image-name": "FrontWing.svg",
+          "name": "Front Chevron",
           "glass": true,
           "blend-mode": "normal",
           "fill": {
-            "solid": "extended-srgb:0.48000,0.67000,1.00000,1.00000"
+            "solid": "extended-srgb:0.91000,0.93000,1.00000,1.00000"
           }
         }
       ],
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.5
+        "opacity": 0.58
       },
       "translucency": {
         "enabled": false,
@@ -29,12 +29,13 @@
     {
       "layers": [
         {
-          "image-name": "Play.svg",
-          "name": "Play",
+          "image-name": "MidWing.svg",
+          "name": "Middle Chevron",
           "glass": true,
           "blend-mode": "normal",
+          "opacity": 0.9,
           "fill": {
-            "solid": "extended-srgb:0.48000,0.67000,1.00000,1.00000"
+            "solid": "extended-srgb:0.46000,0.52000,0.98000,1.00000"
           }
         }
       ],
@@ -43,8 +44,32 @@
         "opacity": 0.5
       },
       "translucency": {
-        "enabled": false,
-        "value": 0
+        "enabled": true,
+        "value": 0.2
+      },
+      "specular": true,
+      "lighting": "individual"
+    },
+    {
+      "layers": [
+        {
+          "image-name": "OriginOrb.svg",
+          "name": "Trigger Node",
+          "glass": true,
+          "blend-mode": "normal",
+          "opacity": 0.85,
+          "fill": {
+            "solid": "extended-srgb:0.35000,0.40000,0.92000,1.00000"
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.25
       },
       "specular": true,
       "lighting": "individual"
