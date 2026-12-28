@@ -79,6 +79,8 @@ describe.if(Boolean(POSTGRES))("into Postgres", () => {
     await h.app.store.locked(() => h.app.store.relayRevision("xenon", "mobile", `"${"a".repeat(32)}"`));
     await h.sql("INSERT INTO flag_cleanups (app_id, platform, feature_id, repository, shipment, problem) VALUES ('123', 'IOS', 'reader', 'example-org/api', '{}', 'Kanvil unavailable')");
     await h.sql("INSERT INTO flag_reminders (repository, feature_id) VALUES ('example-org/mobile', 'reader')");
+    await h.app.store.beginReplay("a".repeat(64), 0, "operator:session", h.clock.now());
+    await h.app.store.relayIncident("connections", true);
     await h.sql("INSERT INTO rate_limits (installation, ends_at) VALUES (1, 1)");
     await h.sql(`INSERT INTO github_usage (hour, cause, answer, n) WITH RECURSIVE h(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM h WHERE n < 250) SELECT n, 'page', '200', n FROM h`);
     const answers = () => Promise.all([
