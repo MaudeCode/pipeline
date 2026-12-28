@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { checkAppleKey, observeApple } from "./apple";
 import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Identity, type Principal } from "./auth";
-import { appleKey, type AppleObserver, type Config } from "./config";
+import { appleKey, type AppleApp, type AppleObserver, type Config } from "./config";
 import { ConnectionError, connectedApps, kanvilProjects, seal, unseal, type Connections } from "./connections";
 import { DatabaseUnavailable, postgres, sqlite } from "./database";
 import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFLOW, STAGING_WORKFLOW, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
@@ -20,7 +20,7 @@ import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
 import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateAppleWebhook, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
-import { connectRelay } from "./relay";
+import { connectRelay, relayApp, RELAY_BODY_LIMIT, type CachePeer } from "./relay";
 import { APPLE_PATH, WEBHOOK_PATH, webhookLimit, madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -1101,6 +1101,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
         }
         await saveUsage();
         await store.dropExpired(now());
+        await relay?.refresh();
       } catch (err) {
         // The database is away, and the next tick finds whether it is back.
         log.error("Tick failed", { error: err });
@@ -2637,6 +2638,46 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     }
   }
 
+  /** The HTTP response and the Relay publication use exactly the same anonymous projection and strong validator. */
+  async function changelog(app: AppleApp) {
+    const distribution = distributionView(app, await store.appleObservation(app.scope), now());
+    const feed = changelogView(app, await store.notePublications(app.scope, true), distribution.builds);
+    return { ...representation(encoder.encode(JSON.stringify(feed))), fresh: distribution.fresh, empty: !feed.versions.length };
+  }
+
+  async function syncChangelog(peer: CachePeer) {
+    const app = config.apple.find(a => a.changelog === relayApp);
+    if (!app) return;
+    const snapshot = await store.locked(async () => {
+      const { bytes, etag, fresh, empty } = await changelog(app);
+      if (!fresh || empty || bytes.length > RELAY_BODY_LIMIT) return;
+      return { bytes, etag, ...await store.relayRevision(relayApp, app.scope, etag) };
+    });
+    if (!snapshot) return;
+    const { revision, etag, bytes, verified } = snapshot;
+    const matches = peer.current.revision === revision && peer.current.etag === etag;
+    if (matches && verified && peer.confirmed === revision) return;
+    if (verified) await store.verifyRelay(relayApp, revision, etag, false);
+    if (!matches) {
+      if (peer.current.revision >= revision || !await peer.publish(revision, etag, bytes)) {
+        log.warn("Relay refused the changelog revision", { revision });
+        return;
+      }
+    }
+    const origin = config.relay?.publicUrl;
+    if (!origin) return;
+    const response = await send(origin + "/changelog/v1/" + relayApp, {
+      redirect: "error", headers: { "If-None-Match": etag }, signal: AbortSignal.timeout(10_000),
+    });
+    await response.body?.cancel();
+    if (response.status !== 304 || response.headers.get("etag") !== etag) {
+      log.warn("Relay public changelog has not confirmed the revision", { revision });
+      return;
+    }
+    await store.verifyRelay(relayApp, revision, etag, true);
+    peer.confirmed = revision;
+  }
+
   type PeerServer = Pick<Bun.Server<unknown>, "requestIP">;
   async function route(req: Request, server?: PeerServer): Promise<Response> {
     const url = new URL(req.url);
@@ -2649,9 +2690,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       if (!app || method !== "GET") return json({ error: "Not found" }, 404, { "Cache-Control": "no-store" });
       try {
         if (stream) return await events(req, { kind: "changelog", repository: app.repository, peer: server?.requestIP(req)?.address || "unknown" });
-        const distribution = distributionView(app, await store.appleObservation(app.scope), now());
-        const feed = changelogView(app, await store.notePublications(app.scope, true), distribution.builds);
-        const { bytes, etag } = representation(encoder.encode(JSON.stringify(feed)));
+        const { bytes, etag } = await changelog(app);
         return conditional(req, bytes, new Headers({ "Content-Type": "application/json", "Cache-Control": "public, no-cache", ETag: etag }));
       } catch {
         return json({ error: "Unavailable" }, 503, { "Cache-Control": "no-store" });
@@ -2837,7 +2876,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   await store.listen((revision) => void publish([], revision).catch((err) => log.error("Reading the change log failed", { error: err })));
   await publish();
 
-  const relay = config.relay && connectRelay(config.relay, receive, log);
+  const relay = config.relay && connectRelay(config.relay, receive, respond, syncChangelog, log);
 
   async function fetch(req: Request, server?: PeerServer): Promise<Response> {
     const started = performance.now();

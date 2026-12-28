@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { relayPair } from "./relay-peer";
 import fixture from "../docs/build-v1.json";
 import { REBUILD_RELEASE } from "../src/fake-github";
 import { app, appleEvent, applePeer } from "./apple-peer";
@@ -30,6 +31,7 @@ async function setup(extra?: { env: Record<string, string>; fetch: (req: Request
     return extra ? extra.fetch(req) : new Response(null, { status: 404 });
   }, { preconnect: fetch.preconnect });
   h = await harness({ env: { BUILD_WORKFLOWS: JSON.stringify(fixture.trust), ...extra?.env }, fetch: peer });
+  return peer;
 }
 
 test("the operator can discover flags outside Releases and trace a retired feature to its own import", async () => {
@@ -232,6 +234,65 @@ test("build reservation binds the original scheduled run even after decisions an
   expect((await report()).body.receipt).toMatchObject(product);
   expect((await report()).body.receipt).toMatchObject(product);
   expect((await report({ archiveSha256: "0".repeat(64) })).status).toBe(409);
+});
+
+test("Relay preserves workflow identity and frozen writes across a lost build response", async () => {
+  const observer = app(api, fixture.reserve.appId, "us");
+  observer.config.bundleId = fixture.reserve.bundleId;
+  const { env, fetchApple } = applePeer([observer], () => h.clock.now());
+  const peer = await setup({ env, fetch: req => fetchApple(req.url, { headers: req.headers }) });
+  await enroll();
+  await decide("internal", 1);
+  const sha = h.fake.head(api).sha;
+  const dispatchSha = h.fake.commit(api, "Compatible dispatch source");
+  const own = await workflow(41, "release.yml");
+  const input = { ...fixture.reserve, sha, dispatchSha, variant: "distribution", included: [] };
+  const { a, b, close } = await relayPair(h, peer);
+  try {
+    const [first, second, standby, failover] = await Promise.all([a.open(0), a.open(1), b.open(0), b.open(1)]);
+    const request = (op: string, data?: object, headers: object = own, selected?: string) => ({
+      ...(selected && { sha: selected }),
+      v: 1, type: "request", id: crypto.randomUUID(), op, headers: { ...headers, "content-type": "application/json" },
+      body: data ? Buffer.from(JSON.stringify(data)).toString("base64") : "",
+    });
+    async function exchange(socket: typeof first, message: ReturnType<typeof request>, status = 200) {
+      socket.send(JSON.stringify(message));
+      const gateway = socket === first || socket === second ? a : b;
+      const reply = await gateway.read(socket === first || socket === standby ? 0 : 1);
+      expect(reply.socket).toBe(socket);
+      expect(reply.command).toMatchObject({ v: 1, type: "response", id: message.id, status,
+        headers: { "content-type": "application/json;charset=utf-8", "cache-control": "no-store" } });
+      return JSON.parse(Buffer.from(reply.command.body, "base64").toString());
+    }
+    expect(await exchange(second, request("snapshot", undefined, {}), 401)).toEqual({ error: "A trusted GitHub Actions workflow is required" });
+    await exchange(standby, request("preview", undefined, await workflow(41, "unknown.yml")), 403);
+    const preview = await exchange(first, request("preview", undefined, own, sha));
+    expect(preview.build).toMatchObject({ sha, dispatchSha, variant: "distribution", included: [], declared: ["reader"] });
+    // Drop the gateway connection after commit without returning the response to the runner.
+    const original = await exchange(first, request("reserve", input));
+    first.terminate();
+    await decide("distribution", 2);
+    expect(await exchange(failover, request("reserve", input))).toEqual(original);
+    expect(await exchange(second, request("snapshot"))).toEqual(original);
+    await exchange(failover, request("reserve", { ...input, sha: dispatchSha }), 409);
+    await exchange(failover, request("reserve", { ...input, included: ["reader"] }), 409);
+    await exchange(standby, request("snapshot", undefined, await workflow(42, "release.yml")), 404);
+    const snapshotId = original.snapshot.id;
+    const product = { ...fixture.receipt, snapshotId, sha, variant: "distribution", exportMethod: "app-store-connect" };
+    await exchange(second, request("receipt", product), 409);
+    const receipt = { ...product, included: [] };
+    const saved = await exchange(second, request("receipt", receipt));
+    expect(await exchange(standby, request("receipt", receipt))).toEqual(saved);
+    const notes = { snapshotId, entries: [{ sourceId: "fix", summary: "Search", approved: true }],
+      expectedRevision: 0, requestId: "run-41", reason: "Reviewed" };
+    const audit = await exchange(failover, request("writeNotes", notes));
+    expect(await exchange(standby, request("writeNotes", notes))).toEqual(audit);
+    expect((await exchange(second, request("notes"))).edit).toEqual(audit.audit);
+    expect((await exchange(failover, request("notes/history"))).edits).toEqual([audit.audit]);
+    expect(h.logs.join("")).not.toContain(own.authorization);
+  } finally {
+    await close();
+  }
 });
 
 test("build workflow authority and product evidence cannot cross repositories or audiences", async () => {

@@ -91,9 +91,10 @@ Every secret can be given directly or as `<NAME>_FILE` pointing at a file.
 | `OPERATOR_TOKEN` / `_FILE` | required | Administrator credential for the UI and API, at least 16 characters. Generate one with `openssl rand -base64 32`. |
 | `GITHUB_APP_ID` | required | Numeric GitHub App ID. |
 | `GITHUB_APP_PRIVATE_KEY` / `_FILE` | required | The App's PEM private key. |
-| `RELAY_HOST` | unset | Private DNS name of the [Relay gateway](#relay-gateway), without scheme, port or path. All three Relay settings go together. |
+| `RELAY_HOST` | unset | Private DNS name of the [Relay gateway](#relay-gateway), without scheme, port or path. Required with RELAY_CA and RELAY_TOKEN. |
 | `RELAY_CA` / `_FILE` | unset | PEM root certificate of the gateway's private Caddy CA. |
 | `RELAY_TOKEN` / `_FILE` | unset | This replica's bearer token for both listeners. Provision a separate token per replica. |
+| `RELAY_PUBLIC_URL` | unset | Optional HTTPS origin of the public gateway, without a path or credentials. Required to verify website readiness. HTTP is allowed only on loopback. |
 | `APPLE_APPS` / `_FILE` | unset | Private JSON array of [Apple observers](#observing-apple-distribution), including per-app webhook secrets. |
 | `APPLE_ACCOUNTS` / `_FILE` | unset | Private JSON map of team API keys for those observers. |
 | `TAG_SIGNING_KEY` / `_FILE` | unset | OpenSSH ed25519 private key, without a passphrase, that signs the release tags Pipeline cuts. Unset, tags are unsigned. See [Signed release tags](#signed-release-tags). |
@@ -468,11 +469,11 @@ GitHub must be able to reach `/webhooks/github` directly or through Relay. The r
 
 ### Relay gateway
 
-Leave all three Relay settings unset for direct delivery only. To use the v1 gateway, give every Pipeline copy the same `RELAY_HOST` and `RELAY_CA_FILE`. Mount its own `RELAY_TOKEN_FILE` matching the gateway’s `peer-a` or `peer-b` (32 random bytes encoded as hex). Each copy connects outbound over Tailscale to **both** `wss://<host>:11443/v1/pipeline` and `wss://<host>:12443/v1/pipeline`, including when another copy leads the scheduler. Pipeline checks the certificate and hostname and sends its bearer token on the HTTP upgrade. The gateway needs no Pipeline listener or provider API credentials.
+Leave all Relay settings unset for direct delivery only. To use the v1 gateway, give every Pipeline copy the same `RELAY_HOST` and `RELAY_CA_FILE`. Mount its own `RELAY_TOKEN_FILE` matching the gateway’s `peer-a` or `peer-b` (32 random bytes encoded as hex). Each copy connects outbound over Tailscale to **both** `wss://<host>:11443/v1/pipeline` and `wss://<host>:12443/v1/pipeline`, including when another copy leads the scheduler. Pipeline checks the certificate and hostname and sends its bearer token on the HTTP upgrade. The gateway needs no Pipeline listener or provider API credentials.
 
 Provision the same provider signing secrets on both gateway copies and in Pipeline. Keep direct hooks available while switching the provider URLs, and drain queued events before disabling Relay. Route providers back to the direct endpoints to roll back. Keep the shared Postgres database and its receipts across replica changes. SQLite remains for single-copy service.
 
-The [v1 fixtures](test/relay-v1.json) preserve the original bytes. Each connection has one request outstanding. Pipeline sends `{"v":1,"type":"next"}`, backs off with jitter on `empty`, and accepts only a v1 `delivery` with a UUID lease. The text limit is 2 MiB per delivery and 1 KiB per control message. Only these JSON POSTs are reconstructed in process.
+The [v1 fixtures](test/relay-v1.json) preserve the original bytes. Each delivery connection has one request outstanding. Pipeline sends `{"v":1,"type":"next"}`, backs off with jitter on `empty`, and accepts only a v1 `delivery` with a UUID lease. The text limit is 2 MiB per delivery and 1 KiB per control message. Only these JSON POSTs are reconstructed in process.
 
 | Route | Headers | Base64-decoded limit | Identity |
 |---|---|---|---|
@@ -482,6 +483,14 @@ The [v1 fixtures](test/relay-v1.json) preserve the original bytes. Each connecti
 Both paths verify the original signature even on retries. The delivery ID is lowercase SHA-256 hex of the UTF-8 route, a zero byte and the identity. Legacy direct GitHub calls without an ID still work but cannot be deduplicated. The database retains just the ID and body hash in each receipt, committed with the corresponding invalidation or observer wake. Replays with the same bytes succeed without repeating the work. A conflicting body gets 409.
 
 Pipeline replies with `ack` only after commit, or `retry` on failure, echoing the ID and lease. It waits for `ok` or `stale` before pulling again. A disconnect leaves the lease for Relay to reclaim. Ping/pong runs every 15 seconds, reconnects use jittered exponential backoff capped at 30 seconds, and shutdown stops pulling and drains active work. Existing catch-up and provider rate limits still apply.
+
+#### Live builds and the public cache
+
+Each replica also opens a separate v1 `live` socket to each listener. Relay replies with `ready`, the app name, revision and ETag. A webhook backlog does not queue builds. Under `/api/builds/v1/` the only operations are GET `preview` (optional `?sha=` with 40 lowercase hex digits), `snapshot`, `notes`, `notes/history`, and POST `reserve`, `receipt`, `notes` (wire operation `writeNotes`). Each UUID identifies one request and response on that socket, with at most eight in flight. Relay carries only the original authorization and content type, with canonical base64 bodies up to 1 MiB. Pipeline applies the [same workflow trust and frozen build rules](#frozen-builds-v1) as on a direct request. Responses preserve status and JSON, with `Cache-Control: no-store`. A 503 or dropped reply can follow a committed write. Retry from the original run with identical inputs and note request ID. Read `snapshot` to recover the reservation and receipt.
+
+Only the [public Xenon feed](#release-notes-and-public-changelogs) goes to the cache. Each scheduler tick and live reconnect checks the last complete, fresh Apple observation against the persisted public history. Private builds, empty feeds and failed or pending observations cannot replace cached content. A change to the anonymous bytes, including beta eligibility or expiry, gets a new revision under the shared database lock. The revision belongs to one app scope. Relay receives the full response and its strong ETag when behind. A lost acknowledgement is safe to retry. A conflicting or newer gateway revision stops that update. Keep both databases when recovering, restore missing history before resuming, and never reset the revision to force a write.
+
+Read `GET /changelog/v1/xenon` on the public gateway without credentials. It returns 503 before the first seed, then the last good JSON even when Pipeline is offline. Send its quoted ETag in `If-None-Match` to get 304 while unchanged. Keep the last response on failure. Relay has no public event stream. Set `RELAY_PUBLIC_URL` on every copy to the gateway’s public origin. After a matching acknowledgement or reconnect, Pipeline requires a 304 with that exact ETag from this origin before marking the revision verified in `relay_changelogs`. It follows no redirects and sends no token. Failed verification retries on a later tick. Without this setting, feeds can be cached but website readiness stays unconfirmed. This step does not dispatch a website workflow.
 
 ### Missed deliveries
 

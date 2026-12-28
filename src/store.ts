@@ -353,6 +353,9 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
   `CREATE TABLE IF NOT EXISTS connections (id BIGINT PRIMARY KEY CHECK (id = 1), contents TEXT NOT NULL);`,
   // The gateway retains acknowledged identities indefinitely. Keep only the identity and content hashes here.
   `CREATE TABLE IF NOT EXISTS webhook_receipts (id TEXT PRIMARY KEY, digest TEXT NOT NULL);`,
+  `CREATE TABLE IF NOT EXISTS relay_changelogs (
+     app TEXT PRIMARY KEY, scope TEXT NOT NULL, revision BIGINT NOT NULL, etag TEXT NOT NULL, verified BIGINT NOT NULL
+   );`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -632,6 +635,26 @@ export class Store {
     const rows = await this.all(`SELECT publication FROM note_publications WHERE scope = ?
       ${publicOnly ? "AND channel IN ('beta', 'store')" : ""} ORDER BY sequence`, scope);
     return rows.map(row => JSON.parse(String(row.publication)) as Publication);
+  }
+
+  /** Allocate under the same writer lock as the observation and publication reads. The slug cannot change owners. */
+  async relayRevision(app: string, scope: string, etag: string) {
+    const row = await this.get("SELECT scope, revision, etag, verified FROM relay_changelogs WHERE app = ?", app);
+    if (row && row.scope !== scope) throw new Error("Relay app identity changed");
+    const revision = Number(row?.revision ?? 0) + (row?.etag === etag ? 0 : 1);
+    if (!Number.isSafeInteger(revision)) throw new Error("Relay revision exhausted");
+    if (row?.etag !== etag) {
+      await this.run(`INSERT INTO relay_changelogs (app, scope, revision, etag, verified) VALUES (?, ?, ?, ?, 0)
+        ON CONFLICT(app) DO UPDATE SET revision = excluded.revision, etag = excluded.etag, verified = 0`,
+        app, scope, revision, etag);
+    }
+    return { revision, verified: row?.etag === etag && !!row.verified };
+  }
+
+  /** A late public read cannot confirm a different publication, even if the bytes changed back. */
+  async verifyRelay(app: string, revision: number, etag: string, verified: boolean) {
+    await this.run("UPDATE relay_changelogs SET verified = ? WHERE app = ? AND revision = ? AND etag = ?",
+      verified ? 1 : 0, app, revision, etag);
   }
 
   async publishNotes(app: AppleObserver, publication: Publication) {

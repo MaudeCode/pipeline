@@ -76,6 +76,7 @@ describe.if(Boolean(POSTGRES))("into Postgres", () => {
       VALUES ('mobile', 1, 'example-org/api', '37', 'edit-1', '{"snapshotId":"first","reason":"Testing"}')`);
     await h.sql(`INSERT INTO note_publications (scope, sequence, snapshot_id, channel, publication)
       VALUES ('mobile', 1, 'first', 'internal', '{"revision":1,"channel":"internal"}')`);
+    await h.app.store.locked(() => h.app.store.relayRevision("xenon", "mobile", `"${"a".repeat(32)}"`));
     await h.sql("INSERT INTO flag_cleanups (app_id, platform, feature_id, repository, shipment, problem) VALUES ('123', 'IOS', 'reader', 'example-org/api', '{}', 'Kanvil unavailable')");
     await h.sql("INSERT INTO flag_reminders (repository, feature_id) VALUES ('example-org/mobile', 'reader')");
     await h.sql("INSERT INTO rate_limits (installation, ends_at) VALUES (1, 1)");
