@@ -257,18 +257,37 @@ describe("Cowtail configuration", () => {
   });
 });
 
-test("Relay incidents persist across repeated checks and recover only from a fresh snapshot", async () => {
+/** The demo world, with only its Relay notifications recorded. */
+async function withRelay() {
   const posts: any[] = [];
   h = await harness({ demo: true, env: COWTAIL, fetch: (async (_url, init) => {
     const item = JSON.parse(String(init?.body));
     if (item.dedupeKey?.startsWith("pipeline:relay:")) posts.push(item);
     return Response.json({});
   }) as typeof fetch });
+  return posts;
+}
+
+test("Relay connections alert on the second failed check in a row", async () => {
+  const posts = await withRelay();
+  for (const state of ["offline", "healthy", "offline"] as const) {
+    h.fake.relay.state = state;
+    await h.tick();
+  }
+  expect(posts).toEqual([]);
+  await h.tick();
+  expect(posts.map(p => p.title)).toEqual(["Relay connections interrupted"]);
+});
+
+test("Relay incidents persist across repeated checks and recover only from a fresh snapshot", async () => {
+  const posts = await withRelay();
+  await h.tick();
   await h.tick();
   expect(posts.map(p => p.kind)).toEqual(["failure", "failure", "failure", "failure"]);
   h.fake.relay.state = "offline";
   await h.tick();
   await h.restart();
+  await h.tick();
   await h.tick();
   expect(posts).toHaveLength(4);
   h.fake.relay.state = "healthy";

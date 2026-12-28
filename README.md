@@ -585,10 +585,10 @@ the actor, ID, generation, time and result for 30 days. An interrupted request
 stays unknown. No payloads or credentials are recorded in this audit.
 
 With Cowtail configured, the Pipeline leader probes Relay on scheduler ticks,
-independently of the gateway delivery loop. A missing link, admission pressure,
-retained failures or an outstanding event at least five minutes old opens an
-incident. Repeated samples share a durable notification key. Fresh evidence
-of recovery sends an informational item. A lost read never clears a queue
+independently of the gateway delivery loop. A link missing on two checks in a
+row, admission pressure, retained failures or an outstanding event at least five
+minutes old opens an incident. Repeated samples share a durable notification
+key. Fresh evidence of recovery sends an informational item. A lost read never clears a queue
 incident. Cowtail items have no approval action. Monitoring requires a running
 Pipeline copy and its database. Monitor Pipeline readiness separately during
 rollout. To roll back, restore the previous Pipeline image before downgrading

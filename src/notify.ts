@@ -29,6 +29,9 @@ function item(o: Outcome): Item {
  * holds up or fails the scheduler.
  */
 export class CowtailNotifier {
+  /** Relay checks in a row that found a connection missing. */
+  private misses = 0;
+
   constructor(
     private config: CowtailConfig,
     private log: Logger,
@@ -76,8 +79,10 @@ export class CowtailNotifier {
   /** Probe the gateway from Pipeline independently of the delivery workers. Unknown counts cannot clear incidents. */
   async monitor(store: Store, query: RelayQuery, now: () => number) {
     const { state, queue } = await relayHealth(query, null);
+    this.misses = state === "healthy" ? 0 : this.misses + 1;
     const signals = [
-      ["connections", state !== "healthy", "Relay connections interrupted", "All Relay connections restored"],
+      // One slow answer is not an outage, so a single miss is unknown until the next check.
+      ["connections", this.misses === 1 ? null : this.misses > 1, "Relay connections interrupted", "All Relay connections restored"],
       ["backlog", queue && queue.oldest !== null && now() - queue.oldest >= 300_000, "Relay backlog over five minutes", "Relay backlog cleared"],
       ["failed", queue && queue.failed > 0, "Relay deliveries need replay", "No retained Relay failures"],
       ["storage", queue && queue.pressure, "Relay storage or queue full", "Relay storage available"],
