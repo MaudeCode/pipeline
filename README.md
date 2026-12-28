@@ -451,10 +451,14 @@ The newest 20 of each are kept per repository. Removing the repository from Rele
 
 With the webhook, the GitHub App tells Pipeline the moment a workflow run or job is queued, starts, waits for approval or finishes, a commit is pushed to the default branch, or a version tag is made or deleted, and the Runs and Releases pages can refresh the affected repository without reloading unrelated pages. A delivery has the [saved answers](#saved-answers) it can have changed read again, and open pages are told when the new ones are there, so many tabs cost one read. That refreshes the affected release row even when it is unselected or the phone is showing only the list.
 
-Set it up from **Settings → Webhook** (`/webhook`):
+For Relay, use the [public gateway addresses](#relay-gateway). The **Payload URL** in
+**Settings → Webhook** (`/webhook`) uses the browser’s origin and is for direct delivery.
 
-1. Press the **+** button (Make a secret). The page shows the payload URL (this site's address plus `/webhooks/github`) and the secret, each with a copy button.
-2. In the GitHub App's settings, under **Webhook**: tick **Active**, paste the URL and the secret, and keep the content type `application/json`.
+1. Keep the current secret when moving an existing App. For a new App, choose **Make a secret**.
+   Provision that same secret on both Relay copies before switching the App.
+2. In the GitHub App’s **Webhook** settings, enable **Active**, enter the gateway’s GitHub URL
+   and matching secret, and select `application/json`. A direct-only installation uses the URL
+   from the Webhook page instead.
 3. Under **Permissions & events → Subscribe to events**, tick the five events below. GitHub offers an event once the App has its permission. It also reports which repositories the App is installed on; that needs no subscription.
 
    | Event | Permission it needs | Without it |
@@ -466,17 +470,61 @@ Set it up from **Settings → Webhook** (`/webhook`):
    | **Branch or tag deletion** | Contents: read | Deleted version tags can show late |
 
    Late means at the page's next check of GitHub, and GitHub is then checked [as often as without a webhook](#how-old-an-answer-can-be). An App without some of them works otherwise. The Webhook page asks GitHub which are on, each time it is opened or returned to, and marks the others **Missing** with a link to the App's settings.
-4. Back on the Webhook page, the last delivery and its event show as soon as one arrives; GitHub's **Recent Deliveries** can send one again. The status turns to **Working** after the first [catch-up](#missed-deliveries), at most a tick later.
+4. Check **Recent Deliveries** in GitHub for a signed delivery. Relay returns 202 after
+   durable acceptance. Confirm [processing in Pipeline](#relay-delivery-health) separately.
+   The GitHub event badge can show **Events missing** even when all four Relay links are healthy.
 
-To stop using it, press **Turn off** on the Webhook page. That deletes the secret, refuses deliveries (`404`), and has GitHub checked every minute again from then on. Do that too when you untick **Active** in the App's settings: GitHub does not tell Pipeline of it, so the page would go on saying the webhook works.
-
-GitHub must be able to reach `/webhooks/github` directly or through Relay. The rest of the site can stay private. A new secret replaces the old one at once, so deliveries are refused (`401`) until the App has it. A delivery carries no instruction Pipeline acts on beyond reading GitHub again, so a forged one could only cost reads; the signature still keeps that from happening.
+Before turning off delivery, disable the subscription and drain any queued work. **Turn off**
+deletes Pipeline’s secret immediately. Rotating it also invalidates the previous value. Coordinate
+rotation across the GitHub App, both gateway copies and Pipeline, then check for retained failures.
 
 ### Relay gateway
 
+The hosted gateway uses `https://relay.maudeco.de`. Keep operator pages, credentials,
+health checks and replay on the private Pipeline origin. Other installations substitute
+their own gateway origin.
+
+| Caller | Public destination |
+| --- | --- |
+| Pipeline GitHub App | POST `https://relay.maudeco.de/webhooks/github` |
+| Xenon Apple distribution | POST `https://relay.maudeco.de/webhooks/apple/6841615652` |
+| Trusted Actions workflows | [Build operations](#live-builds-and-the-public-cache) under `https://relay.maudeco.de/api/builds/v1/` |
+| Xenon changelog consumers | GET `https://relay.maudeco.de/changelog/v1/xenon` |
+
+Use the gateway origin for `RELAY_PUBLIC_URL` and the `origin` field of Xenon’s
+`PIPELINE_BUILDS`. Preserve the Actions audience and app ID. Set `XENON_PUBLIC_FEED`
+to the full changelog URL in both the protected workflow environment and Vercel production.
+Keep the separate Apple feedback subscription and device registration service unchanged.
+
 Leave all Relay settings unset for direct delivery only. To use the v1 gateway, give every Pipeline copy the same `RELAY_HOST` and `RELAY_CA_FILE`. Mount its own `RELAY_TOKEN_FILE` matching the gateway’s `peer-a` or `peer-b` (32 random bytes encoded as hex). Each copy connects outbound over Tailscale to **both** `wss://<host>:11443/v1/pipeline` and `wss://<host>:12443/v1/pipeline`, including when another copy leads the scheduler. Pipeline checks the certificate and hostname and sends its bearer token on the HTTP upgrade. The gateway needs no Pipeline listener or provider API credentials.
 
-Provision the same provider signing secrets on both gateway copies and in Pipeline. Keep direct hooks available while switching the provider URLs, and drain queued events before disabling Relay. Route providers back to the direct endpoints to roll back. Keep the shared Postgres database and its receipts across replica changes. SQLite remains for single-copy service.
+Provision matching provider signing secrets on both gateways and in Pipeline. Keep the
+gateway’s durable queue and verified cache on local storage separate from device
+subscriptions. Share Postgres and its receipts across Pipeline replicas. SQLite is for
+single-copy Pipeline installations.
+
+#### Operating checks and rollback
+
+- In **Settings → Webhook**, confirm both Pipeline peers are connected to each Relay copy.
+  Check queue depth, oldest arrival, failures and last success. For a retained event, correct
+  the cause first, then [replay its current generation](#relay-delivery-health) once. Confirm
+  the queue drains and the success timestamp advances. Do not trigger a new release to test delivery.
+- Check that the feed matches the last confirmed public history. An unchanged quoted ETag
+  sent in `If-None-Match` should return 304. Check the [website refresh](#xenon-website-refresh)
+  in History and confirm the deployed manifest, earlier pages and note anchors. Run Xenon’s
+  **TestFlight Internal** workflow on `main` with `preview_only=true` to verify the trusted
+  caller. Both build preparation and upload must be skipped.
+- During a switch, keep the previous ingress until delivery, runner, cache and failover checks pass.
+  To roll back after retirement, restore the previous route and filter through the protected
+  deployment workflow. Verify the direct endpoints before restoring the GitHub App, runner
+  origin and both feed consumers. Redeploy the site and verify the live history again.
+- Keep Apple distribution on a working signed receiver. The former Xenon website receiver
+  returns 410 in Pipeline mode. If Relay must be disabled and no other receiver is available,
+  pause only the distribution subscription, keep reconciliation enabled and verify fresh
+  observations. Drain accepted events before disconnecting the peers. Preserve the gateway
+  database, its WAL and Pipeline’s receipts across rollback.
+
+#### Signed delivery protocol
 
 The [v1 fixtures](test/relay-v1.json) preserve the original bytes. Each delivery connection has one request outstanding. Pipeline sends `{"v":1,"type":"next"}`, backs off with jitter on `empty`, and accepts only a v1 `delivery` with a UUID lease. The text limit is 2 MiB per delivery and 1 KiB per control message. Only these JSON POSTs are reconstructed in process.
 
@@ -794,7 +842,7 @@ Observation is optional and read-only towards Apple and GitHub. It can run along
 
 - `APPLE_APPS_FILE` holds an array with one entry per repository. For example, `[{"repository":"example-org/mobile","appId":"123456789","bundleId":"org.example.mobile","platform":"IOS","account":"mobile","groupId":"external-group-id","publicLink":"https://testflight.apple.com/join/Example1","storefront":"gb","webhookSecret":"replace-with-a-unique-random-secret"}]`. Use the numeric App Store ID as a string, the external beta group's ID and exact invite link, a lowercase two-letter storefront and a different secret of at least 16 characters per app. This observer supports iOS. Xenon requires `us`. App IDs and repository names must be unique. Changing the app, platform, bundle, group, link or storefront starts a separate observation history.
 - `APPLE_ACCOUNTS_FILE` maps those account names to App Store Connect team API credentials, for example `{"mobile":{"issuerId":"issuer","keyId":"key","privateKey":"PEM contents with escaped newlines"}}`. Grant read access to the configured apps, builds, groups and Store versions. Pipeline signs short-lived tokens on the server. The public storefront lookup receives no token.
-- In App Store Connect, point the app's [webhook](https://developer.apple.com/documentation/appstoreconnectapi/configuring-webhook-notifications/) at `POST /webhooks/apple/<appId>` with that app's secret. Subscribe to build upload state, external build state and App Store version state changes. Pipeline verifies the HMAC-SHA256 signature in `x-apple-signature` over the original bytes (64 KiB maximum). An invalid signature gets 401. A supported event gets 202 and schedules a read on the next tick. Other signed events get 204. No event field sets availability. The [delivery receipt](#relay-gateway) suppresses replays across restarts and both transports.
+- In App Store Connect, point the app's [webhook](https://developer.apple.com/documentation/appstoreconnectapi/configuring-webhook-notifications/) at the [Relay gateway](#relay-gateway) path `/webhooks/apple/<appId>` with that app’s secret. Xenon subscribes to external build state and App Store version state changes. Pipeline also supports build upload state changes. Pipeline verifies the HMAC-SHA256 signature in `x-apple-signature` over the original bytes (64 KiB maximum). An invalid signature gets 401. Relay returns 202 for a queued notification. Pipeline schedules a fresh read for a supported event. For direct delivery, Pipeline returns 202 for a supported event and 204 for other signed events. No event field sets availability. The [delivery receipt](#relay-gateway) suppresses replays across restarts and both transports.
 
 The background leader also checks at startup when due and every 15 minutes. An expiring database lease protects each read across failover. A notification during a read leaves another read due. Failures keep the previous complete answer and retry after a minute. A 429 pauses the account according to Retry-After, with a one-minute fallback. No webhook can shorten that pause.
 
