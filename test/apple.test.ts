@@ -432,17 +432,21 @@ test("release channels keep manual Apple builds distinct and withdraw availabili
   expect((await release()).channels[1]).toMatchObject({ available: false, badge: { label: "Unavailable" } });
 });
 
-test("Relay publishes one ordered public history across copies and verifies the public cache before readiness", async () => {
-  const p = app(REPOS[0], "100", "us");
+const distribution = { repository: "xenonbrowser/browser", workflow: "distribution.yml", ref: "main", inputs: { dry_run: false } };
+
+async function xenon() {
+  const p = app(distribution.repository, "100", "us");
   Object.assign(p.config, { changelog: "xenon" });
   p.version = "1.0.0";
   p.live = "";
   p.group = [];
   const { env, fetchApple } = applePeer([p], () => h.clock.now());
-  h = await harness({ env, fetch: fetchApple as typeof fetch });
+  h = await harness({ env, repositories: [distribution.repository], fetch: fetchApple as typeof fetch });
+  h.fake.setWorkflows(distribution.repository, [{ name: "Distribution", path: ".github/workflows/distribution.yml", content: "on: workflow_dispatch" }]);
+  const schedule = await h.createSchedule(distribution);
   await h.tick();
   await edition(p, "1", 0, [launch], { variant: "internalOnly" });
-  await edition(p, "2", 1, [fix]);
+  const archive = () => edition(p, "2", 1, [fix]);
   let cache = '"stale"';
   const reads: string[] = [];
   const send = Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -452,27 +456,35 @@ test("Relay publishes one ordered public history across copies and verifies the 
     reads.push(cache);
     return new Response(null, { status: headers.get("if-none-match") === cache ? 304 : 200, headers: { etag: cache } });
   }, { preconnect: fetch.preconnect });
-  const { a, b, copies, close } = await relayPair(h, send);
+  return { p, schedule, archive, connect: () => relayPair(h, send), reads, serve: (etag: string) => { cache = etag; } };
+}
+
+async function connected(peer: Awaited<ReturnType<typeof relayPair>>["a"], replica: number, revision = 0, etag: string | null = null) {
+  const socket = await peer.open(replica, revision, etag);
+  // A correlated reply proves Pipeline has processed ready before the next tick.
+  const id = crypto.randomUUID();
+  socket.send(JSON.stringify({ v: 1, type: "request", id, op: "snapshot", body: "", headers: {} }));
+  expect((await peer.read(replica)).command).toMatchObject({ type: "response", id, status: 401 });
+}
+
+async function publication(gateway: Awaited<ReturnType<typeof relayPair>>["a"], replica: number, revision: number) {
+  const { command, socket } = await gateway.read(replica);
+  const direct = await h.call("GET", "/changelog/v1/xenon", undefined, { authorization: "" });
+  const etag = direct.headers.get("etag")!;
+  expect(command).toEqual({ v: 1, type: "publish", app: "xenon", revision, etag, body: Buffer.from(direct.text).toString("base64") });
+  const receipt = { revision, etag };
+  const reply = (type = "published", cursor = receipt) => socket.send(JSON.stringify({ v: 1, type, ...cursor }));
+  return { ...receipt, reply, socket, selected: direct.body.versions[0] };
+}
+
+test("Relay publishes one ordered public history across copies and verifies the public cache before readiness", async () => {
+  const { p, archive, connect, reads, serve } = await xenon();
+  await archive();
+  const { a, b, copies, close } = await connect();
   const state = async () => (await h.sql("SELECT revision, verified FROM relay_changelogs WHERE app = 'xenon'"))[0];
-  const publication = async (gateway: typeof a, replica: number, revision: number) => {
-    const { command, socket } = await gateway.read(replica);
-    const direct = await h.call("GET", "/changelog/v1/xenon", undefined, { authorization: "" });
-    const etag = direct.headers.get("etag")!;
-    expect(command).toEqual({ v: 1, type: "publish", app: "xenon", revision, etag, body: Buffer.from(direct.text).toString("base64") });
-    const receipt = { revision, etag };
-    const reply = (type = "published", cursor = receipt) => socket.send(JSON.stringify({ v: 1, type, ...cursor }));
-    return { ...receipt, reply, socket, selected: direct.body.versions[0] };
-  };
-  async function connected(revision = 0, etag: string | null = null) {
-    const socket = await a.open(0, revision, etag);
-    // A correlated reply proves Pipeline has processed ready before the next tick.
-    const id = crypto.randomUUID();
-    socket.send(JSON.stringify({ v: 1, type: "request", id, op: "snapshot", body: "", headers: {} }));
-    expect((await a.read(0)).command).toMatchObject({ type: "response", id, status: 401 });
-  }
   try {
     if (!POSTGRES) await h.restart(); // SQLite assigns the observer lease to the last opener.
-    await connected();
+    await connected(a, 0);
     await copies[0]!.tick();
     expect(await state()).toBeUndefined();
     p.group = ["new"];
@@ -488,18 +500,25 @@ test("Relay publishes one ordered public history across copies and verifies the 
     await publishing;
     expect(reads).toContain('"stale"');
     expect(await state()).toEqual({ revision: 1, verified: 0 });
-    cache = first.etag;
+    expect(h.fake.dispatchRequests).toEqual([]);
+    serve(first.etag);
     await copies[0]!.tick();
     expect(await state()).toEqual({ revision: 1, verified: 1 });
-
-    p.builds[1]!.expired = true;
+    expect(h.fake.dispatchRequests).toEqual([distribution]);
     await refresh(p);
+    await copies[0]!.tick();
+    expect(h.fake.dispatchRequests).toHaveLength(1);
+
+    // No webhook for expiry. The periodic Apple read must still refresh the site.
+    p.builds[1]!.expired = true;
+    h.clock.advance(16 * MINUTE);
+    await h.tick();
     const expiring = copies[0]!.tick();
     const expired = await publication(a, 0, 2);
     expect(expired.selected).toEqual({ ...first.selected, active: false });
-    cache = expired.etag;
+    serve(expired.etag);
     expired.reply();
-    concurrent.reply("stale", { revision: 2, etag: cache });
+    concurrent.reply("stale", { revision: 2, etag: expired.etag });
     await expiring;
     expect(await state()).toEqual({ revision: 2, verified: 1 });
 
@@ -513,19 +532,98 @@ test("Relay publishes one ordered public history across copies and verifies the 
     store.socket.terminate();
     await promoting;
     expect(await state()).toEqual({ revision: 3, verified: 0 });
+    expect(h.fake.dispatchRequests).toEqual([distribution, distribution]);
     await a.open(0, 2, expired.etag);
     const retry = await publication(a, 0, 3);
-    cache = retry.etag;
+    serve(retry.etag);
     retry.reply();
     await copies[0]!.tick();
     expect(await state()).toEqual({ revision: 3, verified: 1 });
+    expect(h.fake.dispatchRequests).toEqual([distribution, distribution, distribution]);
 
     // A restored gateway can report the correct cursor before its public hostname serves that response.
-    cache = expired.etag;
+    serve(expired.etag);
     retry.socket.terminate();
-    await connected(3, retry.etag);
+    await connected(a, 0, 3, retry.etag);
     await copies[0]!.tick();
     expect(await state()).toEqual({ revision: 3, verified: 0 });
+  } finally {
+    await close();
+  }
+});
+
+test("Xenon refresh retries against the verified schedule after restart and reconciles a lost dispatch reply", async () => {
+  const { p, schedule, archive, connect, serve } = await xenon();
+  p.group = ["new"];
+  p.builds[1]!.external = "IN_BETA_TESTING";
+  await refresh(p);
+  await archive(); // The release was public before the archive receipt and notes arrived.
+  const first = await connect();
+  let etag: string;
+  try {
+    h.fake.faults.dispatch.push({ kind: "status", status: 429, headers: { "retry-after": "60" } });
+    await first.a.open(0);
+    const beta = await publication(first.a, 0, 1);
+    etag = beta.etag;
+    serve(etag);
+    beta.reply();
+    await first.copies[0]!.tick();
+    expect((await h.history(schedule.id))[0]?.latestAttempt.dispatch.state).toBe("rate_limited");
+  } finally {
+    await first.close();
+  }
+
+  const edit = async (ref: string) => {
+    const { name, cron, timezone } = schedule;
+    expect((await h.call("PUT", "/api/schedules/" + schedule.id, { name, cron, timezone, ...distribution, ref })).status).toBe(200);
+  };
+  await edit("other");
+  h.clock.advance(2 * MINUTE);
+  const second = await connect();
+  try {
+    await Promise.all([connected(second.a, 0, 1, etag), connected(second.b, 1, 1, etag)]);
+    await tickCopies(...second.copies);
+    expect(h.fake.dispatchRequests).toEqual([distribution]);
+    h.fake.runListLagMs = MINUTE; // Even a concurrent maintenance pass cannot discover it yet.
+    h.fake.faults.dispatch.push({ kind: "create-then-status", status: 502 });
+    await edit("main");
+    await Promise.all(second.copies.map(copy => copy.tick()));
+    expect((await h.history(schedule.id))[0].latestAttempt.dispatch.state).toBe("unknown");
+    h.clock.advance(2 * MINUTE);
+    await tickCopies(h.app, ...second.copies);
+    expect(h.fake.dispatchRequests).toEqual([distribution, distribution]);
+    expect(await h.history(schedule.id)).toMatchObject([{ attempts: [
+      { dispatch: { state: "rate_limited" } }, { dispatch: { state: "accepted" }, run: { id: h.fake.runs[0]!.id } },
+    ] }]);
+  } finally {
+    await second.close();
+  }
+});
+
+test("Xenon refresh coalesces an Apple change during Relay publication into the latest public feed", async () => {
+  const { p, archive, connect, serve } = await xenon();
+  await archive();
+  p.group = ["new"];
+  p.builds[1]!.external = "IN_BETA_TESTING";
+  await refresh(p);
+  const { a, copies, close } = await connect();
+  try {
+    if (!POSTGRES) await h.restart();
+    await a.open(0);
+    const beta = await publication(a, 0, 1);
+    p.selected = "new";
+    p.live = p.version;
+    await refresh(p);
+    serve(beta.etag);
+    beta.reply();
+    const updating = copies[0]!.tick();
+    const store = await publication(a, 0, 2);
+    expect(store.selected.channel).toBe("store");
+    expect(h.fake.dispatchRequests).toEqual([]);
+    serve(store.etag);
+    store.reply();
+    await updating;
+    expect(h.fake.dispatchRequests).toEqual([distribution]);
   } finally {
     await close();
   }

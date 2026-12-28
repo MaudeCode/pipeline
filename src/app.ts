@@ -2692,7 +2692,16 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (!snapshot) return;
     const { revision, etag, bytes, verified } = snapshot;
     const matches = peer.current.revision === revision && peer.current.etag === etag;
-    if (matches && verified && peer.confirmed === revision) return;
+    const refresh = async () => {
+      const repository = app.repository.toLowerCase();
+      if (snapshot.dispatched || repository !== "xenonbrowser/browser") return;
+      await scheduler.refreshWebsite(relayApp, repository, revision, etag, async () => {
+        // An Apple wake, receipt or new observation may have overtaken the public read.
+        const latest = await changelog(app);
+        return config.apple.includes(app) && latest.fresh && latest.etag === etag;
+      });
+    };
+    if (matches && verified && peer.confirmed === revision) return refresh();
     if (verified) await store.verifyRelay(relayApp, revision, etag, false);
     if (!matches) {
       if (peer.current.revision >= revision || !await peer.publish(revision, etag, bytes)) {
@@ -2712,6 +2721,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     }
     await store.verifyRelay(relayApp, revision, etag, true);
     peer.confirmed = revision;
+    await refresh();
   }
 
   type PeerServer = Pick<Bun.Server<unknown>, "requestIP">;

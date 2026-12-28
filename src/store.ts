@@ -362,6 +362,10 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
   `CREATE TABLE IF NOT EXISTS relay_incidents (
     name TEXT PRIMARY KEY, event TEXT NOT NULL, active BIGINT NOT NULL, sent BIGINT NOT NULL
   );`,
+  // Keep the last dispatch even if the operator subsequently deletes the schedule and its history.
+  `CREATE TABLE IF NOT EXISTS website_refreshes (
+     app TEXT PRIMARY KEY, etag TEXT, occurrence_id BIGINT NOT NULL
+   );`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -645,7 +649,8 @@ export class Store {
 
   /** Allocate under the same writer lock as the observation and publication reads. The slug cannot change owners. */
   async relayRevision(app: string, scope: string, etag: string) {
-    const row = await this.get("SELECT scope, revision, etag, verified FROM relay_changelogs WHERE app = ?", app);
+    const row = await this.get(`SELECT r.scope, r.revision, r.etag, r.verified, w.etag AS dispatched
+      FROM relay_changelogs r LEFT JOIN website_refreshes w ON w.app = r.app WHERE r.app = ?`, app);
     if (row && row.scope !== scope) throw new Error("Relay app identity changed");
     const revision = Number(row?.revision ?? 0) + (row?.etag === etag ? 0 : 1);
     if (!Number.isSafeInteger(revision)) throw new Error("Relay revision exhausted");
@@ -654,13 +659,33 @@ export class Store {
         ON CONFLICT(app) DO UPDATE SET revision = excluded.revision, etag = excluded.etag, verified = 0`,
         app, scope, revision, etag);
     }
-    return { revision, verified: row?.etag === etag && !!row.verified };
+    return { revision, verified: row?.etag === etag && !!row.verified, dispatched: row?.dispatched === etag };
   }
 
   /** A late public read cannot confirm a different publication, even if the bytes changed back. */
   async verifyRelay(app: string, revision: number, etag: string, verified: boolean) {
     await this.run("UPDATE relay_changelogs SET verified = ? WHERE app = ? AND revision = ? AND etag = ?",
       verified ? 1 : 0, app, revision, etag);
+  }
+
+  /** The latest verified feed is the queue. A newer revision supersedes unsent work.
+   * Do not replace a pending attempt until its result (including any retry) is durable. */
+  async pendingWebsite(app: string, revision: number, etag: string, now: number) {
+    const row = await this.get(`SELECT o.id, o.schedule_id, o.retry_at FROM relay_changelogs r
+      LEFT JOIN website_refreshes w ON w.app = r.app
+      LEFT JOIN occurrences o ON o.id = w.occurrence_id
+      WHERE r.app = ? AND r.revision = ? AND r.etag = ? AND r.verified = 1
+        AND (w.etag IS NULL OR w.etag <> r.etag)
+        AND (o.retry_at IS NULL OR o.retry_at <= ?)
+        AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.occurrence_id = o.id AND a.state = 'pending')`,
+      app, revision, etag, now);
+    if (!row) return null;
+    return { retry: row.retry_at == null ? null : { id: Number(row.id), scheduleId: Number(row.schedule_id) } };
+  }
+
+  async recordWebsite(app: string, etag: string, occurrenceId: number) {
+    await this.run(`INSERT INTO website_refreshes(app, etag, occurrence_id) VALUES (?, ?, ?)
+      ON CONFLICT(app) DO UPDATE SET etag = excluded.etag, occurrence_id = excluded.occurrence_id`, app, etag, occurrenceId);
   }
 
   async publishNotes(app: AppleObserver, publication: Publication) {
@@ -1469,7 +1494,7 @@ export class Store {
     return this.locked(async () => {
       const moved = await this.run(
         `UPDATE occurrences SET status = 'attempted', retry_at = NULL
-         WHERE id = ? AND status = 'claimed' AND (retry_at IS NULL OR retry_at <= ?)`,
+         WHERE id = ? AND status IN ('claimed', 'attempted') AND ((status = 'claimed' AND retry_at IS NULL) OR retry_at <= ?)`,
         occurrenceId, now,
       );
       if (moved !== 1) return null;
@@ -1498,7 +1523,14 @@ export class Store {
         outcome.state, outcome.httpStatus ?? null, outcome.error ?? null, outcome.runId ?? null, outcome.runUrl ?? null, outcome.htmlUrl ?? null, now, attemptId, this.copy,
       );
       if (!finished) return false;
-      if (outcome.retryAt !== undefined) await this.run("UPDATE occurrences SET status = 'claimed', retry_at = ? WHERE id = (SELECT occurrence_id FROM attempts WHERE id = ?)", outcome.retryAt, attemptId);
+      // Website retries must recheck the feed and target. Keep them out of the general manual retry
+      // queue (including on older replicas), with the retry time still visible in History.
+      if (outcome.retryAt !== undefined) {
+        const website = await this.run(`UPDATE website_refreshes SET etag = NULL
+          WHERE occurrence_id = (SELECT occurrence_id FROM attempts WHERE id = ?)`, attemptId);
+        await this.run("UPDATE occurrences SET status = ?, retry_at = ? WHERE id = (SELECT occurrence_id FROM attempts WHERE id = ?)",
+          website ? "attempted" : "claimed", outcome.retryAt, attemptId);
+      }
       await this.attemptChanged(attemptId, true);
       const { state } = outcome;
       if (state === "rejected" || state === "not_sent") {
