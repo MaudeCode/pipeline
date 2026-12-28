@@ -96,13 +96,43 @@ export class Scheduler {
       if (!(await this.store.getSchedule(id))) return "not_found" as const;
       const retryAfterMs = ((await this.store.latestManualAt(id)) ?? -Infinity) + cooldownMs - now;
       if (cooldownMs > 0 && retryAfterMs > 0) return { retryAfterMs };
-      const occurrence = await this.store.insertOccurrence(id, "manual", now, "claimed", now);
-      return occurrence === null ? ("conflict" as const) : this.store.beginAttempt(occurrence, now);
+      return this.manualAttempt(id, now);
     });
-    if (claim === "not_found" || claim === "conflict" || claim === null) return claim ?? "conflict";
+    if (claim === "not_found" || claim === null) return claim ?? "conflict";
     if ("retryAfterMs" in claim) return claim;
     await this.send(claim);
     return { occurrenceId: claim.occurrenceId };
+  }
+
+  private async manualAttempt(id: number, now: number) {
+    const occurrence = await this.store.insertOccurrence(id, "manual", now, "claimed", now);
+    return occurrence === null ? null : this.store.beginAttempt(occurrence, now);
+  }
+
+  /** Resolve the existing reconciliation schedule under the same lock as the feed and attempt.
+   * The schedule cursor is untouched. Only a definitely unsent attempt can be retried. */
+  async refreshWebsite(app: string, repository: string, revision: number, etag: string, current: () => Promise<boolean>) {
+    const claim = await this.store.locked(async () => {
+      const now = this.now();
+      const pending = await this.store.pendingWebsite(app, revision, etag, now);
+      if (!pending || !await current()) return;
+      const targets = (await this.store.listSchedules()).filter(s => s.repository.toLowerCase() === repository &&
+        s.workflow === "distribution.yml" && s.ref === "main" && Bun.deepEquals(s.inputs, { dry_run: false }));
+      const target = targets[0];
+      if (targets.length !== 1 || !target?.enabled) {
+        this.log.warn("Xenon website refresh needs one active distribution schedule", { revision, matches: targets.length });
+        return;
+      }
+      const attempt = pending.retry?.scheduleId === target.id
+        ? await this.store.beginAttempt(pending.retry.id, now)
+        : await this.manualAttempt(target.id, now);
+      if (attempt) await this.store.recordWebsite(app, etag, attempt.occurrenceId);
+      return attempt;
+    });
+    if (claim) {
+      this.log.info("Refreshing the Xenon website", { revision, occurrenceId: claim.occurrenceId });
+      await this.send(claim);
+    }
   }
 
   async dispatchDue(): Promise<void> {

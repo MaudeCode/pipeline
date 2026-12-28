@@ -65,6 +65,14 @@ describe.if(Boolean(POSTGRES))("into Postgres", () => {
     const apiToken = { authorization: `Bearer ${issued.body.secret}` };
     const session = { authorization: "", cookie: signedIn.headers.get("set-cookie")!.split(";")[0]! };
     const deleted = await h.createSchedule({ repository: "example-org/api" });
+    const manual = await h.call("POST", `/api/schedules/${deleted.id}/trigger`);
+    // The refresh marker survives deleting the schedule and its occurrence history.
+    await h.app.store.locked(async () => {
+      const etag = `"${"a".repeat(32)}"`;
+      const { revision } = await h.app.store.relayRevision("xenon", "mobile", etag);
+      await h.app.store.verifyRelay("xenon", revision, etag, true);
+      await h.app.store.recordWebsite("xenon", etag, manual.body.occurrence.id);
+    });
     await h.call("DELETE", `/api/schedules/${deleted.id}`);
     // What the demo world has none of, with more rows than are sent at once and a character Postgres does not store.
     await h.sql("INSERT INTO deployments (repository, workflow, title, run_id, after_run, created_at) VALUES ('example-org/api', 'deploy.yml', 'It''s \"déployé\"', 29000000001, 1, 1)");
@@ -76,7 +84,6 @@ describe.if(Boolean(POSTGRES))("into Postgres", () => {
       VALUES ('mobile', 1, 'example-org/api', '37', 'edit-1', '{"snapshotId":"first","reason":"Testing"}')`);
     await h.sql(`INSERT INTO note_publications (scope, sequence, snapshot_id, channel, publication)
       VALUES ('mobile', 1, 'first', 'internal', '{"revision":1,"channel":"internal"}')`);
-    await h.app.store.locked(() => h.app.store.relayRevision("xenon", "mobile", `"${"a".repeat(32)}"`));
     await h.sql("INSERT INTO flag_cleanups (app_id, platform, feature_id, repository, shipment, problem) VALUES ('123', 'IOS', 'reader', 'example-org/api', '{}', 'Kanvil unavailable')");
     await h.sql("INSERT INTO flag_reminders (repository, feature_id) VALUES ('example-org/mobile', 'reader')");
     await h.app.store.beginReplay("a".repeat(64), 0, "operator:session", h.clock.now());
