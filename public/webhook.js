@@ -109,7 +109,7 @@ async function turnOff() {
 // A delivery says nothing of what the App is subscribed to; someone coming back from its settings may have changed that.
 const first = start(following(async (changes) => {
   if (changes?.every(c => c.resource === "poll")) {
-    await refreshRelay?.();
+    await refreshRelay?.(undefined, true);
     return !!refreshRelay;
   }
   webhook = await api("GET", "/api/webhook");
@@ -134,6 +134,8 @@ function relayPanel() {
   /** @type {Queue["failures"]} */
   let failures = [];
   let more = false;
+  let pages = 1;
+  let loading = false;
   let revision = 0;
   const filters = listFilters({
     name: "relay", label: "Filter failed deliveries", mount: tools,
@@ -175,13 +177,27 @@ function relayPanel() {
   }
 
   /** @param {string} [after] */
-  async function load(after) {
+  async function load(after, poll = false) {
+    if (poll && loading) return;
+    loading = true;
     const reading = ++revision;
     try {
       /** @type {ReturnType<typeof import("../src/projection").relayView>} */
       const health = await api("GET", "/api/relay" + (after ? "?after=" + after : ""));
       if (reading !== revision) return;
-      const { queue } = health;
+      // Refresh the whole range the operator opened. Publish once, after the last page.
+      let { queue } = health;
+      let loaded = after ? pages + 1 : 1;
+      while (!after && queue?.more && loaded < pages) {
+        const cursor = queue.failures.at(-1)?.deliveryId;
+        if (!cursor) throw new Error("Missing Relay cursor");
+        /** @type {typeof health} */
+        const next = await api("GET", "/api/relay?after=" + cursor);
+        if (reading !== revision) return;
+        if (!next.queue) throw new Error("Relay read interrupted");
+        queue = { ...next.queue, failures: queue.failures.concat(next.queue.failures) };
+        loaded++;
+      }
       const { fact, facts } = factList();
       fact("Connection", [badge(health.badge)]);
       for (const copy of health.copies) {
@@ -196,6 +212,7 @@ function relayPanel() {
       show(stats, [health.copies, health.state, queue], () => [facts]);
       list.hidden = !queue;
       failures = after && queue ? failures.concat(queue.failures) : queue?.failures ?? [];
+      if (queue) pages = loaded;
       more = !!queue?.more;
       filters.setOptions("source", [...new Set(failures.map(f => f.source).filter(s => s !== null))].sort().map(value => ({ value, label: value })));
       draw();
@@ -203,6 +220,8 @@ function relayPanel() {
       if (reading !== revision) return;
       show(stats, "error", () => [el("p", "Relay status is stale. Refresh to try again.", "muted")]);
       list.hidden = true;
+    } finally {
+      if (reading === revision) loading = false;
     }
   }
   void load();

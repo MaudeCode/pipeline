@@ -1309,6 +1309,24 @@ cases.set("relay", async ({ page, origin, h, engine }) => {
   await relay.getByText("No failed deliveries", { exact: true }).waitFor();
   assert.equal(await relay.locator(".rows button").count(), 0, engine + " clears the replayed failure");
 });
+cases.set("relay-pages", async ({ page, origin, h }) => {
+  const clock = Date.now();
+  await page.clock.install({ time: new Date(clock) });
+  await page.clock.pauseAt(new Date(clock + 5000));
+  await page.goto(origin + "/webhook");
+  await page.locator("#relay-stats").getByText(/1 failed/).waitFor();
+  // The harness holds the stream pending. A visible return starts following.
+  h.fake.relay.extraFailures = 50;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const rows = page.locator("#relay-failures li");
+  await page.getByRole("button", { name: "Load more failures" }).click();
+  await rows.nth(50).waitFor();
+  const last = await rows.nth(50).locator("button").getAttribute("aria-label");
+  h.fake.relay.extraFailures++;
+  await page.clock.fastForward(10_000);
+  await page.locator("#relay-stats").getByText(/52 failed/).waitFor();
+  assert(await page.getByRole("button", { name: required(last) }).count(), "polling preserves the second page");
+});
 cases.set("releases", releases);
 cases.set("flag-import", ({ page, origin, engine }) => checkFlagImport(page, origin, async state => {
   for (const [width, height] of sizes) {
