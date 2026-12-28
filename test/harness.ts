@@ -223,9 +223,9 @@ export function deliver(h: Pick<Harness, "app">, secret: string, event: string, 
   return deliverBody(h, secret, event, JSON.stringify(payload));
 }
 
-export function deliverBody(h: Pick<Harness, "app">, secret: string, event: string, body: string) {
+export function deliverBody(h: Pick<Harness, "app">, secret: string, event: string, body: string, id = crypto.randomUUID()) {
   const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
   return h.app.fetch(
-    new Request(`${TEST_ORIGIN}/webhooks/github`, { method: "POST", body, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), "x-github-event": event, "x-hub-signature-256": signature } }),
+    new Request(`${TEST_ORIGIN}/webhooks/github`, { method: "POST", body, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), "x-github-delivery": id, "x-github-event": event, "x-hub-signature-256": signature } }),
   );
 }

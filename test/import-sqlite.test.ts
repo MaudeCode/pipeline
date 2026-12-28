@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { COPIED, LEFT_OUT } from "../src/import-sqlite";
 import { NO_PERMISSIONS, SCHEMA_VERSION } from "../src/store";
-import { OPERATOR_TOKEN, POSTGRES, emptyDatabase, harness, onServer, TEST_ORIGIN, type Harness } from "./harness";
+import { OPERATOR_TOKEN, POSTGRES, deliver, emptyDatabase, harness, onServer, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 const after: (() => unknown)[] = [];
@@ -59,6 +59,7 @@ test.each([
 describe.if(Boolean(POSTGRES))("into Postgres", () => {
   test("the demo world reads the same afterwards, its credentials work, IDs go on above the highest, and a second import is refused", async () => {
     const { file, stop } = await stopped();
+    await deliver(h, (await h.app.store.getWebhook())!.secret, "ping", {});
     const issued = await h.call("POST", "/api/tokens", { name: "importer", permissions: { ...NO_PERMISSIONS, read: "all" }, repositories: null, limits: {} });
     const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
     const apiToken = { authorization: `Bearer ${issued.body.secret}` };

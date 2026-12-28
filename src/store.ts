@@ -351,6 +351,8 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
    );`,
   // App Store Connect and Kanvil as the operator connected them, sealed with a key made from the operator token.
   `CREATE TABLE IF NOT EXISTS connections (id BIGINT PRIMARY KEY CHECK (id = 1), contents TEXT NOT NULL);`,
+  // The gateway retains acknowledged identities indefinitely. Keep only the identity and content hashes here.
+  `CREATE TABLE IF NOT EXISTS webhook_receipts (id TEXT PRIMARY KEY, digest TEXT NOT NULL);`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -1300,6 +1302,14 @@ export class Store {
       await this.deleteWebhook();
       await this.write([{ resource: "webhook" }], "INSERT INTO webhook (id, secret, created_at) VALUES (1, ?, ?)", secret, now);
     });
+  }
+
+  /** Called under the same writer lock as the marks and change log. Rollback makes a retry new again. */
+  async receiveWebhook(id: string, digest: string) {
+    const prior = await this.get("SELECT digest FROM webhook_receipts WHERE id = ?", id);
+    if (prior) return prior.digest === digest ? "duplicate" : "conflict";
+    await this.run("INSERT INTO webhook_receipts (id, digest) VALUES (?, ?)", id, digest);
+    return "new";
   }
 
   async recordDelivery(event: string, repository: string | null, now: number): Promise<void> {

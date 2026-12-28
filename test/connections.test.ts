@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { app, applePeer } from "./apple-peer";
+import { app, appleEvent, applePeer } from "./apple-peer";
 import { harness, REPOS, type Harness } from "./harness";
 
 let h: Harness;
@@ -101,6 +101,10 @@ test("the page connects only the apps the server's own settings do not track", a
   expect((await change("apple", apple.key)).body).toMatchObject({ apple: { fixed: false }, apps: [fixed, { repository, fixed: false }] });
   expect((await change("kanvil", { url, token })).status).toBe(200);
   expect((await change("tickets", { repository: REPOS[0], projectId })).status).toBe(409);
+  const secrets = [managed.config.webhookSecret];
+  expect((await change("apple-webhook", { appId: managed.config.appId, secrets })).status).toBe(409);
+  expect((await change("apple-webhook", { appId: apple.config.appId, secrets })).status).toBe(422);
+  expect((await appleEvent(h.call, managed, "fixed")).status).toBe(202);
   expect((await change("tickets", { repository, projectId })).status).toBe(200);
   await h.cleanup();
   const all = await setup(env);
@@ -115,4 +119,30 @@ test("connections sealed with an earlier operator token are asked for again", as
   await h.restart();
   expect((await h.call("GET", "/api/connections")).body).toMatchObject({ unreadable: true, apple: null });
   expect((await change("apple", apple.key)).body).toMatchObject({ unreadable: false, apple: { keyId: apple.key.keyId } });
+});
+
+test("connected Apple webhooks survive restart and rotate across copies without exposing either secret", async () => {
+  const { apple, change } = await setup();
+  const { appId, webhookSecret: first } = apple.config;
+  const second = "replacement-signing-secret";
+  const set = (secrets: string[]) => change("apple-webhook", { appId, secrets });
+  expect((await change("apple", apple.key)).status).toBe(200);
+  const saved = await set([first]);
+  expect(saved.status).toBe(200);
+  await h.restart();
+  expect((await appleEvent(h.call, apple, "first")).status).toBe(202);
+  const other = h.at(await h.start());
+  expect((await set([first, second])).status).toBe(200);
+  for (const secret of [first, second]) {
+    expect((await appleEvent(other.call, apple, "rotation", secret)).status).toBe(202);
+  }
+  expect((await set(["short"])).status).toBe(422);
+  const rotated = await set([second]);
+  expect(rotated.status).toBe(200);
+  expect((await appleEvent(other.call, apple, "rotation", first)).status).toBe(401);
+  expect((await appleEvent(other.call, apple, "rotation", second)).status).toBe(202);
+  const stored = JSON.stringify(await h.sql("SELECT contents FROM connections"));
+  for (const secret of [first, second]) expect(saved.text + rotated.text + stored + h.logs.join("")).not.toContain(secret);
+  expect((await set([])).status).toBe(200);
+  expect((await appleEvent(other.call, apple, "off", second)).status).toBe(404);
 });

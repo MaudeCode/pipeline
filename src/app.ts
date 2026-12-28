@@ -19,8 +19,9 @@ import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
-import { madeStale, type Delivery, type SavedRelease } from "./webhook";
+import { FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateAppleWebhook, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { connectRelay } from "./relay";
+import { APPLE_PATH, WEBHOOK_PATH, webhookLimit, madeStale, type Delivery, type SavedRelease } from "./webhook";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
 /**
@@ -94,10 +95,6 @@ function signedInDocument(returnTo: string): string {
   const href = escapeHtml(returnTo);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${href}"><title>${TITLE}</title></head><body><a href="${href}">Continue</a></body></html>`;
 }
-/** Where the GitHub App sends its webhook deliveries. */
-export const WEBHOOK_PATH = "/webhooks/github";
-/** Run and job deliveries are a few kilobytes; GitHub's own cap is 25 MB. */
-const WEBHOOK_LIMIT_BYTES = 1024 * 1024;
 /** How often GitHub's list of deliveries is looked through for those that failed. */
 const DELIVERIES_EVERY_MS = 15 * 60_000;
 /** How long GitHub keeps a delivery in that list, and how many pages of 100 are read to get back to the last one seen. */
@@ -268,7 +265,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   if (config.cleanupToken) log.addSecret(config.cleanupToken);
   if (config.kanvil) log.addSecret(config.kanvil.token);
   log.addSecret(config.github.privateKey);
-  for (const app of config.apple) log.addSecret(app.webhookSecret);
+  log.addSecret(config.relay?.token);
   if (config.databaseUrl) {
     log.addSecret(config.databaseUrl);
     log.info("DATABASE_URL is set, so Postgres is used and any SQLite database in DATA_DIR is not");
@@ -300,6 +297,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     // Without a token that may create tickets, no shipment waits for one.
     config.apple = demoObserver ? [] : [...given.apple, ...connectedApps({ ...saved, ...(!config.cleanupToken && { tickets: {} }) }, trustedApps)
       .filter(app => !serverApp(app))];
+    for (const app of config.apple) for (const secret of app.webhookSecrets) log.addSecret(secret);
   }
   await applyConnections();
   const webhookSecret = (await store.getWebhook())?.secret;
@@ -1153,6 +1151,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
 
   /** Ends once the ticks under way have, and what deliveries made out of date is read again. */
   async function drain(): Promise<void> {
+    if (leaving) await relay?.drained;
     await Promise.allSettled(ticks);
     for (const key of settling.keys()) settled(key);
     await checking;
@@ -1373,7 +1372,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   /** The App was added to repositories or left some, so the run list across all of them covers others than it did. */
   async function installedChanged(): Promise<void> {
     github.invalidateInstalled();
-    await publish([{ resource: "runs" }, { resource: "installed", by: store.copy }]);
+    await store.record([{ resource: "runs" }, { resource: "installed", by: store.copy }]);
   }
 
   /** A stream outlives the request that authorized it, so changing a token, or any, ends its streams; a client that reconnects is judged anew. */
@@ -1484,11 +1483,15 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     work();
   }
 
-  /** Something changed in a repository. What is saved of it no longer stands, and is read again once it goes quiet. Give what it returns the revision pages were then told, for `seen`. */
-  async function markChanged(repository: string, changes: Change[]): Promise<(seen: string) => void> {
+  /** Detach older reads and persist the marks that survive a restart. */
+  async function markChanged(repository: string, changes: Change[]) {
     const kinds = SAVED_KINDS.filter((kind) => changes.some((c) => c.resource === kind));
     for (const kind of kinds) detach(kind, repository);
     await store.markSaved(source, kinds, repository, now());
+  }
+
+  /** Start the local reread only when the durable marks have committed. */
+  function scheduleReread(repository: string, changes: Change[]): (seen: string) => void {
     const key = repository.toLowerCase();
     const entry: Settling = settling.get(key) ?? { repository, changes: new Map(), since: performance.now() };
     settling.set(key, entry);
@@ -1503,7 +1506,9 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
 
   /** Anything may have changed in a repository. */
   async function markEverything(repository: string): Promise<void> {
-    await markChanged(repository, SAVED_KINDS.map((resource) => ({ resource, repository })));
+    const changes = SAVED_KINDS.map((resource) => ({ resource, repository }));
+    await markChanged(repository, changes);
+    scheduleReread(repository, changes);
   }
 
   /** A repository went quiet, or was heard of for long enough. */
@@ -1617,8 +1622,21 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
         if (appleFixed) throw new HttpError(409, { error: "The server's settings already track every app" });
         const apple = checked(validateAppleKey(body));
         await checkAppleKey({ ...apple, key: appleKey(apple.privateKey)! }, trustedApps.filter(a => !serverApp(a)), send, now, signal);
-        change = saved => ({ ...saved, apple });
+        change = saved => ({ ...saved, apple: { ...apple, webhooks: saved.apple?.issuerId === apple.issuerId ? saved.apple.webhooks : undefined } });
       }
+    } else if (what === "apple-webhook") {
+      const { appId, secrets } = checked(validateAppleWebhook(body));
+      const app = trustedApps.find(a => a.appId === appId);
+      if (!app) throw new HttpError(404, { error: "Unknown app" });
+      if (serverApp(app)) throw new HttpError(409, { error: "The server manages this app's webhook" });
+      change = saved => {
+        if (!saved.apple) throw new HttpError(409, { error: "Connect App Store Connect first" });
+        const { [appId]: _, ...webhooks } = saved.apple.webhooks ?? {};
+        const used = [...Object.values(webhooks).flat(), ...given.apple.flatMap(a => a.webhookSecrets)];
+        if (secrets.some(s => used.includes(s))) throw new ConnectionError("Use a different secret for each app", "secrets");
+        if (secrets.length) webhooks[appId] = secrets;
+        return { ...saved, apple: { ...saved.apple, webhooks } };
+      };
     } else if (what === "kanvil") {
       // Projects belong to the Kanvil they were chosen from.
       if (method === "DELETE") change = ({ kanvil: _, tickets: __, ...rest }) => rest;
@@ -1691,7 +1709,10 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       const failed = deliveries.filter((d) => !d.received);
       // Read to its end, the list holds all there was since a look no older than what GitHub keeps.
       const gap = reached === "limit" || (reached === "end" && found.at - (found.reachedAt ?? 0) >= DELIVERIES_KEPT_MS);
-      if (gap || failed.some((d) => madeStale(d.event, null, null, null).length)) await installedChanged();
+      if (gap || failed.some((d) => madeStale(d.event, null, null, null).length)) {
+        await installedChanged();
+        await publish();
+      }
       const about = await Promise.all([...new Set(failed.flatMap((d) => d.repositoryId ?? []))].map((id) => github.repositoryById(id)));
       const known = about.filter((r) => r !== null);
       found.failed = failed.length;
@@ -1710,68 +1731,99 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     if (found.failed) log.info("Found failed webhook deliveries", { failed: found.failed, repositories: missed });
   }
 
-  /** Check the exact bytes delivered, before decoding any field. */
-  async function signedBody(req: Request, secret: string, apple = false) {
-    const limit = apple ? 64 * 1024 : WEBHOOK_LIMIT_BYTES;
+  /** Check the exact bytes before decoding any field, including on a replay. */
+  async function signedBody(req: Request, secrets: string[], apple: boolean, expectedId?: string) {
+    const limit = webhookLimit(apple);
     if (Number(req.headers.get("content-length")) > limit) throw new HttpError(413, { error: "Payload too large" });
     const body = Buffer.from(await req.arrayBuffer());
     if (body.length > limit) throw new HttpError(413, { error: "Payload too large" });
-    const digest = createHmac("sha256", secret).update(body).digest("hex");
-    const expected = Buffer.from((apple ? "hmacsha256=" : "sha256=") + digest);
     const given = Buffer.from(req.headers.get(apple ? "x-apple-signature" : "x-hub-signature-256") ?? "");
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      log.warn("Webhook delivery rejected", { reason: "signature", delivery: req.headers.get("x-github-delivery") });
+    const valid = secrets.some(secret => {
+      const mac = createHmac("sha256", secret).update(body).digest("hex");
+      const expected = Buffer.from((apple ? "hmacsha256=" : "sha256=") + mac);
+      return given.length === expected.length && timingSafeEqual(given, expected);
+    });
+    if (!valid) {
+      log.warn("Webhook delivery rejected", { reason: "signature" });
       throw new HttpError(401, { error: "Invalid signature" });
     }
-    return body.toString();
-  }
-
-  async function appleDelivery(req: Request, appId: string) {
-    const app = config.apple.find(a => a.appId === appId);
-    if (!app) return json({ error: "Unknown app" }, 404);
-    const body = await signedBody(req, app.webhookSecret, true);
-    let data;
+    const digest = createHash("sha256").update(body).digest("hex");
+    const identity = apple ? digest : req.headers.get("x-github-delivery");
+    const id = identity && createHash("sha256").update(new URL(req.url).pathname + "\0" + identity).digest("hex");
+    if (expectedId !== undefined && id !== expectedId) throw new HttpError(400, { error: "Wrong delivery identity" });
+    let payload;
     try {
-      data = JSON.parse(body)?.data;
+      payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
     } catch {
-      return json({ error: "Invalid Apple event" }, 400);
+      throw new HttpError(400, { error: apple ? "Invalid Apple event" : "Payload is not JSON; set the webhook's content type to application/json" });
     }
-    if (!madeStale({ apple: data }, app.repository).length) return new Response(null, { status: 204 });
-    await store.wakeApple(app, createHash("sha256").update(body).digest("hex"));
-    return new Response(null, { status: 202 });
+    return { payload, digest, id };
   }
 
-  /**
-   * A webhook delivery from the GitHub App. A signed one is recorded, and what it makes out of date is read again, so a
-   * job starting or a run finishing is on open pages in moments and on the next page to open.
-   */
-  async function delivery(req: Request): Promise<Response> {
+  /** Both transports use the same receipt. Never commit it separately from the work it covers. */
+  async function acceptDelivery({ id, digest }: { id: string | null; digest: string }, apply: () => Promise<void>) {
+    return store.locked(async () => {
+      // Legacy direct callers without a GitHub delivery ID can still send distinct, identical events.
+      if (id) {
+        const state = await store.receiveWebhook(id, digest);
+        if (state === "conflict") throw new HttpError(409, { error: "Delivery body changed" });
+        if (state === "duplicate") return false;
+      }
+      await apply();
+      return true;
+    });
+  }
+
+  async function appleDelivery(req: Request, appId: string, expectedId?: string) {
+    // A signing change may have committed before this copy heard its notification.
+    const fixed = given.apple.find(a => a.appId === appId);
+    if (!fixed && !trustedApps.some(a => a.appId === appId && !serverApp(a))) return json({ error: "Unknown app" }, 404);
+    const saved = fixed ? null : await store.getConnections();
+    const app = fixed ?? (saved && connectedApps(unseal(saved, config.operatorToken) ?? {}, trustedApps)
+      .find(a => a.appId === appId));
+    if (!app || !app.webhookSecrets.length) return json({ error: "Unknown app" }, 404);
+    const signed = await signedBody(req, app.webhookSecrets, true, expectedId);
+    const wake = madeStale({ apple: signed.payload?.data }, app.repository).length > 0;
+    const fresh = await acceptDelivery(signed, async () => {
+      if (!fixed && await store.getConnections() !== saved) throw new HttpError(409, { error: "Connections changed, retry" });
+      if (wake) await store.wakeApple(app, signed.digest);
+    });
+    if (fresh && wake) await publish();
+    return new Response(null, { status: wake ? 202 : 204 });
+  }
+
+  async function delivery(req: Request, expectedId?: string): Promise<Response> {
     const hook = await store.getWebhook();
     if (!hook) return json({ error: "The webhook is not set up" }, 404);
-    const body = await signedBody(req, hook.secret);
-    let payload: Delivery;
-    try {
-      payload = JSON.parse(body);
-    } catch {
-      return json({ error: "Payload is not JSON; set the webhook's content type to application/json" }, 400);
-    }
+    const signed = await signedBody(req, [hook.secret], false, expectedId);
+    const payload: Delivery = signed.payload;
     const name = payload?.repository?.full_name;
     const repository = typeof name === "string" ? name : null;
     const event = req.headers.get("x-github-event") ?? "unknown";
-    const changes = madeStale(event, repository, payload, repository ? ((await store.savedRelease(source, repository)) as SavedRelease | null) : null);
-    let seen: ((revision: string) => void) | undefined;
-    if (repository) {
-      github.invalidateReads(repository);
-      if (changes.length) seen = await markChanged(repository, changes);
-      const run = changes.find((c) => c.id)?.id;
-      if (run) await queueRun(repository, run);
+    let changes: Change[] = [];
+    const fresh = await acceptDelivery(signed, async () => {
+      if ((await store.getWebhook())?.secret !== hook.secret) throw new HttpError(401, { error: "Invalid signature" });
+      changes = madeStale(event, repository, payload, repository ? ((await store.savedRelease(source, repository)) as SavedRelease | null) : null);
+      if (repository) {
+        github.invalidateReads(repository);
+        if (changes.length) await markChanged(repository, changes);
+      }
+      await store.recordDelivery(event, repository, now());
+      if (changes.some(c => c.resource === "installed")) await installedChanged();
+    });
+    if (fresh) {
+      const seen = repository && changes.length ? scheduleReread(repository, changes) : undefined;
+      const run = changes.find(c => c.id)?.id;
+      if (repository && run) await queueRun(repository, run);
+      await publish();
+      seen?.(revision());
     }
-    // Logged after the marks, so a request that arrives at the revision this makes gets nothing from before them.
-    await store.recordDelivery(event, repository, now());
-    if (changes.some((c) => c.resource === "installed")) await installedChanged();
-    await publish();
-    seen?.(revision());
     return new Response(null, { status: 204 });
+  }
+
+  function receive(req: Request, path: string, expectedId?: string) {
+    return path === WEBHOOK_PATH ? github.countAs("webhook", () => delivery(req, expectedId))
+      : appleDelivery(req, path.slice(APPLE_PATH.length), expectedId);
   }
 
   async function occurrenceResponse(occurrenceId: number, status = 200): Promise<Response> {
@@ -2499,7 +2551,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
 
     if (resource === "connections" && action === undefined) {
       operatorOnly(principal);
-      const change = method === "PUT" ? ["apple", "kanvil", "tickets"].includes(rawId!) : method === "DELETE" && ["apple", "kanvil"].includes(rawId!);
+      const change = method === "PUT" ? ["apple", "apple-webhook", "kanvil", "tickets"].includes(rawId!) : method === "DELETE" && ["apple", "kanvil"].includes(rawId!);
       const projects = method === "GET" && rawId === "projects";
       if (change || projects || (method === "GET" && rawId === undefined)) {
         try {
@@ -2686,8 +2738,7 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       headers.set("Location", "/");
       return new Response(null, { status: 303, headers });
     }
-    if (method === "POST" && path.startsWith("/webhooks/apple/")) return appleDelivery(req, path.slice("/webhooks/apple/".length));
-    if (method === "POST" && path === WEBHOOK_PATH) return github.countAs("webhook", () => delivery(req));
+    if (method === "POST" && (path === WEBHOOK_PATH || path.startsWith(APPLE_PATH))) return receive(req, path);
     const signedInPage = method === "GET" ? PAGES[path] : undefined;
     if (signedInPage) {
       // An API token can't load a page, only the operator can.
@@ -2786,6 +2837,8 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
   await store.listen((revision) => void publish([], revision).catch((err) => log.error("Reading the change log failed", { error: err })));
   await publish();
 
+  const relay = config.relay && connectRelay(config.relay, receive, log);
+
   async function fetch(req: Request, server?: PeerServer): Promise<Response> {
     const started = performance.now();
     const path = new URL(req.url).pathname;
@@ -2816,7 +2869,10 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
     /** Save connections without asking their services, as the demo world does. */
     connect,
     /** From here on `/readyz` says that this copy is stopping, while everything else is answered as before. */
-    leave: () => void (leaving = true),
+    leave() {
+      leaving = true;
+      relay?.leave();
+    },
     drain,
     store,
     /** What saved answers are kept under: the GitHub they came from. */
@@ -2826,7 +2882,9 @@ export async function createApp({ config, demoObserver, now = Date.now, deadline
       ended = stopping;
       for (const s of [...streams]) s.end();
     },
-    close() {
+    async close() {
+      relay?.leave();
+      await relay?.drained;
       for (const { timer } of settling.values()) clearTimeout(timer);
       return store.close();
     },

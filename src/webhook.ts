@@ -2,6 +2,10 @@ import { CI_WORKFLOW } from "./github";
 import type { Change } from "./store";
 import { parseVersion } from "./validation";
 
+export const WEBHOOK_PATH = "/webhooks/github";
+export const APPLE_PATH = "/webhooks/apple/";
+export const webhookLimit = (apple: boolean) => apple ? 64 * 1024 : 1024 * 1024;
+
 /** What Pipeline reads of a delivery. GitHub's own shapes, none of them relied on. */
 export type Delivery = {
   repository?: { full_name?: unknown; default_branch?: unknown };
