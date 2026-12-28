@@ -1,3 +1,4 @@
+import { relayPair } from "./relay-peer";
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { app, applePeer, appleEvent, type App } from "./apple-peer";
 import type { Archive } from "../src/builds";
@@ -429,4 +430,103 @@ test("release channels keep manual Apple builds distinct and withdraw availabili
   a.group = [];
   await h.tick();
   expect((await release()).channels[1]).toMatchObject({ available: false, badge: { label: "Unavailable" } });
+});
+
+test("Relay publishes one ordered public history across copies and verifies the public cache before readiness", async () => {
+  const p = app(REPOS[0], "100", "us");
+  Object.assign(p.config, { changelog: "xenon" });
+  p.version = "1.0.0";
+  p.live = "";
+  p.group = [];
+  const { env, fetchApple } = applePeer([p], () => h.clock.now());
+  h = await harness({ env, fetch: fetchApple as typeof fetch });
+  await h.tick();
+  await edition(p, "1", 0, [launch], { variant: "internalOnly" });
+  await edition(p, "2", 1, [fix]);
+  let cache = '"stale"';
+  const reads: string[] = [];
+  const send = Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url) !== "https://gateway.example/changelog/v1/xenon") return fetchApple(url, init);
+    const headers = new Headers(init?.headers);
+    if (headers.has("authorization") || init?.redirect !== "error") return new Response(null, { status: 403 });
+    reads.push(cache);
+    return new Response(null, { status: headers.get("if-none-match") === cache ? 304 : 200, headers: { etag: cache } });
+  }, { preconnect: fetch.preconnect });
+  const { a, b, copies, close } = await relayPair(h, send);
+  const state = async () => (await h.sql("SELECT revision, verified FROM relay_changelogs WHERE app = 'xenon'"))[0];
+  const publication = async (gateway: typeof a, replica: number, revision: number) => {
+    const { command, socket } = await gateway.read(replica);
+    const direct = await h.call("GET", "/changelog/v1/xenon", undefined, { authorization: "" });
+    const etag = direct.headers.get("etag")!;
+    expect(command).toEqual({ v: 1, type: "publish", app: "xenon", revision, etag, body: Buffer.from(direct.text).toString("base64") });
+    const receipt = { revision, etag };
+    const reply = (type = "published", cursor = receipt) => socket.send(JSON.stringify({ v: 1, type, ...cursor }));
+    return { ...receipt, reply, socket, selected: direct.body.versions[0] };
+  };
+  async function connected(revision = 0, etag: string | null = null) {
+    const socket = await a.open(0, revision, etag);
+    // A correlated reply proves Pipeline has processed ready before the next tick.
+    const id = crypto.randomUUID();
+    socket.send(JSON.stringify({ v: 1, type: "request", id, op: "snapshot", body: "", headers: {} }));
+    expect((await a.read(0)).command).toMatchObject({ type: "response", id, status: 401 });
+  }
+  try {
+    if (!POSTGRES) await h.restart(); // SQLite assigns the observer lease to the last opener.
+    await connected();
+    await copies[0]!.tick();
+    expect(await state()).toBeUndefined();
+    p.group = ["new"];
+    p.builds[1]!.external = "IN_BETA_TESTING";
+    await refresh(p);
+    const publishing = copies[0]!.tick();
+    const first = await publication(a, 0, 1);
+    await b.open(1);
+    const concurrent = await publication(b, 1, 1);
+    expect(first.selected).toMatchObject({ active: true, channel: "beta" });
+    expect(first.selected.notes.map((n: any) => n.text)).toEqual([fix.summary, launch.summary]);
+    first.reply();
+    await publishing;
+    expect(reads).toContain('"stale"');
+    expect(await state()).toEqual({ revision: 1, verified: 0 });
+    cache = first.etag;
+    await copies[0]!.tick();
+    expect(await state()).toEqual({ revision: 1, verified: 1 });
+
+    p.builds[1]!.expired = true;
+    await refresh(p);
+    const expiring = copies[0]!.tick();
+    const expired = await publication(a, 0, 2);
+    expect(expired.selected).toEqual({ ...first.selected, active: false });
+    cache = expired.etag;
+    expired.reply();
+    concurrent.reply("stale", { revision: 2, etag: cache });
+    await expiring;
+    expect(await state()).toEqual({ revision: 2, verified: 1 });
+
+    p.selected = "new";
+    p.live = p.version;
+    await refresh(p);
+    const promoting = copies[0]!.tick();
+    const store = await publication(a, 0, 3);
+    expect(store.selected).toMatchObject({ channel: "store", notes: first.selected.notes,
+      history: [first.selected.history[0], expect.objectContaining({ channel: "store" })] });
+    store.socket.terminate();
+    await promoting;
+    expect(await state()).toEqual({ revision: 3, verified: 0 });
+    await a.open(0, 2, expired.etag);
+    const retry = await publication(a, 0, 3);
+    cache = retry.etag;
+    retry.reply();
+    await copies[0]!.tick();
+    expect(await state()).toEqual({ revision: 3, verified: 1 });
+
+    // A restored gateway can report the correct cursor before its public hostname serves that response.
+    cache = expired.etag;
+    retry.socket.terminate();
+    await connected(3, retry.etag);
+    await copies[0]!.tick();
+    expect(await state()).toEqual({ revision: 3, verified: 0 });
+  } finally {
+    await close();
+  }
 });

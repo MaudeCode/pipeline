@@ -30,7 +30,7 @@ export type Config = {
   kanvil: { url: string; token: string } | null;
   /** Pocket ID (or any OIDC provider) sign-in; null when OIDC_ISSUER_URL is unset. */
   oidc: OidcConfig | null;
-  relay: { host: string; token: string; ca: string; ports: [number, number] } | null;
+  relay: { host: string; publicUrl?: string; token: string; ca: string; ports: [number, number] } | null;
   apple: AppleApp[];
   builds: { audience: string; apps: BuildApp[] } | null;
   github: {
@@ -184,11 +184,16 @@ function loadRelay(env: Env, errors: string[]): Config["relay"] {
   const host = env.RELAY_HOST?.trim();
   const token = secret(env, "RELAY_TOKEN");
   const ca = secret(env, "RELAY_CA");
-  if (host === undefined && token === undefined && ca === undefined) return null;
+  const raw = env.RELAY_PUBLIC_URL?.trim();
+  if (host === undefined && token === undefined && ca === undefined && raw === undefined) return null;
+  const url = parseUrl(raw);
+  if (raw !== undefined && (!url || !isSecureOrLoopback(url) || url.href !== url.origin + "/")) {
+    errors.push("RELAY_PUBLIC_URL must be an HTTPS origin without a path or credentials");
+  }
   try {
     if (!host || host.length > 253 || !host.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)) ||
         !token || !/^[!-~]{32,256}$/.test(token) || !ca || !new X509Certificate(ca).ca) throw new Error();
-    return { host, token, ca, ports: [11443, 12443] };
+    return { host, publicUrl: url?.origin, token, ca, ports: [11443, 12443] };
   } catch {
     errors.push("Relay requires RELAY_HOST (DNS name only), RELAY_TOKEN and RELAY_CA (private root certificate)");
     return null;
