@@ -25,7 +25,7 @@ if (config.fakeGitHub) {
 
 let app: App;
 try {
-  app = await createApp({ config, log, demoObserver: fake ? demoObserver : undefined, fetch: fake && demoPeer(fake) });
+  app = await createApp({ config, log, demoRelay: fake?.relayQuery, demoObserver: fake ? demoObserver : undefined, fetch: fake && demoPeer(fake) });
 } catch (err) {
   if (!config.databaseUrl) throw err;
   // Never the URL, which holds the password.

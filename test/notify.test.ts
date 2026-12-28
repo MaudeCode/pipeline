@@ -256,3 +256,24 @@ describe("Cowtail configuration", () => {
     expect(loadConfig({ ...base, COWTAIL_URL: COWTAIL.COWTAIL_URL, COWTAIL_TOKEN_FILE: file }).cowtail?.token).toBe(COWTAIL.COWTAIL_TOKEN);
   });
 });
+
+test("Relay incidents persist across repeated checks and recover only from a fresh snapshot", async () => {
+  const posts: any[] = [];
+  h = await harness({ demo: true, env: COWTAIL, fetch: (async (_url, init) => {
+    const item = JSON.parse(String(init?.body));
+    if (item.dedupeKey?.startsWith("pipeline:relay:")) posts.push(item);
+    return Response.json({});
+  }) as typeof fetch });
+  await h.tick();
+  expect(posts.map(p => p.kind)).toEqual(["failure", "failure", "failure", "failure"]);
+  h.fake.relay.state = "offline";
+  await h.tick();
+  await h.restart();
+  await h.tick();
+  expect(posts).toHaveLength(4);
+  h.fake.relay.state = "healthy";
+  await h.tick();
+  await h.tick();
+  expect(posts.slice(4).map(p => p.kind)).toEqual(["fyi", "fyi", "fyi", "fyi"]);
+  expect(new Set(posts.map(p => p.dedupeKey)).size).toBe(8);
+});

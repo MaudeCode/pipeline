@@ -7,6 +7,11 @@
       <button type="button" id="new-secret" class="icon" aria-label="New secret" title="New secret" hidden><svg aria-hidden="true"><use href="/icons.svg#rotate-ccw"></use></svg></button>
     </div>
     <p id="status" role="status" aria-live="polite"></p>
+    <section id="w-relay" hidden>
+      <div class="block-head"><h3>Relay</h3><span class="toolbar" id="relay-tools"></span></div>
+      <div id="relay-stats"></div>
+      <div id="relay-failures"></div>
+    </section>
     <div id="webhook-off" class="empty" hidden>
       <p>No webhook yet</p>
       <button type="button" class="primary icon" data-new-secret aria-label="Make a secret" title="Make a secret"><svg aria-hidden="true"><use href="/icons.svg#plus"></use></svg></button>

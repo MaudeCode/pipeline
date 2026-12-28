@@ -94,6 +94,29 @@ export const PROMOTE_PRODUCTION = deploys("Promote Production", "promote-product
  * by FAKE_GITHUB=1 demo mode. Never contacts GitHub.
  */
 export class FakeGitHub {
+  readonly relay = { extraFailures: 0, state: "degraded" as "degraded" | "healthy" | "offline" | "stale" | "empty" };
+  readonly relayQuery: import("./relay").RelayQuery = async (copy, command) => {
+    if (this.latencyMs) await Bun.sleep(this.latencyMs);
+    const { state } = this.relay;
+    if (state === "offline" || state === "stale" || (state === "degraded" && copy === 1)) return state === "stale" ? state : "offline";
+    const id = createHash("sha256").update("demo-delivery").digest("hex");
+    const source = DEMO_REPOSITORIES[1]!;
+    const failed = state === "degraded" && (!command.scope || command.scope.repository === source);
+    const ids = failed ? [...Array.from({ length: this.relay.extraFailures }, (_, i) =>
+      createHash("sha256").update("demo-failure-" + i).digest("hex")), id].sort() : [];
+    if (command.type === "replay") {
+      const queued = ids.includes(command.id) && command.generation === 0;
+      if (queued) this.relay.state = "healthy";
+      return { v: 1, id: command.id, type: queued ? "queued" : "stale" };
+    }
+    const page = ids.filter(value => !command.after || command.after < value);
+    return { v: 1, type: "health", peers: ["peer-a", "peer-b"], depth: failed ? ids.length + 2 : 0, failed: ids.length,
+      oldest: failed ? this.now() - 600_000 : null, retrying: failed ? 1 : 0,
+      lastSuccess: state === "empty" || (command.scope && command.scope.repository !== source) ? null : this.now() - 60_000,
+      pressure: failed && !command.scope, more: page.length > 50,
+      failures: page.slice(0, 50).map(id => ({ id, generation: 0, source, reason: "refused" })) };
+  };
+
   readonly appId = "12345";
   // Every fixture models the same App. Share only its immutable signing material,
   // generated on first use, and keep installation tokens and requests per server.

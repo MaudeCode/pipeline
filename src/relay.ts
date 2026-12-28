@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { FULL_SHA } from "./validation";
+import { FULL_SHA, relayId } from "./validation";
 import { UUID, type Config } from "./config";
 import type { Logger } from "./log";
 import { APPLE_PATH, WEBHOOK_PATH, webhookLimit } from "./webhook";
@@ -94,13 +94,17 @@ type Live = { respond: Respond; peers: Set<CachePeer>; refresh: () => Promise<vo
 
 const jitter = (ms: number) => Math.round(ms * (0.5 + Math.random() / 2));
 
-/** An exchange has one reply and a deadline independent of the heartbeat. Never reuse a disconnected lease. */
-async function session(config: Relay, port: number, receive: Receive, stop: AbortSignal, healthy: () => void, live?: Live) {
-  const socket = new Client(`wss://${config.host}:${port}/v1/pipeline`, {
+function openRelay(config: Relay, port: number) {
+  return new Client(`wss://${config.host}:${port}/v1/pipeline`, {
     headers: { Authorization: "Bearer " + config.token },
     tls: { ca: config.ca, serverName: config.host, rejectUnauthorized: true },
     perMessageDeflate: false,
   });
+}
+
+/** An exchange has one reply and a deadline independent of the heartbeat. Never reuse a disconnected lease. */
+async function session(config: Relay, port: number, receive: Receive, stop: AbortSignal, healthy: () => void, live?: Live) {
+  const socket = openRelay(config, port);
   const opened = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   const requests = new Map<string, Promise<void>>();
@@ -190,7 +194,7 @@ async function session(config: Relay, port: number, receive: Receive, stop: Abor
         continue;
       }
       if (!fields(item, ["v", "type", "id", "lease", "provider", "route", "headers", "body"]) || item.type !== "delivery" ||
-          typeof item.id !== "string" || !/^[0-9a-f]{64}$/.test(item.id) ||
+          !relayId(item.id) ||
           typeof item.lease !== "string" || !UUID.test(item.lease)) throw new Error();
       const { id, lease } = item;
       processing = true;
@@ -251,4 +255,98 @@ export function connectRelay(config: Relay, receive: Receive, respond: Respond, 
   }
   const drained = Promise.all(config.ports.flatMap(port => [listen(port), listen(port, live)])).then(() => pending);
   return { refresh, leave: () => controller.abort(), drained };
+}
+
+export type RelayScope = { repository: string; appId: string | null } | null;
+export type RelayCommand = { scope: RelayScope } & (
+  { type: "health"; after: string | null } | { type: "replay"; id: string; generation: number }
+);
+export type RelayQuery = (copy: number, command: RelayCommand) => Promise<unknown>;
+
+/** A separate, bounded exchange. A stuck delivery must never silence monitoring. */
+export function diagnostics(config: Relay): RelayQuery {
+  return (copy, command) => new Promise((resolve) => {
+    const socket = openRelay(config, config.ports[copy]!);
+    let opened = false;
+    let finished = false;
+    const finish = (answer?: unknown) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve(answer ?? (opened ? "stale" : "offline"));
+      socket.terminate();
+    };
+    const timer = setTimeout(() => finish(), 4000);
+    socket.addEventListener("open", () => {
+      opened = true;
+      socket.send(JSON.stringify({ v: 1, ...command }));
+    });
+    socket.addEventListener("message", ({ data }) => {
+      try {
+        if (typeof data === "string" && Buffer.byteLength(data) <= 32 * 1024) {
+          const answer = JSON.parse(data);
+          if (answer && typeof answer === "object") return finish(answer);
+        }
+      } catch { /* Never report the raw reply. */ }
+      finish();
+    });
+    socket.addEventListener("error", () => finish());
+    socket.addEventListener("close", () => finish());
+  });
+}
+
+const natural = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0;
+const timestamp = (n: unknown): n is number | null => n === null || (natural(n) && n < 8.64e15);
+const peerNames = ["peer-a", "peer-b"] as const;
+
+/** Explicitly allowlist every field before presenting even an authenticated peer's response. */
+function snapshot(answer: unknown, scope: RelayScope) {
+  if (!fields(answer, ["v", "type", "peers", "depth", "oldest", "retrying", "failed", "lastSuccess", "pressure", "failures", "more"]) ||
+      answer.v !== 1 || answer.type !== "health") return null;
+  const { peers, depth, oldest, retrying, failed, lastSuccess, pressure, failures, more } = answer;
+  if (!Array.isArray(peers) || peers.length !== new Set(peers).size || !peers.every(p => peerNames.includes(p)) ||
+      !natural(depth) || !natural(retrying) || !natural(failed) || failed + retrying > depth ||
+      !timestamp(oldest) || !timestamp(lastSuccess) || typeof pressure !== "boolean" || typeof more !== "boolean" ||
+      !Array.isArray(failures) || failures.length > 50 || failures.length > failed) return null;
+  const rows = [];
+  for (const row of failures) {
+    if (!fields(row, ["id", "generation", "source", "reason"])) return null;
+    const { id, generation, source, reason } = row;
+    if (!relayId(id) || !natural(generation) ||
+        (reason !== "expired" && reason !== "refused") ||
+        (source !== null && (typeof source !== "string" || !/^(apple:[0-9]{1,32}|[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100})$/.test(source))) ||
+        (scope && source !== scope.repository.toLowerCase() && (!scope.appId || source !== "apple:" + scope.appId))) return null;
+    rows.push({ deliveryId: id, generation, source, reason });
+  }
+  return { peers, queue: { depth, oldest, retrying, failed, lastSuccess,
+    pressure: !scope && pressure, failures: rows, more } };
+}
+
+export async function relayHealth(query: RelayQuery, scope: RelayScope, after: string | null = null) {
+  const reads = await Promise.all([0, 1].map(async copy => {
+    const answer = await query(copy, { type: "health", scope, after }).catch(() => "offline");
+    const data = snapshot(answer, scope);
+    return { data, state: data ? "online" : answer === "offline" ? "offline" : "stale" };
+  }));
+  // Both listeners see one database. Never add their counts or splice two pages together.
+  const queue = reads.find(read => read.data)?.data?.queue ?? null;
+  const copies = reads.map(({ data, state }, i) => ({
+    name: i === 0 ? "Relay A" : "Relay B", state,
+    peers: peerNames.map(name => ({ name, connected: data ? data.peers.includes(name) : null })),
+  }));
+  const connected = copies.flatMap(c => c.peers).filter(p => p.connected).length;
+  const state = !queue ? copies.some(c => c.state === "stale") ? "stale" : "offline" :
+    connected === 4 ? "healthy" : connected ? "degraded" : "disconnected";
+  return { state, copies, queue } as const;
+}
+
+export async function replay(query: RelayQuery, scope: RelayScope, id: string, generation: number) {
+  for (const copy of [0, 1]) {
+    const answer = await query(copy, { type: "replay", scope, id, generation }).catch(() => "unknown");
+    if (answer === "offline") continue; // No upgrade, so nothing was sent.
+    if (fields(answer, ["v", "type", "id"]) && answer.v === 1 && answer.id === id &&
+        (answer.type === "queued" || answer.type === "stale")) return answer.type;
+    return "unknown";
+  }
+  return "offline";
 }

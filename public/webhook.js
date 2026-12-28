@@ -2,9 +2,10 @@
 // The GitHub App's webhook: whether it is working, the URL and secret to give the App, the events it sends, its last
 // delivery and the last look for ones that were missed. A delivery tells every open page to read GitHub again, so a
 // job starting or a release finishing shows at once.
+import { listFilters } from "./ui/filters.js";
 import { confirmAction } from "./ui/confirm.js";
 import { block, factList, hero } from "./ui/detail.js";
-import { api, start } from "./lib/api.js";
+import { api, following, start } from "./lib/api.js";
 import { $, badge, bone, button, copyValue, el, externalLink, relativeEl, show } from "./ui/elements.js";
 import { notify } from "./ui/notify.js";
 import { repositoryLink } from "./ui/repositories.js";
@@ -106,13 +107,123 @@ async function turnOff() {
 }
 
 // A delivery says nothing of what the App is subscribed to; someone coming back from its settings may have changed that.
-const first = start(async (changes) => {
+const first = start(following(async (changes) => {
+  if (changes?.every(c => c.resource === "poll")) {
+    await refreshRelay?.(undefined, true);
+    return !!refreshRelay;
+  }
   webhook = await api("GET", "/api/webhook");
   render();
-  if (!changes) await checkEvents();
-});
+  if (!changes) await Promise.all([checkEvents(), refreshRelay?.()]);
+  return !!refreshRelay;
+}, () => !!refreshRelay));
+const refreshRelay = first.relay ? relayPanel() : null;
 webhook = first.webhook;
 render();
 void checkEvents();
 $("turn-off").addEventListener("click", () => void turnOff().catch((err) => notify(err.message, true)));
 for (const b of document.querySelectorAll("#new-secret, [data-new-secret]")) b.addEventListener("click", () => void newSecret().catch((err) => notify(err.message, true)));
+
+/** @typedef {NonNullable<ReturnType<typeof import("../src/projection").relayView>["queue"]>} Queue */
+function relayPanel() {
+  const root = $("w-relay");
+  root.hidden = false;
+  const stats = $("relay-stats");
+  const list = $("relay-failures");
+  const tools = $("relay-tools");
+  /** @type {Queue["failures"]} */
+  let failures = [];
+  let more = false;
+  let pages = 1;
+  let loading = false;
+  let revision = 0;
+  const filters = listFilters({
+    name: "relay", label: "Filter failed deliveries", mount: tools,
+    fields: [
+      { key: "source", kind: "select", label: "Repository or app", any: "All sources" },
+      { key: "q", kind: "search", label: "Search", placeholder: "Delivery ID or reason" },
+    ],
+    onChange: draw,
+  });
+  tools.prepend(button("Refresh Relay", "refresh-cw", () => load()));
+  stats.append(bone("w1"));
+
+  function draw() {
+    const rows = el("ol", undefined, "rows");
+    for (const { deliveryId, generation, source, reason } of failures) {
+      if (filters.values.source && filters.values.source !== source) continue;
+      if (!filters.matches([deliveryId, source, reason].join(" "))) continue;
+      const row = el("li");
+      const label = el("span");
+      label.append(source?.includes("/") ? repositoryLink(source) : source ?? "Unknown source", " · ", el("code", deliveryId.slice(0, 12)), el("span", reason, "sub"));
+      const action = el("span");
+      action.append(button("Replay delivery " + deliveryId, "rotate-ccw", async () => {
+        if (!await confirmAction({ title: "Replay delivery?", action: "Replay", body: "Relay will retry the original signed webhook.",
+          facts: [["Source", [source ?? "Unknown"]], ["Delivery", [el("code", deliveryId)]]] })) return;
+        try {
+          await api("POST", "/api/relay/replay", { deliveryId, generation });
+          notify("Delivery queued");
+        } finally {
+          await load();
+        }
+      }));
+      row.append(label, action);
+      rows.append(row);
+    }
+    show(list, [failures, filters.values, more], () => [
+      rows.childElementCount ? rows : el("p", failures.length ? "No matching deliveries" : "No failed deliveries", "sub"),
+      ...(more ? [button("Load more failures", "chevrons-down", () => load(failures.at(-1)?.deliveryId))] : []),
+    ]);
+  }
+
+  /** @param {string} [after] */
+  async function load(after, poll = false) {
+    if (poll && loading) return;
+    loading = true;
+    const reading = ++revision;
+    try {
+      /** @type {ReturnType<typeof import("../src/projection").relayView>} */
+      const health = await api("GET", "/api/relay" + (after ? "?after=" + after : ""));
+      if (reading !== revision) return;
+      // Refresh the whole range the operator opened. Publish once, after the last page.
+      let { queue } = health;
+      let loaded = after ? pages + 1 : 1;
+      while (!after && queue?.more && loaded < pages) {
+        const cursor = queue.failures.at(-1)?.deliveryId;
+        if (!cursor) throw new Error("Missing Relay cursor");
+        /** @type {typeof health} */
+        const next = await api("GET", "/api/relay?after=" + cursor);
+        if (reading !== revision) return;
+        if (!next.queue) throw new Error("Relay read interrupted");
+        queue = { ...next.queue, failures: queue.failures.concat(next.queue.failures) };
+        loaded++;
+      }
+      const { fact, facts } = factList();
+      fact("Connection", [badge(health.badge)]);
+      for (const copy of health.copies) {
+        fact(copy.name, copy.state === "online" ? copy.peers.flatMap(peer => peer.badge ? [badge(peer.badge)] : []) : [badge(copy.badge)]);
+      }
+      if (queue) {
+        fact("Queue", [queue.depth + " outstanding", el("span", queue.retrying + " retrying · " + queue.failed + " failed", "sub")]);
+        if (queue.storage) fact("Storage", [badge(queue.storage)]);
+        fact("Oldest", [queue.oldest ? relativeEl(queue.oldest) : queue.depth ? "Unknown" : "No backlog"]);
+        fact("Last success", [queue.lastSuccess ? relativeEl(queue.lastSuccess) : "None yet"]);
+      }
+      show(stats, [health.copies, health.state, queue], () => [facts]);
+      list.hidden = !queue;
+      failures = after && queue ? failures.concat(queue.failures) : queue?.failures ?? [];
+      if (queue) pages = loaded;
+      more = !!queue?.more;
+      filters.setOptions("source", [...new Set(failures.map(f => f.source).filter(s => s !== null))].sort().map(value => ({ value, label: value })));
+      draw();
+    } catch {
+      if (reading !== revision) return;
+      show(stats, "error", () => [el("p", "Relay status is stale. Refresh to try again.", "muted")]);
+      list.hidden = true;
+    } finally {
+      if (reading === revision) loading = false;
+    }
+  }
+  void load();
+  return load;
+}

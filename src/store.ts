@@ -35,8 +35,8 @@ export type ScheduleRow = ScheduleFields & {
 
 /** What a permission reaches: nothing, the schedules this token created, or every schedule in its repositories. */
 export type Scope = "none" | "own" | "all";
-export type Permissions = { read: Scope; create: boolean; edit: Scope; pause: Scope; trigger: Scope; delete: Scope; attempts: Scope; runs: boolean; release: boolean; flagOwner: boolean };
-export const NO_PERMISSIONS: Permissions = { read: "none", create: false, edit: "none", pause: "none", trigger: "none", delete: "none", attempts: "none", runs: false, release: false, flagOwner: false };
+export type Permissions = { read: Scope; create: boolean; edit: Scope; pause: Scope; trigger: Scope; delete: Scope; attempts: Scope; runs: boolean; release: boolean; flagOwner: boolean; relay: boolean };
+export const NO_PERMISSIONS: Permissions = { read: "none", create: false, edit: "none", pause: "none", trigger: "none", delete: "none", attempts: "none", runs: false, release: false, flagOwner: false, relay: false };
 
 export const LIMIT_KEYS = ["minIntervalMinutes", "maxSchedules", "triggerCooldownMinutes"] as const;
 /** What the operator set for one token. An absent key means unlimited. */
@@ -356,6 +356,12 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
   `CREATE TABLE IF NOT EXISTS relay_changelogs (
      app TEXT PRIMARY KEY, scope TEXT NOT NULL, revision BIGINT NOT NULL, etag TEXT NOT NULL, verified BIGINT NOT NULL
    );`,
+  `CREATE TABLE IF NOT EXISTS relay_replays (
+    request TEXT PRIMARY KEY, delivery TEXT NOT NULL, generation BIGINT NOT NULL, actor TEXT NOT NULL, at BIGINT NOT NULL, result TEXT NOT NULL
+  );`,
+  `CREATE TABLE IF NOT EXISTS relay_incidents (
+    name TEXT PRIMARY KEY, event TEXT NOT NULL, active BIGINT NOT NULL, sent BIGINT NOT NULL
+  );`,
 ];
 
 /** The number of migrations a database this release has opened has had. */
@@ -1029,6 +1035,7 @@ export class Store {
 
   /** Drop the sessions and sign-ins that have expired. */
   async dropExpired(now: number): Promise<void> {
+    await this.run("DELETE FROM relay_replays WHERE at < ?", now - 30 * 86400_000);
     await this.run("DELETE FROM sessions WHERE expires_at <= ?", now);
     await this.run("DELETE FROM sign_ins WHERE expires_at <= ?", now);
   }
@@ -1282,6 +1289,34 @@ export class Store {
   async claimPatchCheck(before: number, now: number): Promise<{ repository: string; days: number } | null> {
     return await this.get(`UPDATE release_repositories SET patch_checked_at = ? WHERE repository = (SELECT MIN(repository) FROM release_repositories
       WHERE patch_after_days IS NOT NULL AND (patch_checked_at IS NULL OR patch_checked_at <= ?)) RETURNING repository, patch_after_days AS days`, now, before) as { repository: string; days: number } | null;
+  }
+
+  /** Record the attempt before sending it. A crash leaves the outcome unknown. */
+  async beginReplay(delivery: string, generation: number, actor: string, at: number) {
+    const request = randomUUID();
+    await this.run("INSERT INTO relay_replays VALUES (?, ?, ?, ?, ?, 'unknown')", request, delivery, generation, actor, at);
+    return request;
+  }
+
+  async finishReplay(request: string, result: string) {
+    await this.run("UPDATE relay_replays SET result = ? WHERE request = ?", result, request);
+  }
+
+  /** Persist transitions and reuse the event key until Cowtail accepts it, even after leader changes. */
+  async relayIncident(name: string, active: boolean) {
+    return this.locked(async () => {
+      const previous = await this.get("SELECT event, active, sent FROM relay_incidents WHERE name = ?", name);
+      if (!previous && !active) return null;
+      if (previous && !!previous.active === active) return previous.sent ? null : previous.event as string;
+      const event = randomUUID();
+      await this.run(`INSERT INTO relay_incidents VALUES (?, ?, ?, 0)
+        ON CONFLICT(name) DO UPDATE SET event=excluded.event, active=excluded.active, sent=0`, name, event, Number(active));
+      return event;
+    });
+  }
+
+  async sentRelayIncident(event: string) {
+    await this.run("UPDATE relay_incidents SET sent = 1 WHERE event = ?", event);
   }
 
   /** The webhook's secret, its last delivery and the last catch-up; null while it is off. */
