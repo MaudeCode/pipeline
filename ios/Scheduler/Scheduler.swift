@@ -128,10 +128,17 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     }
 
     private func showLogin() {
+        let wasSignedIn = rail != nil
         position = nil
         restoring = nil
         rail = nil
         restorablePaths.removeAll()
+        if wasSignedIn {
+            WKWebsiteDataStore.default().removeData(
+                ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeLocalStorage],
+                modifiedSince: .distantPast
+            ) {}
+        }
         updateFilterSheet(nil)
         setViewControllers([page()], animated: false)
         setTabBarHidden(true, animated: false)

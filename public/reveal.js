@@ -43,9 +43,12 @@ addEventListener("DOMContentLoaded", () => {
   });
 });
 
-// A fresh sign-in starts with fresh tab positions in the native shell.
+// A fresh sign-in starts with fresh tab positions in the native shell and no cached repository data.
 addEventListener("DOMContentLoaded", () => {
   if (!document.body.classList.contains("login-page")) return;
+  try {
+    for (const key of ["runs.view", "releases.views", "repositories"]) localStorage.removeItem(key);
+  } catch {}
   Promise.resolve()
     .then(() => /** @type {Promise<typeof import("./lib/duo.js")>} */ (import(new URL("./lib/duo.js", revealBase).href)))
     .then(({ REVEAL_KEYS }) => {

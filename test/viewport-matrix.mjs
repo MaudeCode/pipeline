@@ -321,7 +321,8 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
     if (path === "/webhook") {
       // The URL and secret to give GitHub, each with its copy button, whole on the narrowest screen.
       assert.equal(await page.locator("#w-hero .sub a").getAttribute("href"), "/runs?repository=example-org%2Fweb", `${engine} ${width}: the last delivery links its repository`);
-      assert.equal(await page.locator("#w-facts .copy-field button").count(), 2, `${engine} ${width}: the URL and the secret can be copied`);
+      assert.equal(await page.locator('#w-facts .copy-field button[aria-label^="Copy "]').count(), 2, `${engine} ${width}: the URL and the secret can be copied`);
+      assert.equal(await page.locator('#w-facts .copy-field button[aria-label="Show secret"]').count(), 1, `${engine} ${width}: the secret has a reveal toggle`);
       assert(await page.locator("#w-facts .copy-field").evaluateAll(fields => fields.every(f => f.getBoundingClientRect().right <= innerWidth)), `${engine} ${width}: a copy field runs off the screen`);
       assert(await page.locator("#w-facts .copy-field input").evaluateAll(inputs => inputs.every(el => parseFloat(getComputedStyle(el).fontSize) >= 16)), `${engine} ${width}: copy-field mono inputs must be at least 16 px on touch`);
       const subnav = await box(page.locator(".page > .subnav"));

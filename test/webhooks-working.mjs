@@ -41,6 +41,13 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
     await loop();
     await page.goto(`${origin}/webhook`);
     await says("events-missing", "Events missing", "1 failed delivery. What it was about was read again.");
+    const secretInput = page.locator('#w-facts input[aria-label="Secret"]');
+    assert.equal(await secretInput.getAttribute("type"), "password", "webhook secret renders masked by default");
+    assert.equal(await secretInput.inputValue(), (await h.app.store.getWebhook())?.secret ?? "", "masked secret input holds the real secret");
+    await page.getByRole("button", { name: "Show secret" }).click();
+    assert.equal(await secretInput.getAttribute("type"), "text", "Show secret reveals the webhook secret");
+    await page.getByRole("button", { name: "Hide secret" }).click();
+    assert.equal(await secretInput.getAttribute("type"), "password", "Hide secret masks the webhook secret again");
     h.fake.allEventsAt = 0;
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // back from the App's settings
     await says("working", "Working", "1 failed delivery");
@@ -120,6 +127,38 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
     await says("unheard", "No delivery yet", null);
     await deliver(h, (await h.app.store.getWebhook())?.secret ?? "", "ping", {});
     await says("catching-up", "Catching up", null);
+
+    // Signing out clears cached private repository data while keeping layout preferences.
+    await page.evaluate(() => {
+      localStorage.setItem("side", "rail");
+      localStorage.setItem("list.width", "320");
+      localStorage.setItem("repositories", JSON.stringify({ build: "0.0.0-dev", answer: ["example-org/api"] }));
+      if (!localStorage.getItem("runs.view")) localStorage.setItem("runs.view", JSON.stringify({ build: "0.0.0-dev", answer: { runs: [] } }));
+      if (!localStorage.getItem("releases.views")) localStorage.setItem("releases.views", JSON.stringify({ build: "0.0.0-dev", answer: {} }));
+    });
+    const beforeLogout = await page.evaluate(() => ({
+      runs: localStorage.getItem("runs.view"),
+      releases: localStorage.getItem("releases.views"),
+      repositories: localStorage.getItem("repositories"),
+    }));
+    assert(beforeLogout.runs && beforeLogout.releases && beforeLogout.repositories, "cached repo keys exist before sign-out");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await Promise.all([
+      page.waitForURL(`${origin}/`, { waitUntil: "load" }),
+      page.locator('aside.side form[action="/logout"] button').click(),
+    ]);
+    await page.locator('form[action="/login"]').waitFor();
+    assert.deepEqual(
+      await page.evaluate(() => ({
+        runs: localStorage.getItem("runs.view"),
+        releases: localStorage.getItem("releases.views"),
+        repositories: localStorage.getItem("repositories"),
+        side: localStorage.getItem("side"),
+        listWidth: localStorage.getItem("list.width"),
+      })),
+      { runs: null, releases: null, repositories: null, side: "rail", listWidth: "320" },
+      "sign-out purges private cached data while preserving layout preferences",
+    );
   } finally {
     await context.close();
     server.stop(true);

@@ -162,6 +162,54 @@ test("a release's file is kept for good at its own version's address, and not at
   expect(await kept("/lib/api.js")).toEqual([200, "no-cache"]);
 });
 
+test("dynamic responses send Cache-Control: no-store and POST /logout sends Clear-Site-Data", async () => {
+  h = await harness({ env: { PIPELINE_VERSION: "2.0.0" } });
+  const loginRes = await h.app.fetch(
+    new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }),
+  );
+  expect(loginRes.status).toBe(303);
+  expect(loginRes.headers.get("cache-control")).toBe("no-store");
+  const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
+  const session = { authorization: "", cookie };
+
+  const createdWebhook = await h.call("POST", "/api/webhook", undefined, session);
+  expect(createdWebhook.status).toBe(201);
+  expect(createdWebhook.headers.get("cache-control")).toBe("no-store");
+
+  const createdToken = await h.call("POST", "/api/tokens", { name: "ci", permissions: { read: "own" }, repositories: null }, session);
+  expect(createdToken.status).toBe(201);
+  expect(createdToken.headers.get("cache-control")).toBe("no-store");
+
+  const regeneratedToken = await h.call("POST", `/api/tokens/${createdToken.body.token.id}/regenerate`, undefined, session);
+  expect(regeneratedToken.status).toBe(200);
+  expect(regeneratedToken.headers.get("cache-control")).toBe("no-store");
+
+  for (const [path, headers] of [
+    ["/login", { authorization: "" }],
+    ["/", session],
+    ["/webhook", session],
+    ["/tokens", session],
+    ["/api/webhook", session],
+    ["/api/tokens", session],
+    ["/api/schedules", { authorization: "" }],
+    ["/mcp", { authorization: "" }],
+    ["/healthz", { authorization: "" }],
+  ] as const) {
+    const res = await h.call("GET", path, undefined, headers);
+    expect([path, res.headers.get("cache-control")]).toEqual([path, "no-store"]);
+  }
+
+  // Versioned and unversioned static assets preserve their explicit caching policy.
+  expect((await h.call("GET", "/v/2.0.0/lib/api.js")).headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  expect((await h.call("GET", "/v/2.0.1/lib/api.js")).headers.get("cache-control")).toBe("no-store");
+  expect((await h.call("GET", "/lib/api.js")).headers.get("cache-control")).toBe("no-cache");
+
+  const logoutRes = await h.app.fetch(new Request(`${TEST_ORIGIN}/logout`, { method: "POST", headers: { cookie } }));
+  expect(logoutRes.status).toBe(303);
+  expect(logoutRes.headers.get("cache-control")).toBe("no-store");
+  expect(logoutRes.headers.get("clear-site-data")).toBe('"cache"');
+});
+
 describe("schedule validation", () => {
   test.each([
     { field: "cron", patch: { cron: "61 * * * *" } },

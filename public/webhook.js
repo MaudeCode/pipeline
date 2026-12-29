@@ -39,7 +39,7 @@ function render() {
     if (webhook.catchUp) fact("Last catch-up", [relativeEl(webhook.catchUp.at), el("span", webhook.catchUp.found, "sub")]);
     fact("Content type", [el("code", "application/json")]);
     fact("Payload URL", [copyField("Payload URL", `${location.origin}${first.path}`)], "wide");
-    fact("Secret", [copyField("Secret", webhook.secret ?? "")], "wide");
+    fact("Secret", [copyField("Secret", webhook.secret ?? "", { masked: true })], "wide");
     return [facts];
   });
   show($("w-events"), subscribed, () => {

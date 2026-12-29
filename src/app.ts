@@ -1680,6 +1680,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const headers = await auth.endSession(req);
       if (oidc) headers.append("Set-Cookie", oidc.clearLoginCookie());
       headers.set("Location", "/");
+      headers.set("Clear-Site-Data", '"cache"');
       return new Response(null, { status: 303, headers });
     }
     if (method === "POST" && (path === WEBHOOK_PATH || path.startsWith(APPLE_PATH))) return webhookWorker.receive(req, path);
@@ -1760,6 +1761,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const path = new URL(req.url).pathname;
     const arrivedAt = events.revision();
     const res = await respond(req, server);
+    if (!res.headers.has("cache-control")) res.headers.set("Cache-Control", "no-store");
     // Anything a signed-in browser asks for keeps its session going: a page, or the requests an open page makes.
     // Not when this response already sets the session (signing in or out), which must stand.
     if (!path.startsWith("/changelog/") && !pages.isStatic(path) && !res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))) {
