@@ -39,4 +39,18 @@ final class SchedulerOriginTests: XCTestCase {
         XCTAssertFalse(SchedulerOrigin.isSignedInPageHeader("   "))
         XCTAssertFalse(SchedulerOrigin.isSignedInPageHeader("login"))
     }
+
+    func testNativeLoginURLBuildsCleanURLFromOriginAndRejectsInvalidInputs() throws {
+        let httpsOrigin = try XCTUnwrap(URL(string: "https://pipeline.example"))
+        let httpsLogin = try XCTUnwrap(SchedulerOrigin.nativeLoginURL(origin: httpsOrigin, challenge: "fresh-challenge"))
+        XCTAssertEqual(httpsLogin.absoluteString, "https://pipeline.example/auth/oidc/login?native_challenge=fresh-challenge")
+
+        let dirtyOrigin = try XCTUnwrap(URL(string: "http://user:pass@localhost:8080/other?native_challenge=attacker&extra=1#frag"))
+        let cleanLogin = try XCTUnwrap(SchedulerOrigin.nativeLoginURL(origin: dirtyOrigin, challenge: "fresh-challenge"))
+        XCTAssertEqual(cleanLogin.absoluteString, "http://localhost:8080/auth/oidc/login?native_challenge=fresh-challenge")
+
+        XCTAssertNil(SchedulerOrigin.nativeLoginURL(origin: httpsOrigin, challenge: ""))
+        XCTAssertNil(SchedulerOrigin.nativeLoginURL(origin: try XCTUnwrap(URL(string: "javascript:alert(1)")), challenge: "fresh-challenge"))
+        XCTAssertNil(SchedulerOrigin.nativeLoginURL(origin: try XCTUnwrap(URL(string: "file:///tmp/login")), challenge: "fresh-challenge"))
+    }
 }

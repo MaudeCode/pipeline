@@ -122,6 +122,168 @@ final class SchedulerControllerTests: XCTestCase {
         XCTAssertFalse(controller.matchesOrigin(scheme: scheme, host: "other.example", port: expectedPort))
     }
 
+    private final class ProbeSchemeHandler: NSObject, WKURLSchemeHandler {
+        func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+            let url = urlSchemeTask.request.url ?? URL(string: "probe://empty")!
+            let response = URLResponse(url: url, mimeType: "text/html", expectedContentLength: 2, textEncodingName: "utf-8")
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(Data("OK".utf8))
+            urlSchemeTask.didFinish()
+        }
+
+        func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+    }
+
+    private final class NavigationRecorder: NSObject, WKNavigationDelegate {
+        weak var target: WKNavigationDelegate?
+        var expectedNavigation: WKNavigation?
+        var mainFinished = false
+        var subframeDecisions: [URL: WKNavigationActionPolicy] = [:]
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let target else { decisionHandler(.cancel); return }
+            target.webView?(webView, decidePolicyFor: navigationAction) { [weak self] policy in
+                if navigationAction.targetFrame?.isMainFrame == false, let url = navigationAction.request.url {
+                    self?.subframeDecisions[url] = policy
+                    // Cancel after recording so external/test subframe URLs never make network requests.
+                    decisionHandler(.cancel)
+                    return
+                }
+                decisionHandler(policy)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if navigation === expectedNavigation {
+                mainFinished = true
+            }
+            target?.webView?(webView, didFinish: navigation)
+        }
+    }
+
+    private func waitFor(_ stage: String, timeout: Duration = .seconds(10),
+                         file: StaticString = #filePath, line: UInt = #line,
+                         until ready: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !ready() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for \(stage)", file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    private func mount(_ controller: SchedulerController) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            controller.disconnect()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        return window
+    }
+
+    private func configuredOrigin() throws -> URL {
+        let (_, _, origin) = try fixture()
+        return origin
+    }
+
+    func testSubframeNavigationsAreRestrictedToPipelineOrigin() async throws {
+        let origin = try configuredOrigin()
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(ProbeSchemeHandler(), forURLScheme: "probe")
+        let web = WKWebView(frame: .zero, configuration: config)
+        let controller = SchedulerController(webView: web)
+        let window = try mount(controller)
+        defer { _ = window }
+
+        web.stopLoading()
+        let recorder = NavigationRecorder()
+        recorder.target = controller
+        web.navigationDelegate = recorder
+
+        let sameOrigin = try XCTUnwrap(URL(string: "/subframe", relativeTo: origin)?.absoluteURL)
+        let crossOrigin = try XCTUnwrap(URL(string: "https://other.example/subframe"))
+        let wrongSchemeHost = try XCTUnwrap(origin.host)
+        let wrongSchemePort = origin.port.map { ":\($0)" } ?? ""
+        let wrongScheme = try XCTUnwrap(URL(string: "\(origin.scheme == "https" ? "http" : "https")://\(wrongSchemeHost)\(wrongSchemePort)/subframe"))
+        let nonHTTP = try XCTUnwrap(URL(string: "probe://non-http-frame"))
+        let expectedURLs = [sameOrigin, crossOrigin, wrongScheme, nonHTTP]
+
+        let html = """
+        <!doctype html>
+        <html><body>
+        <iframe src="\(sameOrigin.absoluteString)"></iframe>
+        <iframe src="\(crossOrigin.absoluteString)"></iframe>
+        <iframe src="\(wrongScheme.absoluteString)"></iframe>
+        <iframe src="\(nonHTTP.absoluteString)"></iframe>
+        </body></html>
+        """
+        recorder.expectedNavigation = web.loadHTMLString(html, baseURL: origin)
+        try await waitFor("subframe navigation policy checks") {
+            recorder.mainFinished && expectedURLs.allSatisfy { recorder.subframeDecisions[$0] != nil }
+        }
+
+        XCTAssertEqual(recorder.subframeDecisions[sameOrigin], .allow)
+        XCTAssertEqual(recorder.subframeDecisions[crossOrigin], .cancel)
+        XCTAssertEqual(recorder.subframeDecisions[wrongScheme], .cancel)
+        XCTAssertEqual(recorder.subframeDecisions[nonHTTP], .cancel)
+    }
+
+    func testNativeSignInBuildsCleanLoginURLFromOrigin() async throws {
+        let origin = try configuredOrigin()
+        let attackerChallenge = "attacker_0123456789012345678901234567890123"
+        var capturedURL: URL?
+        let nativeSignIn = NativeSignIn { url in
+            capturedURL = url
+            throw ASWebAuthenticationSessionError(.canceledLogin)
+        }
+        let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let controller = SchedulerController(webView: web, nativeSignIn: nativeSignIn)
+        let window = try mount(controller)
+        defer { _ = window }
+
+        web.stopLoading()
+        let recorder = NavigationRecorder()
+        recorder.target = controller
+        web.navigationDelegate = recorder
+
+        let html = """
+        <!doctype html>
+        <html><body>
+        <a id="login" data-native-handoff="1" href="/auth/oidc/login?native_challenge=\(attackerChallenge)&extra=1#frag">Sign in</a>
+        </body></html>
+        """
+        recorder.expectedNavigation = web.loadHTMLString(html, baseURL: origin)
+        try await waitFor("sign-in page load") { recorder.mainFinished }
+
+        _ = try await web.evaluateJavaScript("document.getElementById('login').click(); true")
+        try await waitFor("native sign-in session launch") {
+            capturedURL != nil && !nativeSignIn.isSigningIn
+        }
+
+        let start = try XCTUnwrap(capturedURL)
+        let components = try XCTUnwrap(URLComponents(url: start, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.scheme, origin.scheme)
+        XCTAssertEqual(components.host, origin.host)
+        XCTAssertEqual(components.port, origin.port)
+        XCTAssertEqual(components.path, "/auth/oidc/login")
+        XCTAssertNil(components.fragment)
+        let queryItems = try XCTUnwrap(components.queryItems)
+        XCTAssertEqual(queryItems.map(\.name), ["native_challenge"])
+        let challenge = try XCTUnwrap(queryItems.first?.value)
+        XCTAssertNotEqual(challenge, attackerChallenge)
+        XCTAssertEqual(challenge.count, 43)
+    }
+
     func testCancelledSignInIsSilentButExchangeFailureOffersAnotherAttempt() throws {
         XCTAssertNil(NativeSignIn.signInAlert(for: ASWebAuthenticationSessionError(.canceledLogin)))
         let alert = try XCTUnwrap(NativeSignIn.signInAlert(for: WKError(.javaScriptExceptionOccurred)))

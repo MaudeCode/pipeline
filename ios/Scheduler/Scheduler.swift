@@ -44,7 +44,7 @@ private struct RailState: Decodable, Equatable {
 
 final class SchedulerController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIAdaptivePresentationControllerDelegate {
     private let host = Bundle.main.object(forInfoDictionaryKey: "SchedulerHost") as! String
-    private let nativeSignIn = NativeSignIn()
+    private let nativeSignIn: NativeSignIn
     private let unavailableOverlay = UnavailableOverlay()
     private var origin: URL {
         #if DEBUG
@@ -72,8 +72,9 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     private var position: [String: Any]?
     private var restoring: [String: Any]?
 
-    init(webView: WKWebView) {
+    init(webView: WKWebView, nativeSignIn: NativeSignIn? = nil) {
         web = webView
+        self.nativeSignIn = nativeSignIn ?? NativeSignIn()
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -257,10 +258,10 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
-        if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
+        if action.targetFrame?.isMainFrame == false { decisionHandler(isScheduler(url) ? .allow : .cancel); return }
         if isScheduler(url), url.path == "/auth/oidc/login", action.targetFrame?.isMainFrame == true {
             decisionHandler(.cancel)
-            nativeSignIn.startSignIn(url, in: web, presenter: self) { [weak self] in self?.isScheduler($0) ?? false }
+            nativeSignIn.startSignIn(origin: origin, in: web, presenter: self) { [weak self] in self?.isScheduler($0) ?? false }
             return
         }
         if isScheduler(url), action.targetFrame != nil { decisionHandler(.allow); return }
