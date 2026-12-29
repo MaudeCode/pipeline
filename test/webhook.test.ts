@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeRun, type FakeWorkflow } from "../src/fake-github";
-import { deliver as sendDelivery, deliverBody, MINUTE, REPOS, harness, requestsDuring, TEST_ORIGIN, tickAndDrain, type EventStream, type Harness } from "./harness";
+import { deliver as sendDelivery, deliverBody, MINUTE, REPOS, harness, requestsDuring, TEST_ORIGIN, tickAndDrain, within, type EventStream, type Harness } from "./harness";
 
 let h: Harness;
 let stream: EventStream | undefined;
@@ -129,6 +129,14 @@ test("only a push to the default branch, or a version's tag pushed, created or d
     expect([event, type, name, await reread(() => deliver(secret, event, h.fake.refPayload(event, repository, type, name)))]).toEqual([event, type, name, { release, runs: 0 }]);
   }
   expect(await reread(() => deliver(secret, "push", { repository: { full_name: repository } }))).toEqual({ release: 1, runs: 0 });
+  for (const [event, payload] of [
+    ["create", { repository: { full_name: repository }, ref: "v1.1.0" }],
+    ["delete", { repository: { full_name: repository }, ref: "v1.1.0" }],
+    ["create", { repository: { full_name: repository }, ref: "main", ref_type: 123 }],
+    ["delete", { repository: { full_name: repository }, ref: "main", ref_type: null }],
+  ] as const) {
+    expect([event, payload.ref_type, await reread(() => deliver(secret, event, payload))]).toEqual([event, payload.ref_type, { release: 1, runs: 0 }]);
+  }
 });
 
 test("a push, a new tag and a deleted one are in the saved release with no page open", async () => {
@@ -450,4 +458,101 @@ test("GitHub retries roll back failed marks and commit one delivery across copie
   expect((await send()).status).toBe(204);
   expect((await send(other, "{}")).status).toBe(409);
   expect(await h.app.store.revision()).toBe(through);
+});
+
+async function changesUntilSentinel() {
+  await h.createSchedule({ name: "sentinel" });
+  const collected: Array<{ resource: string; repository?: string; id?: number }> = [];
+  while (true) {
+    const frame = await stream!.nextJson();
+    expect(frame).not.toBeNull();
+    for (const change of frame.changes ?? []) {
+      const { seen: _, ...rest } = change;
+      collected.push(rest);
+    }
+    if ((frame.changes ?? []).some((c: { resource: string }) => c.resource === "schedules")) return collected;
+  }
+}
+
+test("a transient failure in checkPendingRuns logs and preserves remaining queued runs and due notifications", async () => {
+  h = await harness();
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+  const s1 = await h.createSchedule({ name: "one", repository: REPOS[0] });
+  const s2 = await h.createSchedule({ name: "two", repository: REPOS[1] });
+  const a1 = (await h.call("POST", `/api/schedules/${s1.id}/trigger`)).body.occurrence.latestAttempt;
+  const a2 = (await h.call("POST", `/api/schedules/${s2.id}/trigger`)).body.occurrence.latestAttempt;
+  h.fake.completeRun(a1.run.id, "success");
+  h.fake.completeRun(a2.run.id, "success");
+  await listen();
+
+  const hold = h.fake.holdNext(`/repos/${REPOS[0]}/actions/runs/${a1.run.id}`);
+  const originalRecord = h.app.store.recordWorkflowStatus.bind(h.app.store);
+  let faulted = 0;
+  const recordSpy = spyOn(h.app.store, "recordWorkflowStatus").mockImplementation(async (attemptId, ...rest) => {
+    if (attemptId === a1.id && faulted === 0) {
+      faulted++;
+      throw new Error("transient run-check failure");
+    }
+    return originalRecord(attemptId, ...rest);
+  });
+  try {
+    expect((await deliver(secret, "workflow_run", { repository: { full_name: REPOS[0] }, workflow_run: { id: a1.run.id } })).status).toBe(204);
+    await hold.captured;
+    expect((await deliver(secret, "workflow_run", { repository: { full_name: REPOS[1] }, workflow_run: { id: a2.run.id } })).status).toBe(204);
+    expect((await deliver(secret, "workflow_job", { repository: { full_name: REPOS[1] }, workflow_job: { run_id: 999 } })).status).toBe(204);
+    const draining = h.app.drain();
+    hold.release();
+    await draining;
+  } finally {
+    hold.release();
+    recordSpy.mockRestore();
+  }
+
+  expect(faulted).toBe(1);
+  expect(h.logs.some((line) => line.includes("transient run-check failure"))).toBe(true);
+  const bySchedule = new Map((await h.history()).map((occ: any) => [occ.scheduleId, occ.latestAttempt.workflow.conclusion]));
+  expect(bySchedule.get(s1.id)).toBeNull();
+  expect(bySchedule.get(s2.id)).toBe("success");
+  expect(await changesUntilSentinel()).toContainEqual({ resource: "run", repository: REPOS[1], id: 999 });
+});
+
+test("a transient failure in reread logs and preserves remaining due repository notifications", async () => {
+  h = await harness();
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+  await listen();
+
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<never>();
+  gate.promise.catch(() => {});
+  const originalMarked = h.app.store.markedAnswers.bind(h.app.store);
+  let faulted = 0;
+  const markedSpy = spyOn(h.app.store, "markedAnswers").mockImplementation(async (...args) => {
+    if (faulted === 0) {
+      faulted++;
+      entered.resolve();
+      return await gate.promise;
+    }
+    return originalMarked(...args);
+  });
+  let released = false;
+  const failGate = () => {
+    if (released) return;
+    released = true;
+    gate.reject(new Error("transient reread failure"));
+  };
+  try {
+    expect((await deliver(secret, "workflow_run", { repository: { full_name: REPOS[0] }, workflow_run: { id: 10 } })).status).toBe(204);
+    expect((await deliver(secret, "workflow_job", { repository: { full_name: REPOS[1] }, workflow_job: { run_id: 20 } })).status).toBe(204);
+    const draining = h.app.drain();
+    await within(entered.promise, "first reread to enter markedAnswers");
+    failGate();
+    await draining;
+  } finally {
+    failGate();
+    markedSpy.mockRestore();
+  }
+
+  expect(faulted).toBe(1);
+  expect(h.logs.some((line) => line.includes("transient reread failure"))).toBe(true);
+  expect(await changesUntilSentinel()).toContainEqual({ resource: "run", repository: REPOS[1], id: 20 });
 });

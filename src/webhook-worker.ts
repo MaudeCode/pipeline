@@ -127,13 +127,15 @@ export function createWebhookWorker({
         const [key, next] = due.entries().next().value ?? [];
         if (!key || !next) continue;
         due.delete(key);
-        await reread(key, next);
+        try {
+          await reread(key, next);
+        } catch (err) {
+          log.error("Acting on deliveries failed", { repository: next.repository, error: err });
+        }
       }
     } catch (err) {
       log.error("Acting on deliveries failed", { error: err });
     } finally {
-      pendingRuns.clear();
-      due.clear();
       checking = undefined;
     }
   }
@@ -141,11 +143,15 @@ export function createWebhookWorker({
   async function checkPendingRuns(): Promise<void> {
     for (const [id, repository] of pendingRuns) {
       pendingRuns.delete(id);
-      const attempt = await store.openRun(repository, id);
-      const deployment = attempt ? null : await store.openDeployment(repository, id);
-      if (!attempt && !deployment) continue;
-      await (attempt ? scheduler.checkRun(attempt) : scheduler.checkDeployment(deployment!));
-      await publish();
+      try {
+        const attempt = await store.openRun(repository, id);
+        const deployment = attempt ? null : await store.openDeployment(repository, id);
+        if (!attempt && !deployment) continue;
+        await (attempt ? scheduler.checkRun(attempt) : scheduler.checkDeployment(deployment!));
+        await publish();
+      } catch (err) {
+        log.error("Checking pending run failed", { repository, runId: id, error: err });
+      }
     }
   }
 
@@ -182,11 +188,13 @@ export function createWebhookWorker({
 
   /**
    * GitHub sends a delivery once, so one that failed, as each does while Pipeline restarts, is found in GitHub's list
-   * of them: when a copy takes on the background work, and then every `DELIVERIES_EVERY_MS` while the webhook is on.
+   * of them: when a copy takes on the background work, then every `DELIVERIES_EVERY_MS` while the webhook is on, or
+   * after a minute when the last catch-up failed.
    */
   async function catchUp(): Promise<void> {
     const hook = await store.getWebhook();
-    const isDue = hook && (!hook.caughtUp || !hook.catchUp || Math.abs(now() - hook.catchUp.at) >= DELIVERIES_EVERY_MS);
+    const interval = hook?.catchUp?.error ? MINUTE_MS : DELIVERIES_EVERY_MS;
+    const isDue = hook && (!hook.caughtUp || !hook.catchUp || Math.abs(now() - hook.catchUp.at) >= interval);
     // What it finds can be about any repository, so it waits while any is limited.
     if (!isDue || catching || github.limited()) return;
     try {
