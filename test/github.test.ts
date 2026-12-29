@@ -1,8 +1,8 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { ConfigError, loadConfig } from "../src/config";
 import { FakeGitHub } from "../src/fake-github";
 import { GitHubClient } from "../src/github";
-import { GitHubTransport } from "../src/github-transport";
+import { GitHubError, GitHubTransport } from "../src/github-transport";
 import { Logger } from "../src/log";
 import { Clock, MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
 
@@ -333,4 +333,127 @@ test("a late 401 from an already-replaced token does not evict its replacement",
 
   await github.getRun(REPOS[0], run2);
   expect(actionsReadTokens()).toBe(2);
+});
+
+test("loadConfig validates GITHUB_API_URL scheme, host, and host.docker.internal exception", () => {
+  const base = { OPERATOR_TOKEN: "op-token-0123456789abcdef", FAKE_GITHUB: "1" };
+  expect(loadConfig(base).github.apiUrl).toBe("https://api.github.com");
+  expect(loadConfig({ ...base, GITHUB_API_URL: "https://ghes.example.com/api/v3/" }).github.apiUrl).toBe("https://ghes.example.com/api/v3");
+  for (const url of ["http://127.0.0.1:8080", "http://localhost:8080/", "http://[::1]:8080"]) {
+    expect(loadConfig({ ...base, GITHUB_API_URL: url }).github.apiUrl).toBe(url.replace(/\/$/, ""));
+  }
+  expect(loadConfig({ ...base, COOKIE_SECURE: "false", GITHUB_API_URL: "http://host.docker.internal:8080" }).github.apiUrl).toBe("http://host.docker.internal:8080");
+
+  for (const [env, label] of [
+    [{ GITHUB_API_URL: "http://api.github.com" }, "cleartext remote"],
+    [{ GITHUB_API_URL: "http://host.docker.internal:8080" }, "host.docker.internal with secure cookies"],
+    [{ COOKIE_SECURE: "true", GITHUB_API_URL: "http://host.docker.internal:8080" }, "host.docker.internal with COOKIE_SECURE=true"],
+    [{ COOKIE_SECURE: "false", GITHUB_API_URL: "http://10.0.0.1:8080" }, "cleartext private IP with COOKIE_SECURE=false"],
+    [{ GITHUB_API_URL: "ftp://api.github.com" }, "non-HTTP scheme"],
+    [{ GITHUB_API_URL: "not-a-url" }, "malformed URL"],
+    [{ GITHUB_API_URL: "" }, "empty URL"],
+  ] as const) {
+    expect(() => loadConfig({ ...base, ...env }), label).toThrow(ConfigError);
+  }
+});
+
+test("jobLog validates redirect targets against scheme, private networks, and github.com allowlist", async () => {
+  const { opts } = standaloneClient([REPOS[0]]);
+  const realFetch = globalThis.fetch;
+
+  async function runRedirectCheck(apiUrl: string, location: string) {
+    const externalCalls: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
+    const client = new GitHubClient({ ...opts, apiUrl });
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith(apiUrl)) {
+        const path = url.slice(apiUrl.length);
+        if (path === "/app/installations?per_page=100") return Response.json([{ id: 1000 }]);
+        if (path === "/app/installations/1000/access_tokens") return Response.json({ token: "ghs_test", expires_at: new Date(opts.now() + 3600_000).toISOString() }, { status: 201 });
+        if (path === "/installation/repositories?per_page=100") return Response.json({ repositories: [{ id: 1, full_name: REPOS[0] }] });
+        if (path === `/repos/${REPOS[0]}/actions/jobs/101/logs`) return new Response(null, { status: 302, headers: { Location: location } });
+        if (path === "/logs/1") {
+          externalCalls.push({ url, redirect: init?.redirect });
+          return new Response("ok\n", { status: 200 });
+        }
+      }
+      externalCalls.push({ url, redirect: init?.redirect });
+      return new Response("ok\n", { status: 200 });
+    }) as typeof fetch);
+    try {
+      const result = await client.jobLog(REPOS[0], 101);
+      return { ok: true as const, result, externalCalls };
+    } catch (err) {
+      return { ok: false as const, err, externalCalls };
+    } finally {
+      fetchSpy.mockRestore();
+      expect(globalThis.fetch).toBe(realFetch);
+    }
+  }
+
+  for (const allowed of [
+    "https://pipelines.actions.githubusercontent.com/logs/1",
+    "https://productionresultssa0.blob.core.windows.net/logs/1",
+    "https://api.github.com/logs/1",
+  ]) {
+    const out = await runRedirectCheck("https://api.github.com", allowed);
+    expect(out.ok, allowed).toBe(true);
+    expect(out.externalCalls).toEqual([{ url: allowed, redirect: "manual" }]);
+  }
+
+  for (const blocked of [
+    "http://pipelines.actions.githubusercontent.com/logs/1",
+    "https://evil.example/logs/1",
+    "https://evil-githubusercontent.com/logs/1",
+    "https://evil-blob.core.windows.net/logs/1",
+    "https://127.0.0.1/logs/1",
+    "https://169.254.169.254/latest/meta-data",
+    "https://[::1]/logs/1",
+    "https://[::ffff:127.0.0.1]/logs/1",
+    "https://[::ffff:169.254.169.254]/latest/meta-data",
+    "file:///etc/passwd",
+  ]) {
+    const out = await runRedirectCheck("https://api.github.com", blocked);
+    expect(out.ok, blocked).toBe(false);
+    if (!out.ok) expect(out.err).toBeInstanceOf(GitHubError);
+    expect(out.externalCalls, blocked).toEqual([]);
+  }
+
+  const ghes = "https://ghes.example.com/api/v3";
+  for (const allowed of [
+    "https://storage.ghes.example.com/logs/1",
+    "https://172.15.0.1/logs/1",
+    "https://172.32.0.1/logs/1",
+  ]) {
+    const out = await runRedirectCheck(ghes, allowed);
+    expect(out.ok, allowed).toBe(true);
+    expect(out.externalCalls).toEqual([{ url: allowed, redirect: "manual" }]);
+  }
+
+  for (const blocked of [
+    "http://storage.ghes.example.com/logs/1",
+    "https://localhost/secret",
+    "https://localhost./secret",
+    "https://sub.localhost/secret",
+    "https://127.0.0.1/secret",
+    "https://127.1.2.3/secret",
+    "https://10.0.0.1/secret",
+    "https://169.254.169.254/latest/meta-data",
+    "https://172.16.0.1/secret",
+    "https://172.31.255.255/secret",
+    "https://192.168.1.1/secret",
+    "https://0.0.0.0/secret",
+    "https://[::1]/secret",
+    "https://[fe80::1]/secret",
+    "https://[fc00::1]/secret",
+    "https://[fd12:3456::1]/secret",
+    "https://[::ffff:10.0.0.1]/secret",
+    "https://[::ffff:192.168.1.1]/secret",
+    "https://[::]/secret",
+  ]) {
+    const out = await runRedirectCheck(ghes, blocked);
+    expect(out.ok, blocked).toBe(false);
+    if (!out.ok) expect(out.err).toBeInstanceOf(GitHubError);
+    expect(out.externalCalls, blocked).toEqual([]);
+  }
 });

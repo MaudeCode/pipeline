@@ -10,9 +10,14 @@ const WORKFLOW = /^(\d+|[A-Za-z0-9._-]+\.ya?ml)$/;
 /** Git's ref-name rules (git check-ref-format), minus a leading "-" or "/". Non-ASCII names are allowed. */
 const REF = /^(?![\/-])(?!.*(?:\.\.|\/\/|@\{|\.lock$|\/$|\.$|(?:^|\/)\.))[^\x00-\x20\x7f~^:?*[\\]{1,255}$/;
 
+/** Whether `value` is a numeric workflow ID or a `.yml`/`.yaml` file name with no path segments. */
+export function isValidWorkflow(value: string): boolean {
+  return WORKFLOW.test(value);
+}
+
 /** The value a schedule should store for a workflow: its file name when that validates, otherwise its numeric ID. */
 export function workflowReference(file: string, id: number): string {
-  return WORKFLOW.test(file) ? file : String(id);
+  return isValidWorkflow(file) ? file : String(id);
 }
 const INPUT_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,99}$/;
 const MAX_INPUTS = 25; // GitHub's documented limit for workflow_dispatch inputs.
@@ -54,7 +59,7 @@ export function validateSchedule(body: unknown, canonicalRepository: (r: string)
   if (!repository) errors.repository = "Choose a repository the GitHub App is installed on";
 
   const workflow = text(input.workflow);
-  if (!WORKFLOW.test(workflow)) errors.workflow = "Enter a workflow ID or file name ending in .yml or .yaml";
+  if (!isValidWorkflow(workflow)) errors.workflow = "Enter a workflow ID or file name ending in .yml or .yaml";
 
   const ref = text(input.ref);
   if (!REF.test(ref)) errors.ref = "Enter a branch or tag name";

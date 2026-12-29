@@ -192,6 +192,8 @@ export class FakeGitHub {
   private tagObjects = new Map<string, { tag: string; commit: string; message: string; at: number; tagger?: Tagger }>();
   /** A job's log text by job ID, in place of the generated one. */
   readonly jobLogs = new Map<number, string>();
+  /** Override the 302 Location returned by `/actions/jobs/:id/logs` (for redirect-validation tests). */
+  readonly jobLogLocations = new Map<number, string>();
   /** Every request received, as "METHOD /path", in order. */
   readonly requests: string[] = [];
   /** Data transferred by each repository JSON read GitHub answered, including empty 304 responses. */
@@ -803,6 +805,9 @@ export class FakeGitHub {
     }
 
     // Log storage: where a job's logs URL redirects. Like GitHub's, it is signed by the URL alone and takes no token.
+    if ((m = path.match(/^\/_logs-hop\/(\d+)$/)) && req.method === "GET") {
+      return new Response(null, { status: 302, headers: { Location: `${this.url}/_logs/${m[1]}` } });
+    }
     if ((m = path.match(/^\/_logs\/(\d+)$/)) && req.method === "GET") {
       if (req.headers.has("authorization")) return Response.json({ message: "Authorization is not accepted here" }, { status: 400 });
       if (this.holdLogs) return this.hang();
@@ -964,7 +969,7 @@ export class FakeGitHub {
       const job = this.jobs(run).find((j) => j.id === jobId)!;
       if (!m[2]) return Response.json(job);
       if (job.status !== "completed") return Response.json({ message: "Not Found" }, { status: 404 });
-      return new Response(null, { status: 302, headers: { Location: `${this.url}/_logs/${jobId}` } });
+      return new Response(null, { status: 302, headers: { Location: this.jobLogLocations.get(jobId) ?? `${this.url}/_logs/${jobId}` } });
     }
 
     if ((m = rest.match(/^actions\/runs\/(\d+)$/)) && req.method === "GET") {

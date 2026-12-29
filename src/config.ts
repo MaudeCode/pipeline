@@ -224,6 +224,11 @@ export function loadConfig(env: Env = process.env): Config {
 
   const dataDir = env.DATA_DIR ?? "./data";
   const databaseUrl = loadDatabaseUrl(env, errors);
+  const cookieSecure = env.COOKIE_SECURE !== "false";
+  const apiUrl = parseUrl(env.GITHUB_API_URL === undefined ? "https://api.github.com" : env.GITHUB_API_URL.trim());
+  if (!apiUrl || (!isSecureOrLoopback(apiUrl) && !(!cookieSecure && apiUrl.protocol === "http:" && apiUrl.hostname === "host.docker.internal"))) {
+    errors.push("GITHUB_API_URL must be an https URL");
+  }
   const config: Config = {
     version: env.PIPELINE_VERSION || "0.0.0-dev",
     host: env.HOST ?? "0.0.0.0",
@@ -232,7 +237,7 @@ export function loadConfig(env: Env = process.env): Config {
     dbPath: join(dataDir, "scheduler.sqlite"),
     databaseUrl,
     operatorToken,
-    cookieSecure: env.COOKIE_SECURE !== "false",
+    cookieSecure,
     tickSeconds: positive(env, "TICK_SECONDS", 15, errors),
     // On SQLite there is no other copy to send anyone to.
     stopDelayMs: positive(env, "STOP_DELAY_SECONDS", databaseUrl === null ? 0 : 5, errors, true) * 1000,
@@ -248,7 +253,7 @@ export function loadConfig(env: Env = process.env): Config {
     kanvil: service(env, errors, "KANVIL"),
     oidc: loadOidc(env, errors),
     github: {
-      apiUrl: (env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/$/, ""),
+      apiUrl: apiUrl ? apiUrl.origin + apiUrl.pathname.replace(/\/$/, "") : "",
       appId,
       privateKey,
       tagSigner: loadTagSigner(env, errors),

@@ -31,7 +31,12 @@ export function svgIcon(name) {
 /** A link that leaves the site, in a new tab. @param {string} href @param {string} text */
 export function externalLink(href, text) {
   const a = el("a", text);
-  a.href = href;
+  if (href && href.trim()) {
+    try {
+      const parsed = new URL(href, location.origin);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") a.href = parsed.href;
+    } catch {}
+  }
   a.target = "_blank";
   a.rel = "noopener noreferrer";
   return a;

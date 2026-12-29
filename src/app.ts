@@ -31,7 +31,7 @@ import { createReleases, type ReleaseBuild } from "./releases";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { Store, type ScheduleFields, type ScheduleRow, type TokenRow } from "./store";
 import {
-  buildInput, flagWrite, FULL_SHA, noteWrite, productReceipt, relayId, relayReplay, validateAppleKey,
+  buildInput, flagWrite, FULL_SHA, isValidWorkflow, noteWrite, productReceipt, relayId, relayReplay, validateAppleKey,
   validateAppleWebhook, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays,
   validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken,
   workflowReference, type FieldErrors, type Validation,
@@ -1120,6 +1120,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       if (!["workflow", "branch", "event", "limit"].some((k) => url.searchParams.has(k))) return json(await answers.answerFor(principal, "runs", "runs", url));
       const repository = await repositoryFor(principal, "runs", url);
       const filter = Object.fromEntries(["workflow", "branch", "event"].map((k) => [k, url.searchParams.get(k)?.trim() || undefined]));
+      if (filter.workflow !== undefined && !isValidWorkflow(filter.workflow)) {
+        return json({ error: "Invalid workflow", fields: { workflow: "Enter a workflow ID or file name ending in .yml or .yaml" } }, 400);
+      }
       const limit = limitParam(url, RUNS_LIMIT, 100);
       const checkedAt = new Date(now()).toISOString();
       const runs = await fromGitHub("workflow runs", () => github.listRuns(repository, { ...filter, limit }));
