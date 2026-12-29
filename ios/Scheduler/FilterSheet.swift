@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FilterSheet: View {
     let editor: FilterEditor
+    @FocusState private var focusedField: String?
 
     var body: some View {
         NavigationStack {
@@ -12,23 +13,50 @@ struct FilterSheet: View {
                             ForEach(options.chunkedByGroup, id: \.first?.value) { group in
                                 Section {
                                     ForEach(group, id: \.value) { option in
-                                        Text(option.label).tag(option.value)
+                                        Text(option.label)
+                                            .foregroundStyle(Color(.label))
+                                            .tag(option.value)
                                     }
                                 } header: {
                                     if let label = group.first?.group { Text(label) }
                                 }
                             }
                         }
+                        .foregroundStyle(Color(.label))
                         .pickerStyle(.navigationLink)
                     } else {
-                        TextField(field.label, text: editor.value(for: field.key), prompt: Text(field.placeholder ?? field.label))
-                            .accessibilityLabel(field.label)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.done)
+                        let binding = editor.value(for: field.key)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(field.label)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            HStack(spacing: 8) {
+                                TextField(field.label, text: binding, prompt: Text(field.placeholder ?? field.label))
+                                    .accessibilityLabel(field.label)
+                                    .foregroundStyle(Color(.label))
+                                    .focused($focusedField, equals: field.key)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.done)
+                                    .onSubmit { focusedField = nil }
+                                if !binding.wrappedValue.isEmpty {
+                                    Button {
+                                        binding.wrappedValue = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Clear \(field.label)")
+                                }
+                            }
+                        }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(.systemGroupedBackground))
             .navigationTitle(editor.state.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -37,5 +65,6 @@ struct FilterSheet: View {
                 }
             }
         }
+        .background(Color(.systemGroupedBackground))
     }
 }

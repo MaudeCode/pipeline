@@ -34,7 +34,8 @@ final class UnavailableOverlay {
             return
         }
         let screen = UIContentUnavailableView(configuration: config)
-        screen.backgroundColor = .systemBackground
+        screen.backgroundColor = SchedulerScene.canvas
+        screen.accessibilityViewIsModal = true
         container.addSubview(screen)
         screen.pinEdges(to: container)
         unavailableView = screen

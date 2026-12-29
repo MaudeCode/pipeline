@@ -5,6 +5,24 @@ struct Destination: Decodable, Equatable {
     let name: String
     let symbol: String?
     let badge: Int?
+    let url: String?
+    let accessibilityValue: String?
+
+    init(
+        path: String,
+        name: String,
+        symbol: String?,
+        badge: Int?,
+        url: String? = nil,
+        accessibilityValue: String? = nil
+    ) {
+        self.path = path
+        self.name = name
+        self.symbol = symbol
+        self.badge = badge
+        self.url = url
+        self.accessibilityValue = accessibilityValue
+    }
 }
 
 extension UITabBarController {
@@ -24,14 +42,23 @@ extension UITabBarController {
 }
 
 extension UIViewController {
-    func updateTools(_ actions: [Destination], back: Bool, perform: @escaping (String, String) -> Void) {
-        if back && navigationItem.leftBarButtonItem == nil {
-            let item = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), primaryAction: UIAction(title: "Back") { _ in
-                perform("back", "")
-            })
-            item.accessibilityLabel = "Back"
-            navigationItem.leftBarButtonItem = item
-        } else if !back {
+    func updateTools(_ actions: [Destination], back: Bool, backLabel: String? = nil, perform: @escaping (String, String) -> Void) {
+        if back {
+            let trimmed = backLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = (trimmed?.isEmpty == false ? trimmed : nil) ?? "Back"
+            let image = UIImage(systemName: title == "Close" ? "xmark" : "chevron.backward")
+            let item: UIBarButtonItem
+            if let existing = navigationItem.leftBarButtonItem, existing.accessibilityLabel == title {
+                item = existing
+            } else {
+                item = UIBarButtonItem(image: image, primaryAction: UIAction(title: title) { _ in
+                    perform("back", "")
+                })
+                item.accessibilityLabel = title
+                navigationItem.leftBarButtonItem = item
+            }
+            if item.image != image { item.image = image }
+        } else {
             navigationItem.leftBarButtonItem = nil
         }
         let previous = toolbarItems ?? []
@@ -50,6 +77,8 @@ extension UIViewController {
             if item.image != image { item.image = image }
             if let count = action.badge, count > 0 { item.badge = .count(count) }
             else { item.badge = nil }
+            let summary = action.accessibilityValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            item.accessibilityValue = summary?.isEmpty == false ? summary : nil
             return item
         }
         if !previous.elementsEqual(items, by: { $0 === $1 }) { setToolbarItems(items, animated: false) }

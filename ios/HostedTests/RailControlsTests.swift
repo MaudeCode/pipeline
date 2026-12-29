@@ -40,4 +40,35 @@ final class RailControlsTests: XCTestCase {
         rail.updateDestinations([schedules], previous: tabs) { _ in UIViewController() }
         XCTAssertEqual(rail.viewControllers?.count, 1)
     }
+
+    func testContextualBackLabelAndFilterAccessibilityValueUpdateInPlace() throws {
+        let page = UIViewController()
+        let activeFilter = Destination(
+            path: "filter", name: "Filter runs", symbol: "line.3.horizontal.decrease",
+            badge: 2, accessibilityValue: "Failed, “nightly”"
+        )
+        page.updateTools([activeFilter], back: true, backLabel: "Back to runs") { _, _ in }
+        let back = try XCTUnwrap(page.navigationItem.leftBarButtonItem)
+        XCTAssertEqual(back.accessibilityLabel, "Back to runs")
+        let filterItem = try XCTUnwrap(page.toolbarItems?.first)
+        XCTAssertEqual(filterItem.accessibilityValue, "Failed, “nightly”")
+
+        // Switching to a modal updates the left bar button label to Close.
+        page.updateTools([], back: true, backLabel: "Close") { _, _ in }
+        let close = try XCTUnwrap(page.navigationItem.leftBarButtonItem)
+        XCTAssertEqual(close.accessibilityLabel, "Close")
+        XCTAssertFalse(close === back)
+
+        // Updating filter summary updates accessibilityValue without replacing the toolbar item.
+        let clearedFilter = Destination(
+            path: "filter", name: "Filter runs", symbol: "line.3.horizontal.decrease",
+            badge: 0, accessibilityValue: nil
+        )
+        page.updateTools([activeFilter], back: false) { _, _ in }
+        let keptFilter = try XCTUnwrap(page.toolbarItems?.first)
+        XCTAssertEqual(keptFilter.accessibilityValue, "Failed, “nightly”")
+        page.updateTools([clearedFilter], back: false) { _, _ in }
+        XCTAssertTrue(page.toolbarItems?.first === keptFilter)
+        XCTAssertNil(keptFilter.accessibilityValue)
+    }
 }

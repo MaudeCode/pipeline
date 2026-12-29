@@ -38,13 +38,16 @@ private struct RailState: Decodable, Equatable {
     let tab: String
     let context: String
     let back: Bool
+    let backLabel: String?
     let filters: FilterSheetState?
     let modal: Bool
 }
 
-final class SchedulerController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIAdaptivePresentationControllerDelegate {
+final class SchedulerController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIAdaptivePresentationControllerDelegate {
     private let host = Bundle.main.object(forInfoDictionaryKey: "SchedulerHost") as! String
     private let nativeSignIn: NativeSignIn
+    private let openExternalURL: @MainActor (URL) -> Void
+    private let announce: @MainActor (String) -> Void
     private let unavailableOverlay = UnavailableOverlay()
     private var origin: URL {
         #if DEBUG
@@ -62,19 +65,29 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         return matchesOrigin(scheme: url.scheme, host: url.host, port: url.port)
     }
     private let web: WKWebView
+    private let refreshBadge = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
     private let refreshIndicator = UIActivityIndicatorView(style: .medium)
+    private var isRefreshing = false
     private var rail: RailState?
     private var restorablePaths: Set<String> = []
     private var generation = 0
     private var nextPageIsSignedIn = false
     private var currentRail: RailState? { rail?.generation == generation ? rail : nil }
     private var filterSheet: UIHostingController<FilterSheet>?
+    private var dismissedFilterSheetID: String?
     private var position: [String: Any]?
     private var restoring: [String: Any]?
 
-    init(webView: WKWebView, nativeSignIn: NativeSignIn? = nil) {
+    init(
+        webView: WKWebView,
+        nativeSignIn: NativeSignIn? = nil,
+        openExternalURL: (@MainActor (URL) -> Void)? = nil,
+        announce: (@MainActor (String) -> Void)? = nil
+    ) {
         web = webView
         self.nativeSignIn = nativeSignIn ?? NativeSignIn()
+        self.openExternalURL = openExternalURL ?? { UIApplication.shared.open($0) }
+        self.announce = announce ?? { UIAccessibility.post(notification: .announcement, argument: $0) }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -97,24 +110,55 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         web.scrollView.backgroundColor = .clear
         web.underPageBackgroundColor = .clear
         web.navigationDelegate = self
+        web.uiDelegate = self
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.translatesAutoresizingMaskIntoConstraints = false
+        refreshBadge.isHidden = true
+        refreshBadge.isUserInteractionEnabled = false
+        refreshBadge.layer.cornerRadius = 18
+        refreshBadge.clipsToBounds = true
+        refreshBadge.accessibilityIdentifier = "refresh-indicator-container"
+        refreshBadge.translatesAutoresizingMaskIntoConstraints = false
         refreshIndicator.isUserInteractionEnabled = false
         refreshIndicator.accessibilityLabel = "Refreshing Pipeline"
         refreshIndicator.translatesAutoresizingMaskIntoConstraints = false
-        web.addSubview(refreshIndicator)
+        refreshBadge.contentView.addSubview(refreshIndicator)
+        web.addSubview(refreshBadge)
         NSLayoutConstraint.activate([
-            refreshIndicator.centerXAnchor.constraint(equalTo: web.centerXAnchor),
-            refreshIndicator.topAnchor.constraint(equalTo: web.topAnchor, constant: 8)
+            refreshBadge.centerXAnchor.constraint(equalTo: web.centerXAnchor),
+            refreshBadge.topAnchor.constraint(equalTo: web.topAnchor, constant: 64),
+            refreshBadge.widthAnchor.constraint(equalToConstant: 36),
+            refreshBadge.heightAnchor.constraint(equalToConstant: 36),
+            refreshIndicator.centerXAnchor.constraint(equalTo: refreshBadge.contentView.centerXAnchor),
+            refreshIndicator.centerYAnchor.constraint(equalTo: refreshBadge.contentView.centerYAnchor)
         ])
         showLogin()
         loadPage(origin)
     }
 
     func disconnect() {
-        refreshIndicator.stopAnimating()
+        setRefreshing(false, announce: false)
         nativeSignIn.cancel()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "schedulerRail")
+    }
+
+    private func setRefreshing(_ refreshing: Bool, announce shouldAnnounce: Bool = true) {
+        let wasRefreshing = isRefreshing
+        isRefreshing = refreshing
+        if refreshing {
+            web.bringSubviewToFront(refreshBadge)
+            refreshBadge.isHidden = false
+            refreshIndicator.startAnimating()
+            if shouldAnnounce && !wasRefreshing {
+                announce("Refreshing Pipeline")
+            }
+        } else {
+            refreshIndicator.stopAnimating()
+            refreshBadge.isHidden = true
+            if shouldAnnounce && wasRefreshing {
+                announce("Finished refreshing Pipeline")
+            }
+        }
     }
 
     private func page(_ item: Destination? = nil) -> UINavigationController {
@@ -141,6 +185,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
             ) {}
         }
         updateFilterSheet(nil)
+        dismissedFilterSheetID = nil
         setViewControllers([page()], animated: false)
         setTabBarHidden(true, animated: false)
         attach()
@@ -156,12 +201,30 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         let rail = currentRail.flatMap { state in
             state.tabs.indices.contains(selectedIndex) && state.tabs[selectedIndex].path == state.tab ? state : nil
         }
-        content.updateTools(rail?.actions ?? [], back: rail?.back ?? false) { [weak self] name, path in
+        content.updateTools(rail?.actions ?? [], back: rail?.back ?? false, backLabel: rail?.backLabel) { [weak self] name, path in
             guard let self, let active = self.currentRail else { return }
+            if name == "openAction",
+               let action = active.actions.first(where: { $0.path == path }),
+               let rawURL = action.url {
+                self.openExternalAction(rawURL, context: active.context)
+                return
+            }
             self.command(name, path: path, context: active.context)
         }
         nav.setNavigationBarHidden(rail?.back != true, animated: false)
         nav.setToolbarHidden(rail?.actions.isEmpty != false, animated: false)
+    }
+
+    private func openExternalAction(_ rawURL: String, context: String) {
+        guard isScheduler(web.url),
+              let active = currentRail,
+              active.context == context,
+              !active.modal,
+              active.tabs.indices.contains(selectedIndex),
+              active.tabs[selectedIndex].path == active.tab,
+              let external = SchedulerOrigin.validatedExternalURL(rawURL),
+              !isScheduler(external) else { return }
+        openExternalURL(external)
     }
 
     private func command(_ name: String, path: String = "", context: String, value: String = "", revision: Int = 0) {
@@ -170,7 +233,26 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
             arguments: ["action": name, "path": path, "context": context, "value": value, "revision": revision], in: nil, in: .page, completionHandler: nil)
     }
 
+    private func closeFilterSheet(id: String) {
+        dismissedFilterSheetID = id
+        if let sheet = filterSheet, sheet.rootView.editor.state.id == id {
+            filterSheet = nil
+            if sheet.presentingViewController != nil {
+                sheet.dismiss(animated: true) { [weak self] in
+                    guard let self, let pending = self.currentRail?.filters, pending.id != id else { return }
+                    self.updateFilterSheet(pending)
+                }
+            }
+        }
+        command("closeFilters", context: id)
+    }
+
     private func updateFilterSheet(_ snapshot: FilterSheetState?) {
+        if snapshot == nil {
+            dismissedFilterSheetID = nil
+        } else if snapshot?.id == dismissedFilterSheetID {
+            return
+        }
         if let sheet = filterSheet {
             if let snapshot, snapshot.id == sheet.rootView.editor.state.id {
                 sheet.rootView.editor.receive(snapshot)
@@ -183,11 +265,13 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
             }
         }
         guard let snapshot, presentedViewController == nil, !unavailableOverlay.isShowing else { return }
+        dismissedFilterSheetID = nil
         let id = snapshot.id
         let editor = FilterEditor(state: snapshot, edit: { [weak self] key, value, revision in
             self?.command("setFilter", path: key, context: id, value: value, revision: revision)
-        }, close: { [weak self] in self?.command("closeFilters", context: id) })
+        }, close: { [weak self] in self?.closeFilterSheet(id: id) })
         let sheet = UIHostingController(rootView: FilterSheet(editor: editor))
+        sheet.view.backgroundColor = .systemGroupedBackground
         sheet.modalPresentationStyle = .pageSheet
         sheet.sheetPresentationController?.detents = [.medium(), .large()]
         sheet.sheetPresentationController?.largestUndimmedDetentIdentifier = .medium
@@ -199,7 +283,10 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         guard let sheet = filterSheet, sheet === presentationController.presentedViewController else { return }
-        command("closeFilters", context: sheet.rootView.editor.state.id)
+        let id = sheet.rootView.editor.state.id
+        dismissedFilterSheetID = id
+        filterSheet = nil
+        command("closeFilters", context: id)
     }
 
     func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
@@ -223,12 +310,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     func receiveRailMessage(_ body: [String: Any]) {
         guard body["generation"] as? Int == generation else { return }
         if let refreshing = body["refreshing"] as? Bool {
-            if refreshing, currentRail != nil {
-                web.bringSubviewToFront(refreshIndicator)
-                refreshIndicator.startAnimating()
-            } else {
-                refreshIndicator.stopAnimating()
-            }
+            setRefreshing(refreshing && currentRail != nil)
             return
         }
         if let saved = body["position"] as? [String: Any] {
@@ -265,10 +347,30 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
             return
         }
         if isScheduler(url), action.targetFrame != nil { decisionHandler(.allow); return }
-        decisionHandler(.cancel)
-        if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme) {
-            UIApplication.shared.open(url)
+        if action.targetFrame == nil {
+            let allowedSource = action.sourceFrame.isMainFrame && isScheduler(action.sourceFrame.request.url)
+            let allowedTarget = isScheduler(url) || SchedulerOrigin.validatedExternalURL(url) != nil
+            decisionHandler(allowedSource && allowedTarget ? .allow : .cancel)
+            return
         }
+        decisionHandler(.cancel)
+        if action.navigationType == .linkActivated, let external = SchedulerOrigin.validatedExternalURL(url) {
+            openExternalURL(external)
+        }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard navigationAction.targetFrame == nil,
+              navigationAction.sourceFrame.isMainFrame,
+              isScheduler(navigationAction.sourceFrame.request.url),
+              let url = navigationAction.request.url else { return nil }
+        if isScheduler(url) {
+            if isSafePageURL(url) { loadPage(url) }
+        } else if let external = SchedulerOrigin.validatedExternalURL(url) {
+            openExternalURL(external)
+        }
+        return nil
     }
 
     private func isSafePageURL(_ url: URL) -> Bool {
@@ -321,9 +423,10 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        refreshIndicator.stopAnimating()
+        setRefreshing(false, announce: false)
         generation += 1
         position = nil
+        dismissedFilterSheetID = nil
         defer { nextPageIsSignedIn = false }
         if !nextPageIsSignedIn {
             restorablePaths.removeAll()
@@ -377,8 +480,9 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         // Only a signed-in page can supply a restorable address. Never reload an action or callback.
         let page = currentRail != nil ? webView.url.flatMap { isPage($0) ? $0 : nil } : nil
         let saved = (position?["url"] as? String).flatMap { URL(string: $0, relativeTo: origin)?.absoluteURL }
-        refreshIndicator.stopAnimating()
+        setRefreshing(false, announce: false)
         generation += 1
+        dismissedFilterSheetID = nil
         updateFilterSheet(nil)
         attach()
         if let page, let saved, SchedulerOrigin.normalizedPath(of: saved) == SchedulerOrigin.normalizedPath(of: page), isPage(saved) {

@@ -122,4 +122,21 @@ final class SchedulerOriginTests: XCTestCase {
             )
         }
     }
+
+    func testValidatedExternalURLAcceptsHttpAndHttpsWithHostAndRejectsUnsafeSchemes() throws {
+        XCTAssertEqual(
+            SchedulerOrigin.validatedExternalURL("https://github.com/MaudeCode/pipeline/actions/runs/42")?.absoluteString,
+            "https://github.com/MaudeCode/pipeline/actions/runs/42"
+        )
+        XCTAssertEqual(
+            SchedulerOrigin.validatedExternalURL("  http://ghe.internal/org/repo  ")?.absoluteString,
+            "http://ghe.internal/org/repo"
+        )
+        for rejected in [
+            nil, "", "   ", "/relative/path", "javascript:alert(1)", "file:///etc/passwd",
+            "tel:+15551234567", "data:text/html,hi", "https://", "http:///missing-host"
+        ] {
+            XCTAssertNil(SchedulerOrigin.validatedExternalURL(rejected), String(describing: rejected))
+        }
+    }
 }

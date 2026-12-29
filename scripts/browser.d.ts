@@ -5,8 +5,9 @@ type RailState = {
   context: string;
   modal: boolean;
   back: boolean;
+  backLabel?: string | null;
   tabs: { path: string; badge: number }[];
-  actions: { path: string; badge: number }[];
+  actions: { path: string; badge: number; url?: string; accessibilityValue?: string }[];
   filters: {
     id: string;
     fields: { key: string; value: string; options: { value: string }[] | null }[];
