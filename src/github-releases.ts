@@ -1,5 +1,5 @@
 import { signedTag } from "./signing";
-import { CONTENTS, CONTENTS_WRITE, GitHubError, repoPath, type GitHubTransport, type Installed } from "./github-transport";
+import { CONTENTS, CONTENTS_WRITE, GitHubError, orNotFound, repoPath, type GitHubTransport, type Installed } from "./github-transport";
 import { WORKFLOWS, type GitHubWorkflows } from "./github-workflows";
 
 /** A tag may be of another tag. Anyone who can push tags decides how deep that goes, and each level is a request. */
@@ -48,16 +48,15 @@ export class GitHubReleases {
       const repo = await this.transport.get<{ default_branch: string }>(target, "", "Reading repository failed");
       sha = (await this.defaultHead(target, repo.default_branch)).sha;
     }
-    try {
-      const file = await this.transport.get<{ type: string; encoding: string; content: string; sha: string }>(
-        target, `/contents/.github/feature-flags.json?ref=${sha}`, "Reading feature flags failed", CONTENTS);
-      const contents = file.type === "file" && file.encoding === "base64" && typeof file.content === "string"
-        ? Buffer.from(file.content, "base64").toString("utf8") : "";
-      return { sha, blob: file.sha, contents };
-    } catch (error) {
-      if (error instanceof GitHubError && error.status === 404) return { sha, blob: null, contents: null };
-      throw error;
-    }
+    const file = await orNotFound(
+      this.transport.get<{ type: string; encoding: string; content: string; sha: string }>(
+        target, `/contents/.github/feature-flags.json?ref=${sha}`, "Reading feature flags failed", CONTENTS),
+      null,
+    );
+    if (!file) return { sha, blob: null, contents: null };
+    const contents = file.type === "file" && file.encoding === "base64" && typeof file.content === "string"
+      ? Buffer.from(file.content, "base64").toString("utf8") : "";
+    return { sha, blob: file.sha, contents };
   }
 
   /** The default branch's head and the repository's v* tags, read fresh. Needs Contents: read. */
@@ -106,22 +105,18 @@ export class GitHubReleases {
   /** Whether commit `sha` is `head` or an ancestor of it. */
   async isAncestor(repository: string, sha: string, head: string): Promise<boolean> {
     if (sha === head) return true;
-    try {
-      return (await this.transport.get<{ behind_by: number }>(repository, `/compare/${sha}...${head}?per_page=1`, "Comparing commits failed", CONTENTS)).behind_by === 0;
-    } catch (err) {
-      if (err instanceof GitHubError && err.status === 404) return false;
-      throw err;
-    }
+    return orNotFound(
+      this.transport.get<{ behind_by: number }>(repository, `/compare/${sha}...${head}?per_page=1`, "Comparing commits failed", CONTENTS).then((r) => r.behind_by === 0),
+      false,
+    );
   }
 
   /** What a tag's ref points at. Null when there is no such tag. */
-  private async tagRef(repository: string, tag: string): Promise<TagRef | null> {
-    try {
-      return (await this.transport.get<{ object: TagRef }>(repository, `/git/ref/tags/${encodeURIComponent(tag)}`, "Reading tag failed", CONTENTS)).object;
-    } catch (err) {
-      if (err instanceof GitHubError && err.status === 404) return null;
-      throw err;
-    }
+  private tagRef(repository: string, tag: string): Promise<TagRef | null> {
+    return orNotFound(
+      this.transport.get<{ object: TagRef }>(repository, `/git/ref/tags/${encodeURIComponent(tag)}`, "Reading tag failed", CONTENTS).then((r) => r.object),
+      null,
+    );
   }
 
   /** The commit `ref` leads to, through annotated tag objects, and the date of the first of those that has one. */

@@ -4,6 +4,7 @@ import { DatabaseUnavailable } from "./database";
 import { GitHubError } from "./github";
 import type { Logger } from "./log";
 import type { Permissions, ScheduleRow, TokenRow } from "./store";
+import { sameRepository } from "./validation";
 
 export class HttpError extends Error {
   constructor(
@@ -18,13 +19,9 @@ export class HttpError extends Error {
 export const json = (data: unknown, status = 200, headers: Record<string, string> = {}) => Response.json(data, { status, headers });
 export const encoder = new TextEncoder();
 
-export const MINUTE = 60_000;
-export const HOUR = 60 * MINUTE;
-export const DAY = 24 * HOUR;
 /** Names in the change log that Pipeline itself wrote to a repository, for the other copies. */
 export const WRITTEN = "written";
 export const SCHEDULER: Principal = { kind: "operator", via: "scheduler" };
-export const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 // Strong validators identify the bytes on the wire, so gzip and identity have different tags.
 export function representation(bytes: Uint8Array<ArrayBuffer>) {
@@ -71,7 +68,7 @@ export function operatorOnly(principal: Principal): void {
 /** The `limit` query parameter, or another number, between 1 and `max`. */
 export const limitParam = (url: URL, fallback: number, max: number, name = "limit") => Math.min(Math.max(Number(url.searchParams.get(name)) || fallback, 1), max);
 
-export const inRepositories = (token: TokenRow, repository: string) => token.repositories === null || token.repositories.some((r) => r.toLowerCase() === repository.toLowerCase());
+export const inRepositories = (token: TokenRow, repository: string) => token.repositories === null || token.repositories.some((r) => sameRepository(r, repository));
 const covers = (scope: Permissions[Action], token: TokenRow, schedule: ScheduleRow) => scope === true || scope === "all" || (scope === "own" && schedule.createdByTokenId === token.id);
 export const canRead = (token: TokenRow, schedule: ScheduleRow) => inRepositories(token, schedule.repository) && covers(token.permissions.read, token, schedule);
 

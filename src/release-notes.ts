@@ -2,7 +2,7 @@ import type { Observation } from "./apple";
 import type { Archive } from "./builds";
 import type { AppleObserver } from "./config";
 import type { Store } from "./store";
-import { compareVersions, parseVersion, type NoteEntry, type NoteWrite } from "./validation";
+import { compareVersions, parseVersion, sameRepository, type NoteEntry, type NoteWrite } from "./validation";
 
 type Build = Pick<Archive["snapshot"], "version" | "number" | "included" | "variant">;
 export type Edition = NoteWrite & Build & { actor: string; at: string; revision: number; launches: NoteEntry[] };
@@ -80,7 +80,7 @@ export async function refreshNotes(store: Pick<Store, "verifiedEditions" | "note
     const { snapshot, receipt } = archive;
     const { version, number, snapshotId, revision } = edit;
     if (snapshot.id !== snapshotId || receipt?.snapshotId !== snapshotId || snapshot.bundleId !== app.bundleId ||
-        snapshot.appId !== app.appId || snapshot.platform !== app.platform || snapshot.repository.toLowerCase() !== app.repository.toLowerCase()) continue;
+        snapshot.appId !== app.appId || snapshot.platform !== app.platform || !sameRepository(snapshot.repository, app.repository)) continue;
     const matches = history.get(version + "/" + number) ?? [];
     const item = matches[0];
     if (matches.length !== 1 || !item?.valid || (item.mapping && item.mapping.sha !== snapshot.sha)) continue;

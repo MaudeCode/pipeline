@@ -2,18 +2,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createPrivateKey, type KeyObject } from "node:crypto";
 import type { Logger } from "./log";
 import { signedJwt, type TagSigner } from "./signing";
-import type { UsageRow } from "./store";
+import { HOUR_MS, MINUTE_MS, type UsageRow } from "./store";
+import { repositoryKey } from "./validation";
 
 const API_VERSION = "2026-03-10";
-const TOKEN_REFRESH_MARGIN_MS = 5 * 60_000;
-export const DEFAULT_RETRY_MS = 60_000;
-const HOUR_MS = 60 * 60_000;
+const TOKEN_REFRESH_MARGIN_MS = 5 * MINUTE_MS;
+export const DEFAULT_RETRY_MS = MINUTE_MS;
 /** How long the list of installed repositories is reused. GitHub reports each change to it, which ends that early. */
 const INSTALLED_TTL_MS = HOUR_MS;
 /** Leave headroom below GitHub's shared secondary limit when a page fans out across installations. */
 const MAX_CONCURRENT_REQUESTS = 8;
 /** How long a repository's workflow and ref lists are reused before GitHub is asked again. */
-export const LISTING_TTL_MS = 60_000;
+export const LISTING_TTL_MS = MINUTE_MS;
 /** The answers kept to revalidate: at most this many, of this many bytes together, and none larger than the last. */
 const KEPT_ANSWERS = 512;
 const KEPT_BYTES = 32 * 1024 * 1024;
@@ -44,6 +44,16 @@ export class GitHubError extends Error {
     readonly retryAt?: number,
   ) {
     super(message);
+  }
+}
+
+/** Return `fallback` when `promise` rejects with a GitHub 404; rethrow every other error. */
+export async function orNotFound<T>(promise: Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await promise;
+  } catch (err) {
+    if (err instanceof GitHubError && err.status === 404) return fallback;
+    throw err;
   }
 }
 
@@ -359,7 +369,7 @@ export class GitHubTransport {
   /** Whether a rate limit has requests about this repository, or without one any at all, refused here for now. */
   limited(repository?: string): boolean {
     if (repository === undefined) return [...this.blockedUntil.keys()].some(this.isBlocked);
-    const installation = this.installed?.repositories.get(repository.toLowerCase())?.installation;
+    const installation = this.installed?.repositories.get(repositoryKey(repository))?.installation;
     return this.isBlocked(APP) || (installation !== undefined && this.isBlocked(installation));
   }
 
@@ -382,7 +392,7 @@ export class GitHubTransport {
     }
     const token = (await res.json()) as { token: string; expires_at: string };
     const expiresAt = Date.parse(token.expires_at);
-    this.opts.log.addSecret(token.token, Number.isFinite(expiresAt) ? expiresAt + 60_000 : Infinity);
+    this.opts.log.addSecret(token.token, Number.isFinite(expiresAt) ? expiresAt + MINUTE_MS : Infinity);
     return token;
   }
 
@@ -433,7 +443,7 @@ export class GitHubTransport {
 
   /** Detach the reads in flight about a repository, or all of them, whose answers can predate a change, so the next caller asks GitHub again. */
   invalidateReads(repository?: string): void {
-    const prefix = repository === undefined ? "" : repository.toLowerCase() + "\n";
+    const prefix = repository === undefined ? "" : repositoryKey(repository) + "\n";
     for (const key of this.pendingReads.keys()) if (key.startsWith(prefix)) this.pendingReads.delete(key);
   }
 
@@ -447,7 +457,7 @@ export class GitHubTransport {
   readPage(path: string, auth: string | Token, what: string): Promise<{ body: unknown; next: string | null }> {
     const url = path.startsWith("http") ? path : this.opts.apiUrl + path;
     const repository = new URL(url).pathname.match(/\/repos\/([^/]+\/[^/]+)/)?.[1];
-    const key = repository && typeof auth !== "string" ? `${repository.toLowerCase()}\n${url}\n${auth.scope}` : null;
+    const key = repository && typeof auth !== "string" ? `${repositoryKey(repository)}\n${url}\n${auth.scope}` : null;
     const load = async () => {
       const kept = key === null ? undefined : this.kept.get(key);
       const res = await this.request("GET", path, auth, undefined, kept?.etag ?? undefined);
@@ -492,7 +502,7 @@ export class GitHubTransport {
         // Listing needs only metadata: this token cannot touch Actions.
         const token = await this.installationToken(id, METADATA);
         const { items: repos } = await this.paginate("/installation/repositories?per_page=100", token, (b) => (b as { repositories: { id: number; full_name: string }[] }).repositories, what);
-        for (const r of repos) repositories.set(r.full_name.toLowerCase(), { id: r.id, fullName: r.full_name, installation: id });
+        for (const r of repos) repositories.set(repositoryKey(r.full_name), { id: r.id, fullName: r.full_name, installation: id });
       } catch (err) {
         // One installation's rate limit does not keep the others from being listed.
         if (!(err instanceof GitHubError) || err.retryAt === undefined) throw err;
@@ -548,7 +558,7 @@ export class GitHubTransport {
   async resolve(repository: string): Promise<Installed | null> {
     for (const refresh of [false, true]) {
       const { repositories, unlisted } = await this.installedList(refresh);
-      const found = repositories.get(repository.toLowerCase());
+      const found = repositories.get(repositoryKey(repository));
       if (found) return found;
       if (unlisted && this.opts.now() < unlisted.retryAt!) throw unlisted;
     }
@@ -600,7 +610,7 @@ export class GitHubTransport {
   // The listing lifetime avoids a network trip. On expiry the pages revalidate through readPage.
   listing<T>(kind: string, repository: string, load: () => Promise<T>, ttl = LISTING_TTL_MS, loadedAt = this.opts.now()): Promise<T> {
     const now = this.opts.now();
-    const key = `${kind}:${repository.toLowerCase()}`;
+    const key = `${kind}:${repositoryKey(repository)}`;
     const hit = this.listings.get(key);
     if (hit && now < hit.expiresAt && now - hit.loadedAt < ttl) return hit.value as Promise<T>;
     for (const [existingKey, entry] of this.listings) {
@@ -613,6 +623,6 @@ export class GitHubTransport {
   }
 
   listingLoadedAt(kind: string, repository: string): number | undefined {
-    return this.listings.get(`${kind}:${repository.toLowerCase()}`)?.loadedAt;
+    return this.listings.get(`${kind}:${repositoryKey(repository)}`)?.loadedAt;
   }
 }

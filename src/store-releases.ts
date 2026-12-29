@@ -1,4 +1,4 @@
-import type { StoreCore } from "./store-core";
+import { DAY_MS, MINUTE_MS, type StoreCore } from "./store-core";
 
 /** The run a release start named, as the cut's answer carries it. */
 export type ReleaseRun = { id: number; htmlUrl: string | null };
@@ -16,14 +16,14 @@ export type FixedKind = "comparison" | "tag" | "deployment";
 const FIXED_KEPT = 20;
 /** How long a saved answer is given out before GitHub is asked again: while something in it runs, and otherwise. */
 const ACTIVE_ANSWER_MS = 10_000;
-export const IDLE_ANSWER_MS = 60_000;
+export const IDLE_ANSWER_MS = MINUTE_MS;
 /** The second of those while webhooks are working, and so say when one no longer stands. */
-export const WEBHOOK_ANSWER_MS = 10 * 60_000;
+export const WEBHOOK_ANSWER_MS = 10 * MINUTE_MS;
 /** The answer of a row that so far only carries a mark. */
 const UNREAD = "null";
 
 /** How long a start is kept. Its run can go on for 35 days, and be run again up to 30 days after it was made. */
-const START_KEPT_MS = 90 * 24 * 60 * 60_000;
+const START_KEPT_MS = 90 * DAY_MS;
 
 export class ReleasesStore {
   /** The starts this process is at work on. */

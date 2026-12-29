@@ -12,8 +12,8 @@ import { createEvents } from "./events";
 import { buildFlags, decideFlag, enabledForDistribution, importChanges, importFlags, manifestStatus, promotes, type Catalog, type FlagAudit } from "./feature-flags";
 import { GitHubClient, GitHubError, LOG_LIMIT_BYTES, type ReleaseState } from "./github";
 import {
-  authorize, canRead, conditional, count, createFromGitHub, encoder, HOUR, HttpError, id, inRepositories,
-  json, limitParam, MINUTE, operatorOnly, readJson, representation, who, WRITTEN, type Action,
+  authorize, canRead, conditional, createFromGitHub, encoder, HttpError, id, inRepositories,
+  json, limitParam, operatorOnly, readJson, representation, who, WRITTEN, type Action,
 } from "./http";
 import { Logger, registerDatabaseSecret } from "./log";
 import { createMcp } from "./mcp";
@@ -22,19 +22,19 @@ import { CALLBACK_PATH, Oidc, PKCE_TOKEN_PATTERN, SignInBusyError } from "./oidc
 import { createPages, DUO_USER_AGENT_PREFIX, SECURITY_HEADERS, sessionView, signedInDocument } from "./pages";
 import {
   buildView, catalogView, changelogView, cleanupView, distributionView, FLAG_STATES, flagView, jobView,
-  occurrenceViews, OUTCOMES, rebuildRunTag, relayView, releaseRunTag, runView, scheduleView, scheduleViews,
+  occurrenceViews, OUTCOMES, pluralize, rebuildRunTag, relayView, releaseRunTag, runView, scheduleView, scheduleViews,
   tokenView, trackingView, webhookView, webhookWorks, type Outcome,
 } from "./projection";
 import { connectRelay, diagnostics, RELAY_BODY_LIMIT, relayApp, relayHealth, replay, type CachePeer, type RelayQuery } from "./relay";
 import { notesFor, prepareEdition, refreshNotes, type Edition, type Publication } from "./release-notes";
 import { createReleases, type ReleaseBuild } from "./releases";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
-import { Store, type ScheduleFields, type ScheduleRow, type TokenRow } from "./store";
+import { HOUR_MS, MINUTE_MS, Store, type ScheduleFields, type ScheduleRow, type TokenRow } from "./store";
 import {
-  buildInput, flagWrite, FULL_SHA, isValidWorkflow, noteWrite, productReceipt, relayId, relayReplay, validateAppleKey,
-  validateAppleWebhook, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays,
-  validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken,
-  workflowReference, type FieldErrors, type Validation,
+  buildInput, flagWrite, FULL_SHA, isValidWorkflow, noteWrite, productReceipt, relayId, relayReplay, repositoryKey,
+  sameRepository, validateAppleKey, validateAppleWebhook, validateDeployment, validateHistory, validateKanvil,
+  validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming,
+  validateToken, workflowReference, type FieldErrors, type Validation,
 } from "./validation";
 import { APPLE_PATH, WEBHOOK_PATH } from "./webhook";
 import { createWebhookWorker } from "./webhook-worker";
@@ -156,7 +156,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   const trustedApps = config.builds?.apps.filter(a => a.platform === "IOS") ?? [];
   /** The server's settings decide what is tracked of an app they name, whatever the page has saved. */
   const serverApp = ({ appId, repository }: Pick<AppleObserver, "appId" | "repository">) =>
-    given.apple.find(a => a.appId === appId || a.repository.toLowerCase() === repository.toLowerCase());
+    given.apple.find(a => a.appId === appId || sameRepository(a.repository, repository));
   const appleFixed = given.apple.length > 0 && trustedApps.every(serverApp);
   const readConnections = async (): Promise<Connections | null> => {
     const contents = await store.getConnections();
@@ -293,10 +293,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   }
 
   const authenticateWorkflow = workflowAuth(config.builds, send, now);
-  const buildApp = (repository: string) => config.builds?.apps.find(a => a.repository.toLowerCase() === repository.toLowerCase());
+  const buildApp = (repository: string) => config.builds?.apps.find(a => sameRepository(a.repository, repository));
 
   function observer(repository: string): AppleObserver | undefined {
-    return config.apple.find(a => a.repository.toLowerCase() === repository.toLowerCase()) ??
+    return config.apple.find(a => sameRepository(a.repository, repository)) ??
       (demoObserver?.repository === repository ? demoObserver : undefined);
   }
 
@@ -434,10 +434,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     reviewBadge,
   });
 
-  const loginLimiter = new RateLimiter(10, MINUTE, now);
-  const oidcLoginLimiter = new RateLimiter(20, MINUTE, now);
-  const nativeExchangeLimiter = new RateLimiter(20, MINUTE, now);
-  const webhookFailureLimiter = new RateLimiter(30, MINUTE, now);
+  const loginLimiter = new RateLimiter(10, MINUTE_MS, now);
+  const oidcLoginLimiter = new RateLimiter(20, MINUTE_MS, now);
+  const nativeExchangeLimiter = new RateLimiter(20, MINUTE_MS, now);
+  const webhookFailureLimiter = new RateLimiter(30, MINUTE_MS, now);
 
   webhookWorker = createWebhookWorker({
     store,
@@ -478,8 +478,8 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const { value } = await validateForRepository(req, principal, (body, repository) => {
       const v = validateSchedule(body, repository);
       const interval = principal.kind === "token" ? principal.token.limits.minIntervalMinutes : undefined;
-      if (v.ok && interval && runsCloserThan(parseCron(v.value.cron), v.value.timezone, now(), interval * MINUTE)) {
-        return { ok: false, errors: { cron: `This token's schedules must run at least ${count(interval, "minute")} apart` } };
+      if (v.ok && interval && runsCloserThan(parseCron(v.value.cron), v.value.timezone, now(), interval * MINUTE_MS)) {
+        return { ok: false, errors: { cron: `This token's schedules must run at least ${pluralize(interval, "minute")} apart` } };
       }
       return v;
     }, { action, error: "Invalid schedule" });
@@ -497,7 +497,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       }
       const { maxSchedules } = token.limits;
       if (maxSchedules && (await store.countTokenSchedules(token.id)) >= maxSchedules) {
-        throw new HttpError(409, { error: `This token may create at most ${count(maxSchedules, "schedule")}` });
+        throw new HttpError(409, { error: `This token may create at most ${pluralize(maxSchedules, "schedule")}` });
       }
       return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(fields, token.id)), allowed) }, 201);
     });
@@ -582,7 +582,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const rows = github.takeUsage();
     if (!rows.length) return;
     try {
-      await store.addUsage(rows, now() - USAGE_HOURS * HOUR);
+      await store.addUsage(rows, now() - USAGE_HOURS * HOUR_MS);
     } catch (err) {
       github.count(...rows);
       log.error("Saving GitHub usage failed", { error: err });
@@ -674,7 +674,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   async function historyView(scheduleIds?: number[], limit = HISTORY_LIMIT, filter: { repository?: string; outcome?: Outcome } = {}, allowedRepository?: (repository: string) => boolean) {
     const { repository, outcome } = filter;
     if (repository) {
-      const inRepository = (await store.listSchedules()).filter((s) => s.repository.toLowerCase() === repository.toLowerCase()).map((s) => s.id);
+      const inRepository = (await store.listSchedules()).filter((s) => sameRepository(s.repository, repository)).map((s) => s.id);
       scheduleIds = scheduleIds ? scheduleIds.filter((i) => inRepository.includes(i)) : inRepository;
     }
     const scan = outcome || allowedRepository ? Math.max(HISTORY_SCAN, limit) : limit;
@@ -703,7 +703,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       kanvil: given.kanvil ? { url: given.kanvil.url, fixed: true } : kanvil ? { url: kanvil.url, fixed: false } : null,
       apps: await Promise.all(tracked.map(async app => {
         const fixed = serverApp(app);
-        const project = !fixed ? tickets?.[app.repository.toLowerCase()] :
+        const project = !fixed ? tickets?.[repositoryKey(app.repository)] :
           fixed.cleanup?.mode === "live" && config.kanvil && config.cleanupToken ? { id: fixed.cleanup.projectId, name: "Set on the server" } : null;
         return { ...trackingView(app, await store.appleObservation(app.scope)), fixed: !!fixed, project: project ?? null };
       })),
@@ -763,8 +763,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const project = projectId === null ? undefined : (await ticketProjects(signal)).find(p => p.id === projectId);
       if (projectId !== null && !project) throw new HttpError(422, { error: "Choose a project this Kanvil token can add tickets to" });
       change = saved => {
-        const { [app.repository.toLowerCase()]: _, ...tickets } = saved.tickets ?? {};
-        return { ...saved, tickets: project ? { ...tickets, [app.repository.toLowerCase()]: project } : tickets };
+        const key = repositoryKey(app.repository);
+        const { [key]: _, ...tickets } = saved.tickets ?? {};
+        return { ...saved, tickets: project ? { ...tickets, [key]: project } : tickets };
       };
     }
     await connect(change);
@@ -1127,7 +1128,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         repositories,
         repositoriesError,
         timeZones: TIME_ZONES,
-        catchUpMinutes: CATCH_UP_MS / 60_000,
+        catchUpMinutes: CATCH_UP_MS / MINUTE_MS,
         session: principal.kind === "token" ? { method: "apiToken", label: `Token ${principal.token.name}` } : sessionView((await auth.identity(req)) ?? { method: "token" }),
         version: config.version,
       });
@@ -1156,7 +1157,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       operatorOnly(principal);
       const hours = limitParam(url, 24, USAGE_HOURS, "hours");
       return json({
-        usage: (await store.usageSince(now() - hours * HOUR)).map((row) => ({ ...row, hour: new Date(row.hour).toISOString() })),
+        usage: (await store.usageSince(now() - hours * HOUR_MS)).map((row) => ({ ...row, hour: new Date(row.hour).toISOString() })),
         installations: [...github.remaining].map(([installation, { remaining, resetAt }]) => ({ installation, remaining, resetAt: new Date(resetAt).toISOString() })),
       });
     }
@@ -1363,11 +1364,11 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       if (action === "trigger") {
         await scheduleFor(principal, "trigger", scheduleId);
         const cooldown = principal.kind === "token" ? (principal.token.limits.triggerCooldownMinutes ?? 0) : 0;
-        const result = await scheduler.trigger(scheduleId, cooldown * MINUTE);
+        const result = await scheduler.trigger(scheduleId, cooldown * MINUTE_MS);
         if (result === "not_found") throw new HttpError(404, { error: "Schedule not found" });
         if (result === "conflict") throw new HttpError(409, { error: "A manual trigger for this schedule is already in progress" });
         if ("retryAfterMs" in result) {
-          return json({ error: `This token may trigger a schedule once every ${count(cooldown, "minute")}` }, 429, { "Retry-After": String(Math.ceil(result.retryAfterMs / 1000)) });
+          return json({ error: `This token may trigger a schedule once every ${pluralize(cooldown, "minute")}` }, 429, { "Retry-After": String(Math.ceil(result.retryAfterMs / 1000)) });
         }
         return occurrenceResponse(result.occurrenceId, 201, allowed);
       }
@@ -1583,7 +1584,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const { revision, etag, bytes, verified } = snapshot;
     const matches = peer.current.revision === revision && peer.current.etag === etag;
     const refresh = async () => {
-      const repository = app.repository.toLowerCase();
+      const repository = repositoryKey(app.repository);
       if (snapshot.dispatched || repository !== "xenonbrowser/browser") return;
       await scheduler.refreshWebsite(relayApp, repository, revision, etag, async () => {
         // An Apple wake, receipt or new observation may have overtaken the public read.

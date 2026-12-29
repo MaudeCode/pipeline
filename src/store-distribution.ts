@@ -6,7 +6,7 @@ import type { AppleObserver } from "./config";
 import type { Raw } from "./database";
 import type { Catalog, FlagAudit } from "./feature-flags";
 import { refreshNotes, type Edition, type Publication } from "./release-notes";
-import type { StoreCore } from "./store-core";
+import { MINUTE_MS, type StoreCore } from "./store-core";
 import type { BuildMapping } from "./validation";
 
 export class DistributionStore {
@@ -186,7 +186,7 @@ export class DistributionStore {
     const attempt = randomUUID();
     const won = await this.core.run(`UPDATE flag_cleanups SET attempt = ?, due_at = ?, shipment = ?
       WHERE app_id = ? AND platform = ? AND feature_id = ? AND ticket IS NULL AND shadow_snapshots IS NULL AND quarantine IS NULL AND due_at <= ?`,
-      attempt, now + 60_000, JSON.stringify(shipment), appId, platform, featureId, now);
+      attempt, now + MINUTE_MS, JSON.stringify(shipment), appId, platform, featureId, now);
     return won ? attempt : null;
   }
 

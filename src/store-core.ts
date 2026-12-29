@@ -26,6 +26,13 @@ export type Outcome = StoreOutcome | DeploymentOutcome;
  */
 export type Change = { resource: string; repository?: string; id?: number; key?: string; seen?: string; by?: string };
 
+/** Shared server duration constants in milliseconds. */
+export const MINUTE_MS = 60_000;
+export const HOUR_MS = 60 * MINUTE_MS;
+export const DAY_MS = 24 * HOUR_MS;
+/** How long GitHub keeps a webhook delivery in its list. */
+export const DELIVERIES_KEPT_MS = 3 * DAY_MS;
+
 /** How many of the log's entries are kept. A page that last heard of an older one reads everything. */
 export const CHANGES_KEPT = 10_000;
 

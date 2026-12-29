@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { FULL_SHA, relayId } from "./validation";
+import { FULL_SHA, relayId, repositoryKey } from "./validation";
 import { UUID, type Config } from "./config";
 import type { Logger } from "./log";
 import { APPLE_PATH, WEBHOOK_PATH, webhookLimit } from "./webhook";
@@ -315,7 +315,7 @@ function snapshot(answer: unknown, scope: RelayScope) {
     if (!relayId(id) || !natural(generation) ||
         (reason !== "expired" && reason !== "refused") ||
         (source !== null && (typeof source !== "string" || !/^(apple:[0-9]{1,32}|[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100})$/.test(source))) ||
-        (scope && source !== scope.repository.toLowerCase() && (!scope.appId || source !== "apple:" + scope.appId))) return null;
+        (scope && source !== repositoryKey(scope.repository) && (!scope.appId || source !== "apple:" + scope.appId))) return null;
     rows.push({ deliveryId: id, generation, source, reason });
   }
   return { peers, queue: { depth, oldest, retrying, failed, lastSuccess,

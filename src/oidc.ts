@@ -3,11 +3,11 @@ import * as client from "openid-client";
 import { cookieHeader, digestHex, readCookie, type Identity, type ProviderSession } from "./auth";
 import { isSecureOrLoopback, type OidcConfig } from "./config";
 import type { Logger } from "./log";
-import type { Store } from "./store";
+import { MINUTE_MS, type Store } from "./store";
 
 const LOGIN_COOKIE = "gs_oidc";
-const LOGIN_TTL_MS = 10 * 60_000;
-const HANDOFF_TTL_MS = 60_000;
+const LOGIN_TTL_MS = 10 * MINUTE_MS;
+const HANDOFF_TTL_MS = MINUTE_MS;
 /** How many sign-ins may wait for the provider, and how many for the app; further attempts are refused until one finishes or expires. */
 const MAX_PENDING = 1000;
 
@@ -199,7 +199,7 @@ export class Oidc {
           ...provider,
           accessToken: tokens.access_token,
           refreshToken: tokens.refresh_token ?? provider.refreshToken,
-          checked: this.now() - 60_000,
+          checked: this.now() - MINUTE_MS,
           tokenExpires: this.now() + (tokens.expires_in ?? 300) * 1000,
         };
         // Record rotation before UserInfo, which can fail independently.

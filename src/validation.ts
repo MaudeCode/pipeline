@@ -1,7 +1,18 @@
 import type { Cron } from "croner";
-import { appleKey, isSecureOrLoopback, parseUrl } from "./config";
+import { appleKey, normalizeBaseUrl } from "./config";
 import { isTimeZone, nextOccurrence, parseCron } from "./cron";
+import { pluralize } from "./projection";
 import { LIMIT_KEYS, NO_PERMISSIONS, type Permissions, type ScheduleFields, type TokenFields, type TokenLimits } from "./store";
+
+/** Case-insensitive key for comparing or indexing GitHub `owner/repo` names. */
+export function repositoryKey(name: string): string {
+  return name.toLowerCase();
+}
+
+/** Whether two GitHub repository names refer to the same repository (case-insensitive). */
+export function sameRepository(a: string, b: string): boolean {
+  return repositoryKey(a) === repositoryKey(b);
+}
 
 export type FieldErrors<T = ScheduleFields> = Partial<Record<keyof T, string>>;
 export type Validation<T = ScheduleFields> = { ok: true; value: T } | { ok: false; errors: FieldErrors<T> };
@@ -218,7 +229,7 @@ export function suggestRelease(latest: string | null, messages: string[], total 
   const changes = messages.map(commitChange);
   const counted = (kind: "breaking" | "feature", noun: string) => {
     const n = changes.filter((c) => c === kind).length;
-    return n ? `${n} ${noun}${n === 1 ? "" : "s"} since ${latest}` : null;
+    return n ? `${pluralize(n, noun)} since ${latest}` : null;
   };
   const breaking = counted("breaking", "breaking change");
   if (breaking) return { bump: v.core[0] === 0 ? "minor" : "major", reason: breaking };
@@ -315,10 +326,10 @@ export function validateAppleWebhook(body: Record<string, unknown>): Validation<
 /** The Kanvil address and token someone entered, the address as requests to it start. */
 export function validateKanvil(body: Record<string, unknown>): Validation<{ url: string; token: string }> {
   const { value, errors } = textFields(body, { url: "address", token: "token" });
-  const url = parseUrl(value.url);
-  if (!errors.url && !(url && isSecureOrLoopback(url))) errors.url = "Enter an https address";
+  const url = errors.url ? null : normalizeBaseUrl(value.url);
+  if (!errors.url && !url) errors.url = "Enter an https address";
   if (!url || Object.keys(errors).length) return { ok: false, errors };
-  return { ok: true, value: { url: url.origin + url.pathname.replace(/\/$/, ""), token: value.token } };
+  return { ok: true, value: { url, token: value.token } };
 }
 
 /** Where an app's cleanup tickets go, or null for nowhere. */

@@ -4,17 +4,17 @@ import type { RateLimiter } from "./auth";
 import type { AppleApp, AppleObserver, BuildApp } from "./config";
 import { connectedApps, unseal } from "./connections";
 import type { GitHubClient } from "./github";
-import { HttpError, json, MINUTE } from "./http";
+import { HttpError, json } from "./http";
 import type { Logger } from "./log";
 import { webhookEventsView } from "./projection";
 import type { Scheduler } from "./scheduler";
-import { SAVED_KINDS, type CatchUp, type Change, type SavedKind, type Store, type WebhookRow } from "./store";
+import { DELIVERIES_KEPT_MS, MINUTE_MS, SAVED_KINDS, type CatchUp, type Change, type SavedKind, type Store, type WebhookRow } from "./store";
+import { repositoryKey } from "./validation";
 import { APPLE_PATH, madeStale, WEBHOOK_PATH, webhookLimit, type Delivery, type SavedRelease } from "./webhook";
 
 /** How often GitHub's list of deliveries is looked through for those that failed. */
-const DELIVERIES_EVERY_MS = 15 * 60_000;
-/** How long GitHub keeps a delivery in that list, and how many pages of 100 are read to get back to the last one seen. */
-const DELIVERIES_KEPT_MS = 3 * 24 * 60 * 60_000;
+const DELIVERIES_EVERY_MS = 15 * MINUTE_MS;
+/** How many pages of 100 are read to get back to the last delivery seen. */
 const DELIVERY_PAGES = 10;
 /** Saved answers are read again once deliveries about their repository pause for this long, or this long after the first at most. */
 const SETTLE_MS = 1_000;
@@ -79,7 +79,7 @@ export function createWebhookWorker({
 
   /** Start the local reread only when the durable marks have committed. */
   function scheduleReread(repository: string, changes: Change[]): (seen: string) => void {
-    const key = repository.toLowerCase();
+    const key = repositoryKey(repository);
     const entry: Settling = settling.get(key) ?? { repository, changes: new Map(), since: performance.now() };
     settling.set(key, entry);
     for (const change of changes) entry.changes.set(JSON.stringify(change), change);
@@ -110,10 +110,10 @@ export function createWebhookWorker({
   /** Queue what is still marked: by a process that stopped, or after a re-read that failed. */
   async function rereadMarked(): Promise<void> {
     const marked = await store.markedAnswers(source);
-    const active = new Set(marked.map((m) => m.repository.toLowerCase()));
+    const active = new Set(marked.map((m) => repositoryKey(m.repository)));
     for (const key of failing.keys()) if (!active.has(key)) failing.delete(key);
     for (const { repository } of marked) {
-      const key = repository.toLowerCase();
+      const key = repositoryKey(repository);
       if (settling.has(key) || due.has(key) || now() < (failing.get(key) ?? 0) || github.limited(repository)) continue;
       due.set(key, { repository, changes: new Map() });
     }
@@ -161,10 +161,10 @@ export function createWebhookWorker({
       failing.delete(key);
       return store.unmark(repository);
     }
-    const marked = leads ? (await store.markedAnswers(source)).filter((m) => m.repository.toLowerCase() === key) : [];
+    const marked = leads ? (await store.markedAnswers(source)).filter((m) => repositoryKey(m.repository) === key) : [];
     const results = await Promise.allSettled(marked.map((m) => answerAbout(m.kind, m.repository)));
     const failed = marked.filter((_, i) => results[i]!.status === "rejected").map((m): string => m.kind);
-    if (failed.length) failing.set(key, failing.has(key) ? now() + MINUTE : now());
+    if (failed.length) failing.set(key, failing.has(key) ? now() + MINUTE_MS : now());
     else failing.delete(key);
     const told = [...changes.values()];
     // One marked by an earlier change, which could not be read then, is news too.
@@ -343,7 +343,7 @@ export function createWebhookWorker({
   }
 
   function clearFailure(repository: string): void {
-    failing.delete(repository.toLowerCase());
+    failing.delete(repositoryKey(repository));
   }
 
   function close(): void {

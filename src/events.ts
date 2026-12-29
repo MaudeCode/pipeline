@@ -3,13 +3,13 @@ import { CHECKED_MS, ProviderUnavailable, type Auth, type Principal } from "./au
 import { DatabaseUnavailable } from "./database";
 import type { GitHubClient } from "./github";
 import { authorize, encoder, HttpError, json, WRITTEN } from "./http";
-import { SAVED_KINDS, type Change, type SavedKind, type Store } from "./store";
+import { MINUTE_MS, SAVED_KINDS, type Change, type SavedKind, type Store } from "./store";
 
 /** Comment lines on the event stream, so neither Bun's idle timeout nor a proxy closes a quiet stream. */
 const HEARTBEAT_MS = 5_000;
 const PUBLIC_STREAMS = 32;
 const PUBLIC_STREAMS_PER_PEER = 4;
-const PUBLIC_STREAM_LIFETIME_MS = 5 * 60_000;
+const PUBLIC_STREAM_LIFETIME_MS = 5 * MINUTE_MS;
 
 // Only scoped operator streams receive record identifiers. Public feeds get a refresh signal alone.
 type Stream = { tokenId: number | null; sessionHash: string | null; change(scoped: string, changes: Change[] | null): void; end(): void };

@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { appleKey, type AppleApp, type BuildApp } from "./config";
+import { repositoryKey, sameRepository } from "./validation";
 
 /** What the operator connected on the Connections page. One sealed row holds it all. */
 export type Connections = {
@@ -53,11 +54,11 @@ export function connectedApps({ apple, tickets }: Connections, trusted: BuildApp
   const { issuerId, keyId } = apple;
   return trusted.filter(a => a.platform === "IOS").map(({ repository, appId, bundleId }) => {
     const identity = { repository, appId, bundleId, platform: "IOS" as const, storefront: "us", groupId: "", publicLink: "" };
-    const project = tickets?.[repository.toLowerCase()];
+    const project = tickets?.[repositoryKey(repository)];
     return {
-      ...(repository.toLowerCase() === "xenonbrowser/browser" && { changelog: "xenon" }),
+      ...(sameRepository(repository, "xenonbrowser/browser") && { changelog: "xenon" }),
       ...identity, issuerId, keyId, key, webhookSecrets: apple.webhooks?.[appId] ?? [],
-      scope: JSON.stringify([repository.toLowerCase(), appId, bundleId, "IOS", "us", "", ""]),
+      scope: JSON.stringify([repositoryKey(repository), appId, bundleId, "IOS", "us", "", ""]),
       ...(project && { cleanup: { projectId: project.id, mode: "live" as const, scope: "app" } }),
     };
   });

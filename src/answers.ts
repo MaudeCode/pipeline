@@ -4,13 +4,14 @@ import type { GitHubClient } from "./github";
 import { createFromGitHub, HttpError, type Action } from "./http";
 import type { Logger } from "./log";
 import { runView } from "./projection";
-import { IDLE_ANSWER_MS, WEBHOOK_ANSWER_MS, type SavedKind, type Store } from "./store";
+import { IDLE_ANSWER_MS, MINUTE_MS, WEBHOOK_ANSWER_MS, type SavedKind, type Store } from "./store";
+import { repositoryKey } from "./validation";
 
 export const RUNS_LIMIT = 30;
 /** Across every repository: how many runs are listed. */
 export const ALL_RUNS_LIMIT = 50;
 /** After a start, how long GitHub's lists may take to show its run. Until then an answer without it is not taken for idle. */
-export const START_SHOWS_MS = 2 * 60_000;
+export const START_SHOWS_MS = 2 * MINUTE_MS;
 
 /** Tracks when each repository was last written to through Pipeline, pruning entries older than `START_SHOWS_MS`. */
 export class RecentWrites {
@@ -21,11 +22,11 @@ export class RecentWrites {
   note(repository: string): void {
     const at = this.now();
     this.prune(at);
-    this.at.set(repository.toLowerCase(), at);
+    this.at.set(repositoryKey(repository), at);
   }
 
   recent(repository: string): boolean {
-    return this.now() - (this.at.get(repository.toLowerCase()) ?? -Infinity) < START_SHOWS_MS;
+    return this.now() - (this.at.get(repositoryKey(repository)) ?? -Infinity) < START_SHOWS_MS;
   }
 
   prune(at = this.now()): void {
@@ -64,7 +65,7 @@ export function createAnswers({
   const reads = new Map<string, Promise<Answer>>();
   /** Reads that started before a change they may not show. */
   const overtaken = new WeakSet<Promise<Answer>>();
-  const readKey = (kind: SavedKind, repository: string) => `${kind} ${repository.toLowerCase()}`;
+  const readKey = (kind: SavedKind, repository: string) => `${kind} ${repositoryKey(repository)}`;
 
   /** From here on, whoever wants an answer of this kind about the repository, or without them any answer, has GitHub asked anew. */
   function detach(kind?: SavedKind, repository?: string): void {

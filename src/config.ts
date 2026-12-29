@@ -2,6 +2,8 @@ import { X509Certificate, createPrivateKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSshKey, type TagSigner } from "./signing";
+import { DAY_MS } from "./store-core";
+import { repositoryKey, sameRepository } from "./validation";
 
 export type Config = {
   /** Release version baked into the image; 0.0.0-dev outside a release build. */
@@ -77,6 +79,21 @@ export function parseUrl(value: string | undefined): URL | null {
   }
 }
 
+/** Parse an HTTPS-or-loopback base URL and strip trailing slashes. Records an error when `errors` is given. */
+export function normalizeBaseUrl(
+  raw: string | undefined,
+  name?: string,
+  errors?: string[],
+  allow?: (url: URL) => boolean,
+): string | null {
+  const url = parseUrl(raw?.trim());
+  if (!url || (!isSecureOrLoopback(url) && !allow?.(url))) {
+    if (errors && name) errors.push(`${name} must be an https URL`);
+    return null;
+  }
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+
 function loadOidc(env: Env, errors: string[]): OidcConfig | null {
   const names = ["OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "PUBLIC_URL", "OIDC_ALLOWED_GROUPS"];
   const clientSecret = secret(env, "OIDC_CLIENT_SECRET");
@@ -94,18 +111,16 @@ function loadOidc(env: Env, errors: string[]): OidcConfig | null {
     errors.push(`OIDC sign-in is partially configured; also set ${missing.map((n) => (n === "OIDC_CLIENT_SECRET" ? "OIDC_CLIENT_SECRET (or OIDC_CLIENT_SECRET_FILE)" : n)).join(", ")}`);
     return null;
   }
-  const issuer = parseUrl(values.OIDC_ISSUER_URL);
-  if (!issuer || !isSecureOrLoopback(issuer)) errors.push("OIDC_ISSUER_URL must be an https URL");
-  const publicUrl = parseUrl(values.PUBLIC_URL);
-  if (!publicUrl || !isSecureOrLoopback(publicUrl)) errors.push("PUBLIC_URL must be an https URL");
+  const issuerUrl = normalizeBaseUrl(values.OIDC_ISSUER_URL, "OIDC_ISSUER_URL", errors);
+  const publicUrl = normalizeBaseUrl(values.PUBLIC_URL, "PUBLIC_URL", errors);
   const allowedGroups = values.OIDC_ALLOWED_GROUPS!.split(",").map((g) => g.trim()).filter(Boolean);
   if (allowedGroups.length === 0) errors.push("OIDC_ALLOWED_GROUPS must list at least one group");
-  if (!issuer || !publicUrl) return null;
+  if (!issuerUrl || !publicUrl) return null;
   return {
-    issuer,
+    issuer: new URL(issuerUrl),
     clientId: values.OIDC_CLIENT_ID!,
     clientSecret: clientSecret!,
-    publicUrl: publicUrl.origin + publicUrl.pathname.replace(/\/$/, ""),
+    publicUrl,
     allowedGroups,
   };
 }
@@ -130,17 +145,13 @@ function service(env: Env, errors: string[], name: "COWTAIL" | "KANVIL") {
     errors.push(`${name === "COWTAIL" ? "Cowtail notifications are" : "Kanvil is"} partially configured; also set ${missing}`);
     return null;
   }
-  const url = parseUrl(raw);
-  if (!url || !isSecureOrLoopback(url)) {
-    errors.push(`${name}_URL must be an https URL`);
-    return null;
-  }
-  return { url: url.origin + url.pathname.replace(/\/$/, ""), token };
+  const url = normalizeBaseUrl(raw, `${name}_URL`, errors);
+  if (!url) return null;
+  return { url, token };
 }
 
 function loadPublicUrl(env: Env): string | null {
-  const publicUrl = parseUrl(env.PUBLIC_URL?.trim());
-  return publicUrl && isSecureOrLoopback(publicUrl) ? publicUrl.origin + publicUrl.pathname.replace(/\/$/, "") : null;
+  return normalizeBaseUrl(env.PUBLIC_URL);
 }
 
 function loadCowtail(env: Env, errors: string[]): CowtailConfig | null {
@@ -228,10 +239,12 @@ export function loadConfig(env: Env = process.env): Config {
   const dataDir = env.DATA_DIR ?? "./data";
   const databaseUrl = loadDatabaseUrl(env, errors);
   const cookieSecure = env.COOKIE_SECURE !== "false";
-  const apiUrl = parseUrl(env.GITHUB_API_URL === undefined ? "https://api.github.com" : env.GITHUB_API_URL.trim());
-  if (!apiUrl || (!isSecureOrLoopback(apiUrl) && !(!cookieSecure && apiUrl.protocol === "http:" && apiUrl.hostname === "host.docker.internal"))) {
-    errors.push("GITHUB_API_URL must be an https URL");
-  }
+  const apiUrl = normalizeBaseUrl(
+    env.GITHUB_API_URL === undefined ? "https://api.github.com" : env.GITHUB_API_URL,
+    "GITHUB_API_URL",
+    errors,
+    (u) => !cookieSecure && u.protocol === "http:" && u.hostname === "host.docker.internal",
+  );
   const config: Config = {
     version: env.PIPELINE_VERSION || "0.0.0-dev",
     host: env.HOST ?? "0.0.0.0",
@@ -244,7 +257,7 @@ export function loadConfig(env: Env = process.env): Config {
     tickSeconds: positive(env, "TICK_SECONDS", 15, errors),
     // On SQLite there is no other copy to send anyone to.
     stopDelayMs: positive(env, "STOP_DELAY_SECONDS", databaseUrl === null ? 0 : 5, errors, true) * 1000,
-    sessionMs: positive(env, "SESSION_DAYS", 30, errors) * 24 * 60 * 60_000,
+    sessionMs: positive(env, "SESSION_DAYS", 30, errors) * DAY_MS,
     dispatchTimeoutMs: positive(env, "DISPATCH_TIMEOUT_SECONDS", 15, errors) * 1000,
     fakeGitHub,
     fakeGitHubLatencyMs: Math.max(Number(env.FAKE_GITHUB_LATENCY_MS) || 0, 0),
@@ -257,18 +270,18 @@ export function loadConfig(env: Env = process.env): Config {
     publicUrl: loadPublicUrl(env),
     oidc: loadOidc(env, errors),
     github: {
-      apiUrl: apiUrl ? apiUrl.origin + apiUrl.pathname.replace(/\/$/, "") : "",
+      apiUrl: apiUrl ?? "",
       appId,
       privateKey,
       tagSigner: loadTagSigner(env, errors),
     },
   };
   for (const app of config.apple) {
-    const build = config.builds?.apps.find(b => b.repository.toLowerCase() === app.repository.toLowerCase() || b.appId === app.appId);
+    const build = config.builds?.apps.find(b => sameRepository(b.repository, app.repository) || b.appId === app.appId);
     if (app.cleanup && (!build || !config.kanvil || (app.cleanup.mode === "live" && !config.cleanupToken))) {
       errors.push("Apple cleanup requires matching BUILD_WORKFLOWS, Kanvil access and a KANVIL_CLEANUP_TOKEN for live delivery");
     }
-    if (build && (build.repository.toLowerCase() !== app.repository.toLowerCase() || build.appId !== app.appId ||
+    if (build && (!sameRepository(build.repository, app.repository) || build.appId !== app.appId ||
         build.bundleId !== app.bundleId || build.platform !== app.platform)) errors.push("BUILD_WORKFLOWS must agree with APPLE_APPS");
   }
   if (errors.length) throw new ConfigError(`Invalid configuration:\n- ${errors.join("\n- ")}`);
@@ -317,18 +330,18 @@ function loadApple(env: Env, errors: string[]): AppleApp[] {
         .every(value => typeof value === "string" && value.trim() && !value.includes("\0")) ||
         !/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^\d+$/.test(appId) || platform !== "IOS" ||
         !/^[a-z]{2}$/.test(storefront) || !/^[\w-]+$/.test(groupId) || !/^https:\/\/testflight\.apple\.com\/join\/[\w-]+$/.test(publicLink) ||
-        webhookSecret.length < 16 || ((bundleId === "dev.kil.xenon" || repository.toLowerCase() === "xenonbrowser/browser") && storefront !== "us")) throw new Error();
+        webhookSecret.length < 16 || ((bundleId === "dev.kil.xenon" || sameRepository(repository, "xenonbrowser/browser")) && storefront !== "us")) throw new Error();
       if (changelog !== undefined) {
         if (typeof changelog !== "string" || !/^[a-z][a-z0-9-]{0,62}$/.test(changelog) || unique.has("feed:" + changelog)) throw new Error();
         unique.add("feed:" + changelog);
       }
-      for (const id of [repository.toLowerCase(), appId, webhookSecret]) {
+      for (const id of [repositoryKey(repository), appId, webhookSecret]) {
         if (unique.has(id)) throw new Error();
         unique.add(id);
       }
       const key = appleKey(privateKey);
       if (!key) throw new Error();
-      const scope = JSON.stringify([repository.toLowerCase(), appId, bundleId, platform, storefront, groupId, publicLink]);
+      const scope = JSON.stringify([repositoryKey(repository), appId, bundleId, platform, storefront, groupId, publicLink]);
       return { repository, appId, bundleId, platform, storefront, groupId, publicLink, webhookSecrets: [webhookSecret], issuerId, keyId, key, scope, changelog, cleanup };
     });
   } catch {
@@ -355,7 +368,7 @@ function loadBuilds(env: Env, errors: string[]): Config["builds"] {
           !/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[1-9]\d*$/.test(repositoryId) ||
           !Object.keys(workflows).length || !Object.entries(workflows).every(([file, variant]) =>
             /^[\w.-]+\.ya?ml$/.test(file) && (variant === "dev" || variant === "internalOnly" || variant === "distribution"))) throw new Error();
-      for (const key of [repository.toLowerCase(), "id:" + repositoryId, JSON.stringify([appId, platform])]) {
+      for (const key of [repositoryKey(repository), "id:" + repositoryId, JSON.stringify([appId, platform])]) {
         if (unique.has(key)) throw new Error();
         unique.add(key);
       }

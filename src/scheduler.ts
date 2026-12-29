@@ -2,23 +2,23 @@ import { nextOccurrence, occurrences, parseCron } from "./cron";
 import { DatabaseUnavailable } from "./database";
 import { GitHubError, type GitHubClient, type WorkflowRun } from "./github";
 import type { Logger } from "./log";
-import type { AttemptOutcome, AttemptRow, ClaimedAttempt, DeploymentRow, ScheduleFields, Store } from "./store";
+import { DAY_MS, HOUR_MS, MINUTE_MS, type AttemptOutcome, type AttemptRow, type ClaimedAttempt, type DeploymentRow, type ScheduleFields, type Store } from "./store";
+import { sameRepository } from "./validation";
 
-const MINUTE = 60_000;
 /** A missed occurrence still runs if it is at most this late. */
-export const CATCH_UP_MS = 30 * MINUTE;
+export const CATCH_UP_MS = 30 * MINUTE_MS;
 // ponytail: recovery only looks back 7 days and records at most 50 skipped occurrences per pass;
 // older gaps are logged as a count. Widen if multi-week outages need a full audit trail.
-const LOOKBACK_MS = 7 * 24 * 60 * MINUTE;
+const LOOKBACK_MS = 7 * DAY_MS;
 const SKIP_RECORD_LIMIT = 50;
 /** Reconciliation of unlinked attempts: candidate run window and polling bounds. */
-const RECONCILE_SKEW_MS = MINUTE;
-const RECONCILE_WINDOW_MS = 10 * MINUTE;
-const RECONCILE_INTERVAL_MS = MINUTE;
+const RECONCILE_SKEW_MS = MINUTE_MS;
+const RECONCILE_WINDOW_MS = 10 * MINUTE_MS;
+const RECONCILE_INTERVAL_MS = MINUTE_MS;
 const RECONCILE_MAX_CHECKS = 10;
 /** Workflow status polling bounds for known runs. */
-const POLL_INTERVAL_MS = MINUTE;
-const POLL_MAX_AGE_MS = 48 * 60 * MINUTE;
+const POLL_INTERVAL_MS = MINUTE_MS;
+const POLL_MAX_AGE_MS = 48 * HOUR_MS;
 const BATCH = 20;
 
 type TriggerResult = { occurrenceId: number } | { retryAfterMs: number } | "not_found" | "conflict";
@@ -116,7 +116,7 @@ export class Scheduler {
       const now = this.now();
       const pending = await this.store.pendingWebsite(app, revision, etag, now);
       if (!pending || !await current()) return;
-      const targets = (await this.store.listSchedules()).filter(s => s.repository.toLowerCase() === repository &&
+      const targets = (await this.store.listSchedules()).filter(s => sameRepository(s.repository, repository) &&
         s.workflow === "distribution.yml" && s.ref === "main" && Bun.deepEquals(s.inputs, { dry_run: false }));
       const target = targets[0];
       if (targets.length !== 1 || !target?.enabled) {
