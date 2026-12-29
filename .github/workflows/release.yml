@@ -29,6 +29,22 @@ env:
   REVISIONS: >-
     [if has("config") then .config.Labels else (to_entries[] | select(.key | startswith("linux/")) | .value.config.Labels) end
     | ."org.opencontainers.image.revision"] | unique
+  # Verify a GHCR reference belongs to "$sha" ("present") or does not exist yet ("missing"); fail on a conflict or inspect error.
+  CHECK_GHCR_REVISION: |
+    check_ghcr_revision() {
+      local ref="$1" sha="$2" existing
+      if existing="$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' 2>&1)"; then
+        # A rerun keeps an image from this commit and refuses one from anywhere else.
+        jq -e --arg sha "$sha" "($REVISIONS) == [\$sha]" <<<"$existing" >/dev/null \
+          || { echo "$ref already exists from another commit." >&2; return 1; }
+        echo present
+      elif grep -qi 'not found' <<<"$existing"; then
+        echo missing
+      else
+        echo "$existing" >&2
+        return 1
+      fi
+    }
 
 jobs:
   preflight:
@@ -221,16 +237,11 @@ jobs:
           [[ "$(docker image inspect pipeline:local --format '{{.Architecture}}')" == "$ARCH" ]]
           [[ "$(jq -r '."org.opencontainers.image.revision"' <<<"$labels")" == "$SHA" ]]
           [[ "$(jq -r '."org.opencontainers.image.version"' <<<"$labels")" == "$VERSION" ]]
-          if existing="$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' 2>&1)"; then
-            # A rerun keeps an image from this commit and refuses one from anywhere else.
-            jq -e --arg sha "$SHA" "($REVISIONS) == [\$sha]" <<<"$existing" >/dev/null \
-              || { echo "$ref already exists from another commit." >&2; exit 1; }
-          elif grep -qi 'not found' <<<"$existing"; then
+          source <(printf '%s\n' "$CHECK_GHCR_REVISION")
+          state="$(check_ghcr_revision "$ref" "$SHA")"
+          if [[ "$state" == missing ]]; then
             docker tag pipeline:local "$ref"
             docker push "$ref"
-          else
-            echo "$existing" >&2
-            exit 1
           fi
           mkdir -p digests
           docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest > "digests/$ARCH"
@@ -274,13 +285,8 @@ jobs:
           [[ "$PRERELEASE" == true ]] || tags+=(--tag "$IMAGE:latest")
           sources=()
           for arch in amd64 arm64; do sources+=("$IMAGE@$(cat "digests/$arch")"); done
-          if existing="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Image}}' 2>&1)"; then
-            jq -e --arg sha "$SHA" "($REVISIONS) == [\$sha]" <<<"$existing" >/dev/null \
-              || { echo "$IMAGE:$VERSION already exists from another commit." >&2; exit 1; }
-          elif ! grep -qi 'not found' <<<"$existing"; then
-            echo "$existing" >&2
-            exit 1
-          fi
+          source <(printf '%s\n' "$CHECK_GHCR_REVISION")
+          check_ghcr_revision "$IMAGE:$VERSION" "$SHA" >/dev/null
           docker buildx imagetools create "${tags[@]}" "${sources[@]}"
           digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
