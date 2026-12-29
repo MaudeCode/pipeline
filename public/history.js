@@ -19,7 +19,7 @@ import { dispatchItem } from "./ui/timeline.js";
  */
 export async function historyPage(values, limit, choices, changes, reads = readGroup(), read = null) {
   if (!changes || changes.some((c) => c.resource === "schedules")) {
-    const { schedules } = await api("GET", "/api/schedules", undefined, { read });
+    const { schedules } = await api("GET", "/api/schedules?fields=summary", undefined, { read });
     choices(schedules);
   }
   const { schedule, repository, outcome } = values;
@@ -86,6 +86,23 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
     }
   };
 
+  /** Display fields rendered by `dispatchItem`, excluding nested attempts and request inputs. @param {any} o */
+  const occurrenceSignature = (o) => {
+    const a = o.latestAttempt;
+    return [
+      o.scheduleId,
+      o.scheduleName,
+      o.repository,
+      o.trigger,
+      o.scheduledAt,
+      o.retryAt,
+      o.summary.label,
+      o.summary.tone,
+      o.attempts.length,
+      a ? [a.id, a.needsReview, a.dispatch.state, a.dispatch.error, a.workflow?.label, a.workflow?.tone, a.run?.id, a.request.repository] : null,
+    ];
+  };
+
   /** Dispatches as a timeline, grouped by the day they were scheduled for. */
   const renderHistory = () => {
     showReview();
@@ -114,7 +131,7 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
       const list = section?.querySelector("ol");
       const label = dayLabel(rows[0].scheduledAt);
       if (title && title.textContent !== label) title.textContent = label;
-      if (list) updateRows(list, rows, (o) => o, dispatchItem);
+      if (list) updateRows(list, rows, occurrenceSignature, dispatchItem);
     }
   };
 

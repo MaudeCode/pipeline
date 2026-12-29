@@ -105,6 +105,33 @@ export async function checkLiveEvents({ engine, origin, context, h, schedule }) 
     await live.locator("#d-head", { hasText: "cli" }).waitFor();
     assert.equal((await fallback).status(), 200);
     await h.call("POST", "/api/release-repositories", { repository: "acme-labs/site" });
+
+    // Filtered History ignores SSE attempts events for other schedules, and refreshes on its own.
+    const other = await h.createSchedule({ name: `Other ${engine}` });
+    try {
+      const historyConnected = waitForEvents(live);
+      await live.goto(`${origin}/history?schedule=${schedule.id}`);
+      await historyConnected;
+      const beforeRows = await live.locator("#history .timeline li").count();
+      const historyReads = /** @type {string[]} */ ([]);
+      /** @param {import("playwright-core").Request} request */
+      const watchHistory = (request) => {
+        if (new URL(request.url()).pathname === "/api/occurrences") historyReads.push(request.url());
+      };
+      live.on("request", watchHistory);
+      try {
+        // Trigger the unrelated schedule and let a real SSE event reach the browser, then trigger our schedule
+        // and wait for its new occurrence row to appear as the causal barrier.
+        await h.call("POST", `/api/schedules/${other.id}/trigger`);
+        await h.call("POST", `/api/schedules/${schedule.id}/trigger`);
+        await live.waitForFunction((n) => document.querySelectorAll("#history .timeline li").length > n, beforeRows);
+        assert.equal(historyReads.length, 1, "filtered History ignores attempts SSE events for unrelated schedules");
+      } finally {
+        live.off("request", watchHistory);
+      }
+    } finally {
+      await h.call("DELETE", `/api/schedules/${other.id}`);
+    }
   } finally {
     await live.close();
   }

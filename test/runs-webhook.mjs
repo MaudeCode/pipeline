@@ -23,6 +23,50 @@ export async function checkRunsWebhook({ engine, origin, browser, context, page,
   await page.getByRole("button", { name: "Retry run details" }).waitFor({ state: "detached" });
   assert.equal(await log.getAttribute("data-kept"), "1");
   assert.equal(await page.locator("#status").textContent(), "", "retry clears its own warning");
+
+  // Keyed Runs list/detail: sibling log toggles and detail polls keep open logs (with scrollTop),
+  // [data-rail-tool="github"], and unchanged #run-list rows intact without detaching them.
+  {
+    const buildLog = page.locator("#detail .job", { hasText: "build" }).locator("pre.log");
+    const githubTool = page.locator('#detail [data-rail-tool="github"]');
+    await githubTool.evaluate(node => node.dataset.kept = "1");
+    const scrolled = await buildLog.evaluate(node => {
+      node.scrollTop = 120;
+      return node.scrollTop;
+    });
+    assert(scrolled > 0, "expected a scrollable build log");
+    const lintJob = page.locator("#detail .job", { hasText: "lint" });
+    await lintJob.getByRole("button", { name: "Show log" }).click();
+    await lintJob.locator("pre.log").waitFor();
+    assert.equal(await buildLog.evaluate(node => node.dataset.kept), "1", "toggling a sibling log keeps the open log node");
+    assert.equal(await buildLog.evaluate(node => node.scrollTop), scrolled, "toggling a sibling log preserves open log scrollTop");
+    assert.equal(await githubTool.getAttribute("data-kept"), "1", "toggling a log preserves [data-rail-tool=github]");
+
+    // Mark an unchanged non-selected row in #run-list, then mutate the selected run's job state and refresh.
+    const unchangedRow = page.locator("#run-list li").nth(1);
+    await unchangedRow.evaluate(node => node.dataset.kept = "1");
+    const selectedRun = required(h.fake.runs.find(run => run.id === selectedId));
+    selectedRun.jobsTrail = true;
+    try {
+      const refreshedDetail = page.waitForResponse(r => new URL(r.url()).pathname === "/api/runs/" + selectedId);
+      await setVisibility(page);
+      await refreshedDetail;
+      await page.locator("#detail .job", { hasText: "build" }).locator("summary .badge", { hasText: "In progress" }).waitFor();
+      assert.equal(await buildLog.evaluate(node => node.dataset.kept), "1", "a detail poll keeps the open log node");
+      assert.equal(await buildLog.evaluate(node => node.scrollTop), scrolled, "a detail poll preserves open log scrollTop");
+      assert.equal(await githubTool.getAttribute("data-kept"), "1", "a detail poll preserves [data-rail-tool=github]");
+      assert.equal(await page.locator('#run-list li[data-kept="1"]').count(), 1, "unchanged #run-list rows survive list refresh");
+    } finally {
+      selectedRun.jobsTrail = false;
+    }
+    // Changing selection to a third row (or back) leaves unchanged rows mounted.
+    const thirdRow = page.locator("#run-list li").nth(2);
+    if (await thirdRow.count()) {
+      await thirdRow.evaluate(node => node.dataset.keptThird = "1");
+      await unchangedRow.locator("a").click();
+      assert.equal(await page.locator('#run-list li[data-kept-third="1"]').count(), 1, "changing selection keeps unchanged #run-list rows mounted");
+    }
+  }
   // Signed events identify what needs a refresh, even on the aggregate list: a job's its run's detail, a run's the list too.
   const runsTab = await context.newPage();
   try {

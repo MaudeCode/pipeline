@@ -7,7 +7,7 @@ import { readGroup, following, keepAnswer, newer, paintKept, recallAnswer, refre
 import { pageTitle, plural, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList } from "./ui/detail.js";
 import { $, badge, bone, button, durationEl, el, externalLink, githubLink, relativeEl, show, toneDot } from "./ui/elements.js";
-import { runItem, skeletonItems, skeletonList } from "./ui/list.js";
+import { keyedList, runItem, skeletonItems, skeletonList, updateRows } from "./ui/list.js";
 import { notify } from "./ui/notify.js";
 import { splitPage } from "./ui/split.js";
 
@@ -40,8 +40,28 @@ let checking = true;
 /** The chosen run, or why it could not be read. Its jobs are null until they arrive. @type {{ run: any, jobs: any[] | null } | { error: string } | null} */
 let detail = null;
 let retryReason = "";
-/** Runs read this visit, so choosing one again shows its jobs at once while they are read again. @type {Map<string, { run: any, jobs: any[] }>} */
+/** Runs read this visit, so choosing one again shows its jobs at once while they are read again (LRU, capped at 20). @type {Map<string, { run: any, jobs: any[] }>} */
 const seen = new Map();
+const SEEN_MAX = 20;
+/** @param {string} id @param {{ run: any, jobs: any[] }} entry */
+function rememberSeen(id, entry) {
+  seen.delete(id);
+  seen.set(id, entry);
+  while (seen.size > SEEN_MAX) {
+    const oldest = seen.keys().next().value;
+    if (oldest === undefined) break;
+    seen.delete(oldest);
+  }
+}
+/** @param {string | null} id */
+function touchSeen(id) {
+  if (id === null) return null;
+  const entry = seen.get(id);
+  if (!entry) return null;
+  seen.delete(id);
+  seen.set(id, entry);
+  return entry;
+}
 /** Open logs by job ID. The element is kept across reloads, so its scroll position survives them. @type {Map<number, HTMLPreElement>} */
 const logs = new Map();
 
@@ -93,7 +113,7 @@ function known(id) {
   logs.clear();
   opened.clear();
   const listed = runs?.find((r) => String(r.id) === id);
-  detail = (id !== null && seen.get(id)) || (listed ? { run: listed, jobs: null } : null);
+  detail = touchSeen(id) || (listed ? { run: listed, jobs: null } : null);
 }
 
 /** The listed runs with the chosen status whose workflow, title, repository, branch or event contains the search text. */
@@ -111,7 +131,24 @@ function render() {
   $("runs-unavailable").textContent = `GitHub did not answer for ${plural(unavailable.length, "repository", "repositories")}`;
   const list = $("run-list");
   list.ariaBusy = String(!runs);
-  show(list, [repository, shown, split.selected, Boolean(runs), filters.params()], () => (!runs ? skeletonItems(6) : shown.map((r) => (split.link(runItem(r, !repository).a, r.id).parentElement ?? ""))));
+  if (!runs) {
+    if (!list.firstElementChild?.classList.contains("skeleton")) {
+      keyedList(list, [], () => el("li"));
+      list.replaceChildren(...skeletonItems(6));
+    }
+  } else {
+    const params = filters.params();
+    updateRows(
+      list,
+      shown,
+      (r) => [!repository, r.workflow, r.title, r.repository, r.branch, r.event, r.badge, r.active, r.createdAt, split.selected === String(r.id), params],
+      (r) => {
+        const { li, a } = runItem(r, !repository);
+        split.link(a, r.id);
+        return li;
+      },
+    );
+  }
   renderDetail();
 }
 
@@ -120,57 +157,110 @@ const opened = new Map();
 /** A job shows its steps without being asked when it failed, since that is what someone came to see. @param {any} job */
 const opensByItself = (job) => job.badge.tone === "error";
 
-/**
- * One job, folded to a line: its name, what it is doing now, its result and how long it took. Opened, it lists its
- * steps, and its log once asked for.
- * @param {any} job
- */
-function jobSection(job) {
+/** Per-job mounted state keyed by `.job` container, keeping `<details>` and open `<pre class="log">` in place.
+ * @type {WeakMap<HTMLElement, { job: any, section: HTMLDetailsElement, summary: HTMLElement, steps: HTMLOListElement, note: HTMLParagraphElement, lastOpen: boolean, logButton: HTMLButtonElement | null, logMode: string }>} */
+const jobState = new WeakMap();
+
+/** Create one `.job` shell whose `<details>` and open log stay mounted across polls and sibling toggles. @param {number} jobId */
+function createJobShell(jobId) {
   const wrap = el("div", undefined, "job");
   const section = el("details");
-  section.open = opened.get(job.id) ?? (opensByItself(job) || logs.has(job.id));
-  section.addEventListener("toggle", () => opened.set(job.id, section.open));
-  const head = el("summary", undefined, "block-head");
+  const summary = el("summary", undefined, "block-head");
+  const steps = el("ol", undefined, "rows");
+  const note = el("p", undefined, "muted small");
+  section.append(summary);
+  wrap.append(section);
+  const state = {
+    job: /** @type {any} */ (null),
+    section,
+    summary,
+    steps,
+    note,
+    lastOpen: false,
+    logButton: /** @type {HTMLButtonElement | null} */ (null),
+    logMode: "",
+  };
+  section.addEventListener("toggle", () => {
+    if (section.open === state.lastOpen) return;
+    state.lastOpen = section.open;
+    opened.set(jobId, section.open);
+  });
+  jobState.set(wrap, state);
+  return wrap;
+}
+
+/** Update a mounted `.job` shell in place without detaching `<details>` or an open `<pre class="log">`. @param {HTMLElement} wrap @param {any} job */
+function updateJobShell(wrap, job) {
+  const state = jobState.get(wrap);
+  if (!state) return;
+  state.job = job;
+  const { section, summary, steps, note } = state;
+  const wantOpen = opened.get(job.id) ?? (opensByItself(job) || logs.has(job.id));
+  if (section.open !== wantOpen) {
+    state.lastOpen = wantOpen;
+    section.open = wantOpen;
+  }
   // While a job runs, the step it is on says more than "in progress".
   const current = job.active ? job.steps.find((/** @type {any} */ s) => s.running) : null;
-  const name = el("strong", job.name);
-  name.title = current ? `${job.name} · ${current.name}` : job.name;
-  if (current) {
-    const step = el("span", current.name, "sub");
-    step.title = current.name;
-    name.append(step);
-  }
-  head.append(...toneDot(job.badge, job.running, { decorative: true }), name, badge(job.badge), durationEl(job.startedAt, job.completedAt, "muted small"));
-  const steps = el("ol", undefined, "rows");
-  steps.append(
-    ...job.steps.map((/** @type {any} */ s) => {
-      const li = el("li");
-      const label = el("span", s.name, "label");
-      label.title = s.name;
-      li.append(...toneDot(s.badge, s.running), label, durationEl(s.startedAt, s.completedAt));
-      return li;
-    }),
-  );
-  section.append(head, ...(job.steps.length ? [steps] : [el("p", job.badge.label, "muted small")]), ...(logs.has(job.id) ? [/** @type {HTMLPreElement} */ (logs.get(job.id))] : []));
-  wrap.append(section);
-  if (!job.active) {
-    wrap.append(
-      logs.has(job.id)
-        ? button("Hide log", "file-text", async () => (logs.delete(job.id), renderDetail()), "quiet active")
-        : button("Show log", "file-text", async () => {
-            const text = await detailReads.get(`/api/jobs/${job.id}/log?${new URLSearchParams({ repository: home(split.selected) ?? "" })}`);
-            if (text === null) return;
-            const pre = el("pre", text, "log");
-            pre.tabIndex = 0;
-            pre.setAttribute("aria-label", `Log of ${job.name}`);
-            logs.set(job.id, pre);
-            opened.set(job.id, true);
-            renderDetail();
-            pre.scrollTop = pre.scrollHeight; // A failure is at the end.
-          }, "quiet"),
+  show(summary, [job.name, job.badge, job.running, current?.name ?? null, job.startedAt, job.completedAt], () => {
+    const name = el("strong", job.name);
+    name.title = current ? `${job.name} · ${current.name}` : job.name;
+    if (current) {
+      const step = el("span", current.name, "sub");
+      step.title = current.name;
+      name.append(step);
+    }
+    return [...toneDot(job.badge, job.running, { decorative: true }), name, badge(job.badge), durationEl(job.startedAt, job.completedAt, "muted small")];
+  });
+  if (job.steps.length) {
+    note.remove();
+    if (steps.parentElement !== section) summary.after(steps);
+    show(steps, job.steps, () =>
+      job.steps.map((/** @type {any} */ s) => {
+        const li = el("li");
+        const label = el("span", s.name, "label");
+        label.title = s.name;
+        li.append(...toneDot(s.badge, s.running), label, durationEl(s.startedAt, s.completedAt));
+        return li;
+      }),
     );
+  } else {
+    steps.remove();
+    if (note.textContent !== job.badge.label) note.textContent = job.badge.label;
+    if (note.parentElement !== section) summary.after(note);
   }
-  return wrap;
+  const log = logs.get(job.id);
+  if (log) {
+    if (log.parentElement !== section) section.append(log);
+  } else {
+    section.querySelector(":scope > pre.log")?.remove();
+  }
+  const wantMode = job.active ? "" : logs.has(job.id) ? "hide" : "show";
+  if (state.logMode !== wantMode) {
+    state.logButton?.remove();
+    state.logButton = null;
+    state.logMode = wantMode;
+    if (wantMode === "hide") {
+      state.logButton = button("Hide log", "file-text", async () => {
+        logs.delete(job.id);
+        renderDetail();
+      }, "quiet active");
+      wrap.append(state.logButton);
+    } else if (wantMode === "show") {
+      state.logButton = button("Show log", "file-text", async () => {
+        const text = await detailReads.get(`/api/jobs/${job.id}/log?${new URLSearchParams({ repository: home(split.selected) ?? "" })}`);
+        if (text === null) return;
+        const pre = el("pre", text, "log");
+        pre.tabIndex = 0;
+        pre.setAttribute("aria-label", `Log of ${state.job.name}`);
+        logs.set(job.id, pre);
+        opened.set(job.id, true);
+        renderDetail();
+        pre.scrollTop = pre.scrollHeight; // A failure is at the end.
+      }, "quiet");
+      wrap.append(state.logButton);
+    }
+  }
 }
 
 /** How the jobs stand, in a line: "3 of 8 done · 1 failed · 2 running". @param {any[]} jobs */
@@ -186,53 +276,103 @@ function tally(jobs) {
 
 let warning = "";
 const retry = button("Retry run details", "refresh-cw", () => refresh([{ resource: "selection" }]), "quiet");
+/** Mounted run detail shell, reused across updates so header tools and open logs stay intact.
+ * @type {{ head: HTMLElement, jobsBlock: HTMLElement, jobsHead: HTMLElement, tally: HTMLElement, jobsBody: HTMLElement, jobsMode: string, factsBlock: HTMLElement, factsList: HTMLElement } | null} */
+let detailShell = null;
+
+function createDetailShell() {
+  const head = el("div", undefined, "detail-head");
+  head.ariaBusy = "false";
+  const jobsBody = el("div");
+  const jobsBlock = block("Jobs", undefined, jobsBody);
+  const jobsHead = /** @type {HTMLElement} */ (jobsBlock.querySelector(".block-head"));
+  const tallyEl = el("span", undefined, "muted small");
+  const factsList = el("dl", undefined, "facts");
+  const factsBlock = block("Details", undefined, factsList);
+  return { head, jobsBlock, jobsHead, tally: tallyEl, jobsBody, jobsMode: "", factsBlock, factsList };
+}
 
 function renderDetail() {
   const pane = $("detail");
   const idle = split.selected === null;
   pane.className = idle ? "detail-pane idle" : "detail-pane";
-  if (idle) document.title = pageTitle("Runs");
-  show(pane, [repository, split.selected, detail, [...logs.keys()], Boolean(runs?.length)], () => {
-    if (idle) return [el("p", runs?.length ? "Choose a run" : "")];
-    if (!detail) {
+  if (idle) {
+    document.title = pageTitle("Runs");
+    detailShell = null;
+    show(pane, ["idle", Boolean(runs?.length)], () => [el("p", runs?.length ? "Choose a run" : "")]);
+  } else if (!detail) {
+    detailShell = null;
+    show(pane, ["loading"], () => {
       const head = detailHead([el("span", "Loading run", "sr-only"), bone("w2")], "");
       head.ariaBusy = "true";
       return [head, block("Jobs", undefined, skeletonList("rows", 3))];
-    }
-    if ("error" in detail) {
+    });
+  } else if ("error" in detail) {
+    const errorMessage = detail.error;
+    detailShell = null;
+    show(pane, ["error", errorMessage], () => {
       const head = detailHead("Run", "");
       head.ariaBusy = "false";
-      return [head, el("p", detail.error, "error")];
-    }
+      return [head, el("p", errorMessage, "error")];
+    });
+  } else {
     const { run, jobs } = detail;
     document.title = pageTitle(`${run.workflow ?? "Run"} #${run.id}`);
-
-    const { facts, fact } = factList();
-    fact("Repository", [repositoryLink(run.repository)]);
-    fact("Event", [run.event]);
-    if (run.branch) fact("Branch or tag", [run.branch]);
-    let commitUrl = "";
-    if (run.sha && run.htmlUrl) {
-      try {
-        commitUrl = new URL(`/${run.repository}/commit/${run.sha}`, run.htmlUrl).href;
-      } catch {}
+    show(pane, ["run"], () => {
+      detailShell = createDetailShell();
+      // The jobs come first: how it went, and where it failed, is what a run is opened for.
+      return [detailShell.head, detailShell.jobsBlock, detailShell.factsBlock];
+    });
+    const shell = /** @type {NonNullable<typeof detailShell>} */ (detailShell);
+    show(shell.head, [run.id, run.workflow, run.badge, run.title, run.branch, run.htmlUrl], () => [
+      ...detailHead(run.workflow ?? `Run ${run.id}`, [badge(run.badge), [run.title, run.branch].filter(Boolean).join(" · ")], githubLink(run.htmlUrl)).children,
+    ]);
+    const tallyText = jobs?.length ? tally(jobs) : "";
+    if (tallyText) {
+      if (shell.tally.textContent !== tallyText) shell.tally.textContent = tallyText;
+      if (!shell.tally.isConnected) shell.jobsHead.append(shell.tally);
+    } else shell.tally.remove();
+    if (!jobs) {
+      if (shell.jobsMode !== "loading") {
+        keyedList(shell.jobsBody, [], () => el("div"));
+        shell.jobsBody.replaceChildren(skeletonList("rows", 3));
+        shell.jobsMode = "loading";
+      }
+    } else if (!jobs.length) {
+      if (shell.jobsMode !== "empty") {
+        keyedList(shell.jobsBody, [], () => el("div"));
+        shell.jobsBody.replaceChildren(el("p", "No jobs yet", "muted small"));
+        shell.jobsMode = "empty";
+      }
+    } else {
+      shell.jobsMode = "list";
+      const keys = jobs.map((/** @type {any} */ j) => `${run.id}:${j.id}`);
+      const nodes = keyedList(shell.jobsBody, keys, (key) => createJobShell(Number(key.split(":")[1])));
+      for (let i = 0; i < jobs.length; i++) {
+        const key = keys[i];
+        const node = key ? nodes.get(key) : undefined;
+        if (node) updateJobShell(node, jobs[i]);
+      }
     }
-    const commitNode = commitUrl ? Object.assign(externalLink(commitUrl, run.sha.slice(0, 7)), { className: "mono" }) : el("code", run.sha.slice(0, 7));
-    fact("Commit", [commitNode]);
-    fact("Started", [relativeEl(run.createdAt), el("span", when(run.createdAt), "sub")]);
-    fact(run.active ? "Running for" : "Took", [durationEl(run.createdAt, run.active ? null : run.updatedAt)]);
-    if (run.attempt > 1) fact("Attempt", [String(run.attempt)]);
-
-    const content = !jobs ? [skeletonList("rows", 3)] : jobs.length ? jobs.map(jobSection) : [el("p", "No jobs yet", "muted small")];
-    const head = detailHead(run.workflow ?? `Run ${run.id}`, [badge(run.badge), [run.title, run.branch].filter(Boolean).join(" · ")], githubLink(run.htmlUrl));
-    head.ariaBusy = "false";
-    // The jobs come first: how it went, and where it failed, is what a run is opened for.
-    return [
-      head,
-      block("Jobs", jobs?.length ? el("span", tally(jobs), "muted small") : undefined, ...content),
-      block("Details", undefined, facts),
-    ];
-  });
+    show(shell.factsList, [run.repository, run.event, run.branch, run.sha, run.htmlUrl, run.createdAt, run.active, run.active ? null : run.updatedAt, run.attempt], () => {
+      const { facts, fact } = factList();
+      fact("Repository", [repositoryLink(run.repository)]);
+      fact("Event", [run.event]);
+      if (run.branch) fact("Branch or tag", [run.branch]);
+      let commitUrl = "";
+      if (run.sha && run.htmlUrl) {
+        try {
+          commitUrl = new URL(`/${run.repository}/commit/${run.sha}`, run.htmlUrl).href;
+        } catch {}
+      }
+      const commitNode = commitUrl ? Object.assign(externalLink(commitUrl, run.sha.slice(0, 7)), { className: "mono" }) : el("code", run.sha.slice(0, 7));
+      fact("Commit", [commitNode]);
+      fact("Started", [relativeEl(run.createdAt), el("span", when(run.createdAt), "sub")]);
+      fact(run.active ? "Running for" : "Took", [durationEl(run.createdAt, run.active ? null : run.updatedAt)]);
+      if (run.attempt > 1) fact("Attempt", [String(run.attempt)]);
+      return [...facts.children];
+    });
+  }
   // Keep the jobs and open log nodes intact when only the read status changed.
   if (!idle && retryReason) {
     if (!retry.isConnected) pane.querySelector(".detail-bar .toolbar")?.prepend(retry);
@@ -274,7 +414,7 @@ async function read(changes, fresh, fullRead = null) {
     if (!next || !current() || id !== split.selected) return;
     retryReason = "";
     if ("run" in next) {
-      seen.set(id, next);
+      rememberSeen(id, next);
       detail = next;
     } else {
       if (next.retryable) retryReason = next.error;
@@ -316,7 +456,6 @@ async function read(changes, fresh, fullRead = null) {
   split.render();
   if (!moved) await chosen(split.selected);
   if (!current()) return false;
-  split.render();
   return Boolean(runs?.some((/** @type {any} */ r) => r.active)) || Boolean(detail && "run" in detail && detail.run.active);
 }
 

@@ -18,9 +18,12 @@ export function keep(key, value) {
   } catch {}
 }
 
-/** The build serving this page. An answer kept by another build may have another shape, so it is not used. @type {any} */
-let embedded;
-export const firstView = () => (embedded ??= JSON.parse(document.getElementById("first-view")?.textContent ?? "{}"));
+/** The build serving this page. An answer kept by another build may have another shape, so it is not used. @type {WeakMap<object, any>} */
+const embedded = new WeakMap();
+export function firstView() {
+  if (!embedded.has(document)) embedded.set(document, JSON.parse(document.getElementById("first-view")?.textContent ?? "{}"));
+  return embedded.get(document);
+}
 const build = () => String(firstView().version);
 
 /**

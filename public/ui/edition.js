@@ -10,16 +10,18 @@ import { notify } from "./notify.js";
 
 const path = "/api/release-notes";
 
-/** @param {string} repository @param {any} snapshot @param {import("../lib/api.js").FullRead | null} [read] */
-export async function readEdition(repository, snapshot, read = null) {
+/** @param {string} repository @param {any} snapshot @param {import("../lib/api.js").FullRead | null} [read] @param {AbortSignal} [signal] */
+export async function readEdition(repository, snapshot, read = null, signal) {
   try {
     const [preview, history] = await Promise.all([
-      api("GET", path + "?" + new URLSearchParams({ repository, runId: snapshot.runId }), undefined, { read }),
-      api("GET", path + "/history?" + new URLSearchParams({ repository }), undefined, { read }),
+      api("GET", path + "?" + new URLSearchParams({ repository, runId: snapshot.runId }), undefined, { read, signal }),
+      api("GET", path + "/history?" + new URLSearchParams({ repository }), undefined, { read, signal }),
     ]);
+    if (!preview || !history || signal?.aborted) return null;
     if (preview.snapshotId !== snapshot.id || preview.revision !== history.revision) return { error: "Notes changed. Refresh this build." };
     return { repository, ...preview, publications: history.publications };
   } catch (error) {
+    if (signal?.aborted) return null;
     return { error: /** @type {Error} */ (error).message };
   }
 }

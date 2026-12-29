@@ -61,11 +61,18 @@ export async function checkAnswerAge(signedIn, origin, h) {
       await tab.close();
     }
     {
-      // Not even the list of repositories arrives, so no release view is asked for.
+      // When a returning refresh cannot even load the repository list, an unread view does not stay at Checking.
       const { tab, says } = await open(0);
       await tab.addInitScript(() => localStorage.clear()); // the copy the tab before confirmed
+      const initialRead = await holdRoute(tab, (url) => url.pathname === "/api/releases" && url.searchParams.get("repository") === STALE);
       await tab.route("**/api/release-repositories", (route) => route.fulfill({ status: 503, json: { error: "Releases interrupted" } }));
       await tab.goto(`${origin}/releases?repository=${STALE}`);
+      const initialRoute = await initialRead.route;
+      await tab.evaluate(() => {
+        window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      });
+      await initialRoute.abort().catch(() => {});
       await tab.locator("#status", { hasText: "Releases interrupted" }).waitFor();
       await says("Checked 3 hours ago", "a view nobody could ask about does not stay at Checking");
       await tab.close();

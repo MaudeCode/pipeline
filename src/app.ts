@@ -784,9 +784,11 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     data: {
       schedules: async () => ({ schedules: await schedulesView() }),
       history: async (url) => {
+        const rows = await store.listSchedules();
         const scheduleParam = Number(url.searchParams.get("schedule"));
-        const scheduleId = Number.isSafeInteger(scheduleParam) && scheduleParam > 0 && (await store.getSchedule(scheduleParam)) ? scheduleParam : null;
-        return { schedules: await schedulesView(), occurrences: await historyView(scheduleId === null ? undefined : [scheduleId], HISTORY_LIMIT, historyFilter(url.searchParams)) };
+        const scheduleId = Number.isSafeInteger(scheduleParam) && scheduleParam > 0 && rows.some((s) => s.id === scheduleParam) ? scheduleParam : null;
+        const schedules = rows.map(({ id, name, repository }) => ({ id, name, repository }));
+        return { schedules, occurrences: await historyView(scheduleId === null ? undefined : [scheduleId], HISTORY_LIMIT, historyFilter(url.searchParams)) };
       },
       runs: async (url) => ({ known: await answers.knownRuns(url.searchParams.get("repository")?.trim() ?? "") }),
       releases: (url) => releases.releasesView(url),
@@ -1317,7 +1319,11 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (resource === "schedules" && parts.length === 1) {
       if (method === "GET") {
         authorize(principal, "read");
-        return json({ schedules: await schedulesView(await readableSchedules(principal), allowed) });
+        const rows = await readableSchedules(principal);
+        if (url.searchParams.get("fields") === "summary") {
+          return json({ schedules: rows.map(({ id, name, repository }) => ({ id, name, repository })) });
+        }
+        return json({ schedules: await schedulesView(rows, allowed) });
       }
       if (method === "POST") {
         const fields = await validateBody(req, principal, "create");
