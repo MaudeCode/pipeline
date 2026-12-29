@@ -11,7 +11,7 @@
   --bg-side: #fbfbfc;
   --fg: #1b1c1f;
   --fg-muted: #686c74;
-  --fg-faint: #9a9da4;
+  --fg-faint: #6c7078;
   --line: #ececef;
   --line-strong: #dcdde2;
 
@@ -28,11 +28,14 @@
   --bg-field: color-mix(in srgb, var(--fg) 3%, transparent);
 
   /* Status tones. Every state the server reports maps to one of these five. */
-  --ok: #1e8a4c;
-  --pending: #946c00;
-  --warn: #b85c00;
-  --error: #d13b3b;
-  --neutral: #7c8087;
+  --ok: #126636;
+  --pending: #785500;
+  --warn: #914500;
+  --error: #a82323;
+  --error-fill: #c42b2b;
+  --error-fill-hover: #a62222;
+  --error-fg: #ffffff;
+  --neutral: #595d64;
 
   /* Type: six sizes, each one step larger where a finger does the pointing. */
   --font: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -77,12 +80,12 @@
     --bg-side: #08090a;
     --fg: #f7f8f8;
     --fg-muted: #8a8f98;
-    --fg-faint: #62666d;
+    --fg-faint: #7c818a;
     --line: #1c1d20;
     --line-strong: #2a2c31;
     --accent: #5e6ad2;
     --accent-fg: #ffffff;
-    --accent-hover: #6c78e0;
+    --accent-hover: #4f5ac4;
     --accent-text: #8b95f0;
     --accent-soft: color-mix(in srgb, var(--accent) 22%, transparent);
     --bg-hover: color-mix(in srgb, var(--fg) 6%, transparent);
@@ -91,8 +94,11 @@
     --ok: #4cb782;
     --pending: #f2c94c;
     --warn: #f2994a;
-    --error: #eb5757;
-    --neutral: #8a8f98;
+    --error: #f26b6b;
+    --error-fill: #c93030;
+    --error-fill-hover: #b02626;
+    --error-fg: #ffffff;
+    --neutral: #9499a2;
     --shadow-pop: 0 8px 32px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.03);
     --shadow-modal: 0 24px 64px rgb(0 0 0 / 0.7);
   }
@@ -180,7 +186,7 @@ svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
   :root[data-side="rail"] .side nav a { flex-direction: column; justify-content: center; gap: 2px; min-height: 48px; padding: 0; }
   :root[data-side="rail"] .side nav a svg { width: 20px; height: 20px; }
   :root[data-side="rail"] .side nav a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 0.625rem; line-height: 1.3; }
-  :root[data-side="rail"] .side nav a .nav-count { position: absolute; top: 3px; left: calc(50% + 4px); margin: 0; min-width: 16px; padding: 0 4px; line-height: 16px; background: var(--error); color: #fff; }
+  :root[data-side="rail"] .side nav a .nav-count { position: absolute; top: 3px; left: calc(50% + 4px); margin: 0; min-width: 16px; padding: 0 4px; line-height: 16px; background: var(--error-fill); color: var(--error-fg); }
   :root[data-side="rail"] .session { display: flex; flex-direction: column; gap: var(--space-1); padding: 0; }
   :root[data-side="rail"] #side-toggle { order: -1; }
 }
@@ -208,6 +214,7 @@ main { position: relative; min-width: 0; min-height: 0; overflow-y: auto; oversc
 #live-status:popover-open { display: flex; align-items: center; gap: var(--space-1); z-index: 4; cursor: default; padding: 0 var(--space-1) 0 var(--space-3); }
 /* Under the bar, whose line says how old the page is while it can't be refreshed. */
 body:has(#status:popover-open) #live-status { inset-block: calc(var(--head) + var(--space-2)) auto; }
+body:has(.subnav):has(#status:popover-open) > #live-status { inset-block: calc(2 * var(--head) + var(--space-2)) auto; }
 dialog #live-status, body:has(#status:popover-open) dialog #live-status { inset-block: var(--space-2) auto; }
 @media (max-width: 480px) { dialog #live-status { margin-right: 52px; } }
 #status:not(:popover-open) { display: none; }
@@ -237,7 +244,7 @@ main.split { display: grid; grid-template-columns: var(--list) minmax(0, 1fr); g
 .subnav a:hover { color: var(--fg); background: var(--bg-hover); text-decoration: none; }
 .subnav a[aria-current="page"] { color: var(--fg); background: var(--bg-selected); }
 .split > .subnav { grid-row: 1; grid-column: 1 / -1; padding: 0 var(--space-3); }
-.page > .subnav { margin: 0 calc(-1 * var(--space-3)); padding: 0 var(--space-3); }
+.page > .subnav { margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); }
 .list-pane { border-right: 1px solid var(--line); min-width: 0; }
 .list-pane .page-head { padding: 0 var(--space-2) 0 var(--space-4); }
 .pick-list { list-style: none; margin: 0; padding: 0 var(--space-2) var(--space-4); }
@@ -274,7 +281,7 @@ main.split { display: grid; grid-template-columns: var(--list) minmax(0, 1fr); g
 button.chip.removable { min-height: 0; height: auto; align-items: center; padding: 2px 6px 2px 8px; background: var(--bg-hover); border-color: transparent; font-weight: 400; color: var(--fg); cursor: pointer; }
 button.chip.removable:hover { background: var(--bg-selected); }
 button.chip.removable svg { width: 12px; height: 12px; color: var(--fg-muted); }
-@media (pointer: coarse) { button.chip.removable { padding: 7px 8px 7px 10px; } }
+@media (pointer: coarse) { button.chip.removable { min-height: var(--control); padding: 7px 8px 7px 10px; } }
 
 .detail-pane { min-width: 0; padding: 0 var(--gutter) var(--space-7); }
 /* What a pane holds is at most this wide; the pane itself reaches the window's edge, where its scrollbar belongs. */
@@ -428,11 +435,18 @@ dialog .repository-list { max-height: none; border: 0; padding: 0; }
   .side { view-transition-name: side; }
   ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 140ms; }
   @media (max-width: 900px) {
-    :root[data-nav]::view-transition-old(root), :root[data-nav]::view-transition-new(root) { mix-blend-mode: normal; animation: 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
-    :root[data-nav="forward"]::view-transition-old(root) { animation-name: recede; }
-    :root[data-nav="forward"]::view-transition-new(root) { animation-name: slide-in; }
-    :root[data-nav="back"]::view-transition-old(root) { animation-name: slide-out; z-index: 1; }
-    :root[data-nav="back"]::view-transition-new(root) { animation-name: return; }
+    :root:not([data-duo])[data-nav]::view-transition-old(root), :root:not([data-duo])[data-nav]::view-transition-new(root) { mix-blend-mode: normal; animation: 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+    :root:not([data-duo])[data-nav="forward"]::view-transition-old(root) { animation-name: recede; }
+    :root:not([data-duo])[data-nav="forward"]::view-transition-new(root) { animation-name: slide-in; }
+    :root:not([data-duo])[data-nav="back"]::view-transition-old(root) { animation-name: slide-out; z-index: 1; }
+    :root:not([data-duo])[data-nav="back"]::view-transition-new(root) { animation-name: return; }
+  }
+  @media (max-width: 700px) {
+    :root[data-duo][data-nav]::view-transition-old(root), :root[data-duo][data-nav]::view-transition-new(root) { mix-blend-mode: normal; animation: 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+    :root[data-duo][data-nav="forward"]::view-transition-old(root) { animation-name: recede; }
+    :root[data-duo][data-nav="forward"]::view-transition-new(root) { animation-name: slide-in; }
+    :root[data-duo][data-nav="back"]::view-transition-old(root) { animation-name: slide-out; z-index: 1; }
+    :root[data-duo][data-nav="back"]::view-transition-new(root) { animation-name: return; }
   }
 }
 @keyframes slide-in { from { translate: 100% 0; } }
@@ -462,7 +476,8 @@ button.quiet:hover, .button.quiet:hover { background: var(--bg-hover); color: va
 button.danger { color: var(--error); }
 button.danger:hover { background: color-mix(in srgb, var(--error) 12%, transparent); }
 button.icon, .button.icon { width: var(--control); padding: 0; flex: none; }
-button:disabled { opacity: 0.5; cursor: progress; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button[aria-busy="true"] { cursor: progress; }
 
 /* 7. Shared row and text helpers -------------------------------------------------------------- */
 .row-action-group { display: inline-flex; gap: 2px; }
@@ -483,7 +498,7 @@ a:has(> .badge) { color: inherit; }
 a:has(> .badge):hover { text-decoration: none; }
 a:has(> .badge):hover .badge, button.badge:hover { background: color-mix(in srgb, var(--tone) 24%, transparent); }
 button.badge { min-height: 0; border: 0; cursor: pointer; }
-@media (pointer: coarse) { button.badge { padding: 7px 12px 7px 11px; } }
+@media (pointer: coarse) { button.badge { display: inline-flex; align-items: center; gap: 0; min-height: var(--control); padding: 0 12px 0 11px; } }
 .chip { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line-strong); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .chip b { font-weight: 500; color: var(--fg-muted); }
 
@@ -560,8 +575,8 @@ dialog.confirm .dialog-body { padding-top: var(--space-3); }
 dialog.confirm .dialog-body > p { color: var(--fg-muted); }
 /* What the action acts on, one fact to a line, above what follows from it. */
 dialog.confirm .facts { margin-bottom: var(--space-3); }
-button.primary.danger-fill { background: var(--error); color: #fff; }
-button.primary.danger-fill:hover { background: color-mix(in srgb, var(--error) 85%, #000); }
+button.primary.danger-fill { background: var(--error-fill); color: var(--error-fg); }
+button.primary.danger-fill:hover { background: var(--error-fill-hover); }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 /* A dialog rises into place and falls away; a closed one keeps drawing until it has gone. */
 @media (prefers-reduced-motion: no-preference) {
@@ -622,8 +637,10 @@ body.login-page { display: block; overflow-y: auto; }
   .detail-title .sub { white-space: normal; overflow-wrap: anywhere; flex-wrap: wrap; }
 }
 @media (pointer: coarse) {
-  input, select, textarea { font-size: max(16px, 1rem); }
+  input, select, textarea, input.mono, select.mono, textarea.mono, .versions input.mono { font-size: max(16px, 1rem); }
   label.check { min-height: var(--control); }
+  .repository-list summary { min-height: var(--control); }
+  .timeline .who .sub { min-height: var(--control); padding-block: calc((var(--control) - 18px) / 2); }
   .matrix td { padding: 0; }
   .combobox li { min-height: var(--control); }
   .pick-list a:hover, .job > summary:hover { background: transparent; }
@@ -646,9 +663,10 @@ body.login-page { display: block; overflow-y: auto; }
   .side nav a[aria-current="page"] { color: var(--fg); background: transparent; }
   .side nav a:hover { background: transparent; }
   /* The count is a mark on the icon's corner. */
-  .side nav a .nav-count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; min-width: 16px; padding: 0 4px; line-height: 16px; background: var(--error); color: #fff; }
+  .side nav a .nav-count { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; min-width: 16px; padding: 0 4px; line-height: 16px; background: var(--error-fill); color: var(--error-fg); }
   .subnav-session { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; color: var(--fg-faint); font-size: var(--text-xs); }
   .subnav-session a { color: inherit; padding: 0; min-height: 0; }
+  @media (pointer: coarse) { .subnav-session a { min-height: var(--control); } }
   /* The notification clears the bar. */
   :is(#status, #live-status) { bottom: calc(70px + var(--space-3)); }
 }
