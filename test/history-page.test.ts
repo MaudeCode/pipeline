@@ -14,7 +14,7 @@ test("attempt updates reuse schedule choices and a deleted schedule is cleared b
     expect(await historyPage(values, 100, update, [{ resource: "attempts", id: 42 }])).toEqual([{ id: 15 }]);
     expect(requests.splice(0)).toEqual(["/api/occurrences?limit=100&scheduleId=42&outcome=pending"]);
     await historyPage(values, 100, update, [{ resource: "schedules", id: 42 }]);
-    expect(requests).toEqual(["/api/schedules", "/api/occurrences?limit=100&outcome=pending"]);
+    expect(requests).toEqual(["/api/schedules?fields=summary", "/api/occurrences?limit=100&outcome=pending"]);
   } finally {
     fetch.mockRestore();
   }

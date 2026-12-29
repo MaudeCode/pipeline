@@ -197,6 +197,32 @@ export function scheduleEditor({ onSaved }) {
   for (const id of ["f-repeat", "f-weekday", "f-monthday", "f-time", "f-minute"]) $(id).addEventListener("input", syncCron);
   $("f-cron").addEventListener("input", previewCron);
 
+  /** In-flight or completed load of `/api/meta`; retried on failure or bfcache restore so the editor is never left empty. @type {Promise<void> | null} */
+  let optionsLoad = null;
+  let optionsLoaded = false;
+  window.addEventListener("pagehide", () => {
+    if (!optionsLoaded) optionsLoad = null;
+  });
+  function ensureOptions() {
+    if (optionsLoad) return optionsLoad;
+    const pending = installedRepositories((listed) => repositories.list(listed), {
+      onMeta: (meta) => setTimeZones(meta.timeZones),
+      onError: (message) => notify(message, true),
+    }).then(
+      ({ meta }) => {
+        if (optionsLoad !== pending) return;
+        if (meta.repositoriesError) optionsLoad = null;
+        else optionsLoaded = true;
+      },
+      (err) => {
+        if (optionsLoad === pending) optionsLoad = null;
+        notify(/** @type {Error} */ (err).message, true);
+      },
+    );
+    optionsLoad = pending;
+    return pending;
+  }
+
   return {
     /** Open the editor for a new schedule or an existing one. @param {any} [s] */
     open(s) {
@@ -215,14 +241,8 @@ export function scheduleEditor({ onSaved }) {
         timezonePicker.value = s?.timezone ?? defaultZone;
         showCron(s?.cron ?? "0 3 * * *");
       });
+      void ensureOptions();
       void loadRepositoryOptions(s?.workflow ?? "", s?.ref ?? "");
-    },
-    /** Repositories and time zones for the editor; the repository list comes from GitHub, so it loads after the first paint. */
-    async loadOptions() {
-      await installedRepositories((listed) => repositories.list(listed), {
-        onMeta: (meta) => setTimeZones(meta.timeZones),
-        onError: (message) => notify(message, true),
-      });
     },
   };
 }

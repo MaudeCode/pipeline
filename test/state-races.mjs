@@ -61,7 +61,7 @@ export async function checkStateRaces({ browser, context, origin, page, h, sched
   await page.locator("#editor .dialog-head button").click();
   await page.locator("#editor").waitFor({ state: "hidden" });
 
-  // 2. Late /api/meta updates untouched new-schedule timezone to defaultZone without clobbering edited org/repo/timezone.
+  // 2. Schedules lazy-loads /api/meta on first editor open, and late /api/meta updates untouched new-schedule timezone to defaultZone without clobbering edited org/repo/timezone.
   const tzContext = await browser.newContext({
     storageState: await context.storageState(),
     timezoneId: "America/New_York",
@@ -71,17 +71,29 @@ export async function checkStateRaces({ browser, context, origin, page, h, sched
     const untouched = await tzContext.newPage();
     try {
       await untouched.addInitScript(() => localStorage.removeItem("repositories"));
+      let metaRequests = 0;
+      untouched.on("request", (req) => {
+        if (new URL(req.url()).pathname === "/api/meta") metaRequests++;
+      });
       const metaHold = await holdRoute(untouched, "**/api/meta");
       await untouched.goto(origin + "/");
-      await metaHold.route;
+      await untouched.locator("#detail .timeline li:not(.skeleton)").first().waitFor();
+      assert.equal(metaRequests, 0, "Schedules must not request /api/meta on mount before the editor opens");
       await untouched.locator("#new-schedule").click();
       await untouched.locator("#editor[open]").waitFor();
+      await metaHold.route;
+      assert.equal(metaRequests, 1, "Opening the schedule editor fetches /api/meta once");
       assert.equal(await untouched.locator("#v-timezone").inputValue(), "UTC");
       const metaDone = untouched.waitForResponse((r) => new URL(r.url()).pathname === "/api/meta");
       await metaHold.release();
       await metaDone;
       await untouched.waitForFunction(() => /** @type {HTMLInputElement | null} */ (document.getElementById("v-timezone"))?.value === "America/New_York");
       assert.equal(await untouched.locator("#v-timezone").inputValue(), "America/New_York", "untouched new schedule adopts defaultZone when /api/meta resolves");
+      await untouched.locator("#editor .dialog-head button").click();
+      await untouched.locator("#editor").waitFor({ state: "hidden" });
+      await untouched.locator("#new-schedule").click();
+      await untouched.locator("#editor[open]").waitFor();
+      assert.equal(metaRequests, 1, "Reopening the schedule editor reuses loaded /api/meta options");
     } finally {
       await untouched.close();
     }
@@ -90,9 +102,9 @@ export async function checkStateRaces({ browser, context, origin, page, h, sched
     try {
       const metaHold = await holdRoute(edited, "**/api/meta");
       await edited.goto(origin + "/");
-      await metaHold.route;
       await edited.locator("#new-schedule").click();
       await edited.locator("#editor[open]").waitFor();
+      await metaHold.route;
       await edited.locator("#f-org").selectOption("acme-labs");
       await edited.locator("#f-repository").selectOption("acme-labs/cli");
       await edited.locator("#f-timezone").fill("Europe/London");

@@ -22,17 +22,20 @@ import { promotion, publicTag, releaseActions, waitMessage } from "./ui/release-
 const KEPT = "releases.views";
 /** Rows other than the chosen one are read again at most this often. */
 const ROW_FRESH_MS = 60_000;
+/** Bound concurrent background GET /api/releases requests so the browser connection pool and DB stay responsive. */
+const MAX_CONCURRENT_ROWS = 4;
 
 /** The repositories on the page. @type {string[]} */
 let repositories = [];
 let inventoryAt = 0;
+let inventoryFromFirstView = false;
 /** Whether the server could not even say which repositories are on the page, so none of them is being read. */
 let unanswered = false;
 /** GET /api/releases per repository; ones kept from the last visit until this visit has read them. @type {Record<string, any>} */
 let views = recallAnswer(KEPT) ?? {};
 /** When this visit read each repository, or why it couldn't. @type {Map<string, { at: number, error?: string }>} */
 const read = new Map();
-/** Only the most recent request for a still-listed repository may commit. @type {Map<string, symbol>} */
+/** In-flight request controller per repository; superseding or removing a repository aborts its read. @type {Map<string, AbortController>} */
 const loading = new Map();
 
 /** How a repository's release stands: a tag-last attempt running or failed, else its latest release run. @param {any} v */
@@ -389,6 +392,8 @@ function renderDetail() {
       async () => {
         if (!(await confirmAction({ title: `Remove ${repositoryName(repository)}?`, body: `${repository} leaves this page. Its tags and releases on GitHub stay as they are.`, action: "Remove", danger: true }))) return;
         ({ repositories } = await api("DELETE", `/api/release-repositories?${new URLSearchParams({ repository })}`));
+        includeLinked();
+        pruneRemoved();
         if (split.selected === repository) split.choose(null);
         await refresh();
       },
@@ -471,30 +476,43 @@ function moving(v) {
   return Boolean(releasing || actions.awaitingAny(v) || v.deployment?.promoteBlocked?.ci === "running" || promotion(v)?.run.active || v.deployment?.staging.latestRun?.active || v.deployment?.production.latestRun?.active);
 }
 
+/** Drop cached state and abort in-flight reads for repositories no longer listed on the page. */
+function pruneRemoved() {
+  const listed = new Set(repositories);
+  for (const r of [...Object.keys(views), ...loading.keys(), ...read.keys()]) {
+    if (listed.has(r)) continue;
+    delete views[r];
+    loading.get(r)?.abort();
+    loading.delete(r);
+    read.delete(r);
+  }
+}
+
 /** Read one repository's release state and show it. @param {string} repository @param {boolean} [asked] As in `readAll`. @param {import("./lib/api.js").FullRead | null} [fullRead] */
 async function load(repository, asked, fullRead = null) {
-  const request = Symbol();
-  loading.set(repository, request);
-  const current = () => loading.get(repository) === request && repositories.includes(repository);
+  loading.get(repository)?.abort();
+  const controller = new AbortController();
+  loading.set(repository, controller);
+  const current = () => loading.get(repository) === controller && repositories.includes(repository);
   try {
     const query = new URLSearchParams({ repository });
     const key = selectedBuild(repository);
     if (key) query.set("build", key);
     if (asked) query.set("fresh", "1");
-    const result = await api("GET", `/api/releases?${query}`, undefined, { read: fullRead });
-    if (!current()) return;
+    const result = await api("GET", `/api/releases?${query}`, undefined, { signal: controller.signal, read: fullRead });
+    if (!result || !current()) return;
     const detail = result.history?.detail;
     if (detail?.archive && result.history.observer) {
-      detail.edition = await readEdition(repository, detail.archive.snapshot, fullRead);
-      if (!current()) return;
+      detail.edition = await readEdition(repository, detail.archive.snapshot, fullRead, controller.signal);
+      if (!detail.edition || !current()) return;
     }
     views[repository] = result;
     read.set(repository, { at: Date.now() });
   } catch (err) {
-    if (!current()) return;
+    if (controller.signal.aborted || !current()) return;
     read.set(repository, { at: Date.now(), error: /** @type {Error} */ (err).message });
   } finally {
-    if (loading.get(repository) === request) loading.delete(repository);
+    if (loading.get(repository) === controller) loading.delete(repository);
   }
   if (filters.values.status || filters.values.patch) renderList();
   else renderRow(repository);
@@ -508,7 +526,11 @@ async function load(repository, asked, fullRead = null) {
 async function readAll(changes, asked, fullRead = null) {
   const previous = split.selected;
   const poll = changes?.every((c) => c.resource === "poll");
-  if (!changes || changes.some((c) => c.resource === "releases") || (poll && Date.now() - inventoryAt >= ROW_FRESH_MS)) {
+  const skipInitialInventory = inventoryFromFirstView && !changes && !asked;
+  inventoryFromFirstView = false;
+  // Reusing the embedded inventory means this full read's freshness is bounded by the HTML delivery's revision.
+  if (skipInitialInventory && fullRead && first.revision) fullRead.revisions.push(first.revision);
+  if ((!changes && !skipInitialInventory) || changes?.some((c) => c.resource === "releases") || (poll && Date.now() - inventoryAt >= ROW_FRESH_MS)) {
     try {
       ({ repositories } = await api("GET", "/api/release-repositories", undefined, { read: fullRead }));
       includeLinked();
@@ -519,13 +541,7 @@ async function readAll(changes, asked, fullRead = null) {
       throw err;
     }
     inventoryAt = Date.now();
-    const listed = new Set(repositories);
-    for (const r of [...Object.keys(views), ...loading.keys(), ...read.keys()]) {
-      if (listed.has(r)) continue;
-      delete views[r];
-      loading.delete(r);
-      read.delete(r);
-    }
+    pruneRemoved();
     if (settle()) actions.resetSelection();
     split.render();
   }
@@ -538,7 +554,26 @@ async function readAll(changes, asked, fullRead = null) {
     return r === split.selected || Boolean(read.get(r)?.error) || Date.now() - (read.get(r)?.at ?? 0) >= ROW_FRESH_MS;
   });
   // What a person asks to have read again is what they are looking at: the chosen repository, else the list.
-  await Promise.all(due.map((r) => load(r, asked && (!split.selected || r === split.selected), fullRead)));
+  const runLoad = (/** @type {string} */ r) => load(r, asked && (!split.selected || r === split.selected), fullRead);
+  const prioritized = split.selected && due.includes(split.selected) ? split.selected : null;
+  if (prioritized) await runLoad(prioritized);
+  const pending = new Set(due.filter((r) => r !== prioritized));
+  const takeNext = () => {
+    if (split.selected && pending.has(split.selected)) {
+      pending.delete(split.selected);
+      return split.selected;
+    }
+    const next = pending.values().next().value;
+    if (next !== undefined) pending.delete(next);
+    return next;
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(MAX_CONCURRENT_ROWS, pending.size) }, async () => {
+      for (let r; (r = takeNext()) !== undefined;) {
+        if (repositories.includes(r)) await runLoad(r);
+      }
+    }),
+  );
   if (settle()) {
     actions.resetSelection();
     split.render();
@@ -558,6 +593,8 @@ function includeLinked() {
   if (first.linked && !repositories.includes(first.linked)) repositories.push(first.linked);
 }
 repositories = first.repositories;
+inventoryAt = Date.now();
+inventoryFromFirstView = true;
 includeLinked();
 for (const [r, embedded] of Object.entries(first.known)) views[r] = newer(views[r], embedded);
 settle();

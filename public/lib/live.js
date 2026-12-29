@@ -24,8 +24,14 @@ function asNewAs(read, wanted) {
 }
 
 /** @param {Change} change */
-function relevant({ resource, repository }) {
-  if (resource === "attempts" || resource === "schedules") return pageName === "schedules" || pageName === "history";
+function relevant({ resource, repository, id }) {
+  if (resource === "attempts") {
+    if (pageName === "schedules") return true;
+    if (pageName !== "history") return false;
+    const selected = new URLSearchParams(location.search).get("schedule");
+    return !selected || id === undefined || String(id) === selected;
+  }
+  if (resource === "schedules") return pageName === "schedules" || pageName === "history";
   if (resource === "feature-flags") return pageName === "releases" || pageName === "feature-flags";
   if (resource === "release") return pageName === "releases";
   if (resource === "distribution") return pageName === "releases" || pageName === "connections";
@@ -71,6 +77,11 @@ function updateReview({ reviewCount, reviewTitle }) {
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let pendingNotice;
+const RECONNECT_MIN_MS = 5_000;
+const RECONNECT_MAX_MS = 30_000;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let reconnectTimer;
+let reconnectDelay = RECONNECT_MIN_MS;
 let synced = false;
 /** Whether the server says webhooks are working. While they are, and the stream is connected, it tells of every change. */
 let webhooks = false;
@@ -91,6 +102,9 @@ function connection(/** @type {string} */ message) {
 async function retryLive() {
   if (document.hidden || leaving) return;
   if (!synced) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+    reconnectDelay = RECONNECT_MIN_MS;
     events?.close();
     events = null;
     connection("Reconnecting…");
@@ -100,6 +114,8 @@ async function retryLive() {
 }
 
 function stopListening() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
   events?.close();
   events = null;
   hearing(false);
@@ -109,11 +125,14 @@ function stopListening() {
 /** The stream opens by saying what changed since `revision`, across a restart too, or not saying when that is too long ago: then everything is read. */
 function listen() {
   if (events || document.hidden || leaving) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
   synced = false;
   if (!document.getElementById("live-status")) pendingNotice = setTimeout(() => connection("Live updates delayed"), 5_000);
   const stream = (events = new EventSource(`/api/events?scoped=1&since=${encodeURIComponent(revision)}`));
   stream.addEventListener("sync", (event) => {
     if (events !== stream) return;
+    reconnectDelay = RECONNECT_MIN_MS;
     const sync = JSON.parse(/** @type {MessageEvent} */ (event).data);
     updateReview(sync);
     const current = sync.revision;
@@ -159,8 +178,15 @@ function listen() {
     connection("Reconnecting…");
     if (stream.readyState !== EventSource.CLOSED) return;
     if (events === stream) events = null;
+    if (document.hidden || leaving) return;
     void refresh();
-    setTimeout(listen, 5_000);
+    const base = reconnectDelay;
+    reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined;
+      listen();
+    }, Math.round(base * (0.8 + Math.random() * 0.2)));
   });
 }
 
@@ -308,6 +334,9 @@ export function start(load, review, detailRead) {
   const first = firstView();
   revision = first.revision;
   pageName = first.page;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
+  reconnectDelay = RECONNECT_MIN_MS;
   // A profile picture that will not load gives way to the person's initials.
   const picture = /** @type {HTMLImageElement | null} */ (document.querySelector(".avatar img"));
   const lost = () => picture?.replaceWith(picture.dataset.initials ?? "");

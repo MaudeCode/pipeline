@@ -192,8 +192,12 @@ test("one and 100 populated schedules take the same number of reads for the API 
   for (const path of paths) {
     const { schedules, reads } = await read(path);
     expect(schedules).toHaveLength(100);
-    expect(schedules[0]).toEqual(detail);
-    expect(new Set(schedules.map((s: any) => s.lastOccurrence.latestAttempt.id)).size).toBe(100);
+    if (path === "/history") {
+      expect(schedules[0]).toEqual({ id: detail.id, name: detail.name, repository: detail.repository });
+    } else {
+      expect(schedules[0]).toEqual(detail);
+      expect(new Set(schedules.map((s: any) => s.lastOccurrence.latestAttempt.id)).size).toBe(100);
+    }
     actual.push(reads);
   }
   expect(actual).toEqual(baseline);
@@ -253,6 +257,33 @@ describe("the /history filter", () => {
       expect(lookup).not.toHaveBeenCalled();
     } finally {
       lookup.mockRestore();
+    }
+  });
+
+  test("GET /history and GET /api/schedules?fields=summary return lightweight schedule choices without querying occurrences", async () => {
+    const { a, b } = await twoSchedules();
+    const token = await h.issueToken({ name: "Scoped", permissions: { read: "all" }, repositories: [REPOS[0]] });
+    const latestSpy = spyOn(h.app.store, "latestOccurrences");
+    const attemptsSpy = spyOn(h.app.store, "attemptsFor");
+    try {
+      const summary = await h.call("GET", "/api/schedules?fields=summary", undefined, token.headers);
+      expect(summary.status).toBe(200);
+      expect(summary.body.schedules).toEqual([
+        { id: a.id, name: "A", repository: REPOS[0] },
+        { id: b.id, name: "B", repository: REPOS[0] },
+      ]);
+      expect(latestSpy).not.toHaveBeenCalled();
+      expect(attemptsSpy).not.toHaveBeenCalled();
+
+      const first = firstView((await h.call("GET", `/history?schedule=${a.id}`)).text);
+      expect(first.schedules).toEqual([
+        { id: a.id, name: "A", repository: REPOS[0] },
+        { id: b.id, name: "B", repository: REPOS[0] },
+      ]);
+      expect(latestSpy).not.toHaveBeenCalled();
+    } finally {
+      latestSpy.mockRestore();
+      attemptsSpy.mockRestore();
     }
   });
 });

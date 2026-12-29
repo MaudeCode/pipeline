@@ -267,7 +267,6 @@ function init() {
   schedules = start(load, undefined, () => detailReady).schedules;
   renderSchedules();
   for (const b of document.querySelectorAll("#new-schedule, [data-new-schedule]")) b.addEventListener("click", () => editor.open());
-  void editor.loadOptions().catch((err) => notify(err.message, true));
 }
 
 init();

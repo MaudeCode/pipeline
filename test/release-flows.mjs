@@ -1,10 +1,132 @@
 import assert from "node:assert/strict";
-import { installPausedClock, required, setVisibility } from "./browser-helpers.mjs";
-import { readsFinished, trackReads } from "./browser-reads.mjs";
+import { holdRoute, installPausedClock, required, setVisibility, waitForEvents } from "./browser-helpers.mjs";
+import { maxConcurrentReads, readsFinished, trackReads } from "./browser-reads.mjs";
 import { deliver } from "./harness";
 
 /** @param {import("./browser-helpers.mjs").Demo} demo */
-export async function checkReleaseFlows({ engine, origin, out, page, h, webhookSecret, atRest }) {
+export async function checkReleaseFlows({ engine, origin, out, context, page, h, webhookSecret, atRest }) {
+  // Initial mount skips redundant GET /api/release-repositories, loads the selected repository first,
+  // bounds concurrent GET /api/releases fan-out to 4, and aborts an in-flight read when its repo is removed.
+  {
+    const fanout = await context.newPage();
+    const victim = "acme-labs/site";
+    let removed = false;
+    try {
+      await fanout.setViewportSize({ width: 1440, height: 900 });
+      await fanout.addInitScript(() => localStorage.removeItem("releases.views"));
+      await trackReads(fanout);
+      await fanout.route("**/api/events*", () => {});
+      let inventoryReads = 0;
+      fanout.on("request", (req) => {
+        if (req.method() === "GET" && new URL(req.url()).pathname === "/api/release-repositories") inventoryReads++;
+      });
+      /** @type {string[]} */
+      const order = [];
+      /** @type {Map<string, { route: import("playwright-core").Route, release: () => Promise<void> }>} */
+      const held = new Map();
+      /** @type {(() => void)[]} */
+      const waiters = [];
+      const notify = () => { while (waiters.length) waiters.shift()?.(); };
+      const waitUntil = async (/** @type {() => boolean} */ pred) => {
+        while (!pred()) await new Promise((resolve) => waiters.push(() => resolve(undefined)));
+      };
+      fanout.on("requestfailed", (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === "/api/releases") {
+          const repo = url.searchParams.get("repository") ?? "";
+          if (held.delete(repo)) notify();
+        }
+      });
+      await fanout.route("**/api/releases?*", (route) => {
+        const repo = new URL(route.request().url()).searchParams.get("repository") ?? "";
+        order.push(repo);
+        let done = false;
+        const release = async () => {
+          if (done) return;
+          done = true;
+          held.delete(repo);
+          notify();
+          await route.continue().catch(() => {});
+        };
+        held.set(repo, { route, release });
+        notify();
+      });
+      await fanout.goto(origin + "/releases?repository=example-org/mobile", { waitUntil: "domcontentloaded" });
+      await waitUntil(() => held.has("example-org/mobile"));
+      assert.equal(inventoryReads, 0, `${engine}: initial mount must not redundantly fetch GET /api/release-repositories`);
+      assert.equal(order[0], "example-org/mobile", `${engine}: selected repository must be requested first`);
+      assert.equal(await maxConcurrentReads(fanout, "/api/releases"), 1, `${engine}: selected repository loads before background fan-out`);
+      await required(held.get("example-org/mobile")).release();
+      // 6 background demo repositories remain; at most 4 may be in flight at once.
+      await waitUntil(() => held.size === 4);
+      assert.equal(await maxConcurrentReads(fanout, "/api/releases"), 4, `${engine}: background GET /api/releases fan-out must be bounded to 4`);
+      // Make sure the victim is one of the active in-flight requests, then remove it and verify abort.
+      while (!held.has(victim)) {
+        const other = [...held.keys()].find((r) => r !== victim);
+        if (!other) break;
+        await required(held.get(other)).release();
+        await waitUntil(() => held.has(victim) || held.size === 0);
+      }
+      assert(held.has(victim), `${engine}: expected ${victim} in flight before removal`);
+      const aborted = fanout.waitForEvent("requestfailed", (req) => {
+        const url = new URL(req.url());
+        return url.pathname === "/api/releases" && url.searchParams.get("repository") === victim;
+      });
+      await fanout.locator("#release-list a", { hasText: "site" }).click();
+      await fanout.getByRole("button", { name: "Remove from Releases" }).click();
+      await fanout.locator("#ask-submit", { hasText: "Remove" }).click();
+      removed = true;
+      await aborted;
+      while (held.size > 0) {
+        for (const entry of [...held.values()]) await entry.release();
+      }
+      await fanout.unroute("**/api/releases?*");
+      await readsFinished(fanout);
+      const peak = await maxConcurrentReads(fanout, "/api/releases");
+      assert(peak <= 4, `${engine}: concurrent GET /api/releases must stay <= 4 (saw ${peak})`);
+    } finally {
+      await fanout.close();
+      if (removed) await h.call("POST", "/api/release-repositories", { repository: victim });
+    }
+  }
+
+  // An inventory change between HTML delivery and the first row read must still trigger SSE catch-up
+  // even when initial mount skips GET /api/release-repositories and every row read returns the newer revision.
+  {
+    const catchup = await context.newPage();
+    const addedRepo = "acme-labs/docs";
+    let added = false;
+    try {
+      await catchup.setViewportSize({ width: 1440, height: 900 });
+      await catchup.addInitScript(() => localStorage.removeItem("releases.views"));
+      await trackReads(catchup);
+      const eventsHold = await holdRoute(catchup, "**/api/events*", { holdAll: true });
+      const firstRowHold = await holdRoute(catchup, (url) => url.pathname === "/api/releases" && url.searchParams.get("repository") === "example-org/mobile");
+      await catchup.goto(origin + "/releases?repository=example-org/mobile", { waitUntil: "domcontentloaded" });
+      await firstRowHold.route;
+      // Add a release repository AFTER #first-view was embedded but BEFORE any /api/releases request reaches the server.
+      await h.call("POST", "/api/release-repositories", { repository: addedRepo });
+      added = true;
+      await firstRowHold.release();
+      await catchup.locator("#cut-button:not([disabled])").waitFor();
+      await readsFinished(catchup);
+      // Let SSE connect with ?since=<first.revision>; catch-up must fetch /api/release-repositories and show the new repo.
+      const connected = waitForEvents(catchup);
+      await eventsHold.release();
+      await connected;
+      // A subsequent `release` (not `releases` inventory) SSE change serves as a causal barrier after sync settles.
+      const barrierCommit = `chore: barrier ${engine}`;
+      h.fake.commit("example-org/mobile", barrierCommit);
+      await deliver(h, await webhookSecret(), "push", h.fake.refPayload("push", "example-org/mobile", "branch", "main"));
+      await catchup.locator("#d-commits li", { hasText: barrierCommit }).waitFor();
+      await readsFinished(catchup);
+      assert.equal(await catchup.locator("#release-list a", { hasText: "docs" }).count(), 1, `${engine}: embedded inventory revision triggers SSE catch-up for added repository`);
+    } finally {
+      await catchup.close();
+      if (added) await h.call("DELETE", `/api/release-repositories?repository=${encodeURIComponent(addedRepo)}`);
+    }
+  }
+
   await page.setViewportSize({ width: 1440, height: 900 });
   // A row paints before its siblings finish. Advance the poll only after
   // the whole refresh has consumed its responses and scheduled the next read.
