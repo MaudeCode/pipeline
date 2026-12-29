@@ -431,4 +431,52 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
       expect(h!.logs.some((line) => line.includes(`/probe/${i}/[redacted]`))).toBe(true);
     }
   });
+
+  test("unauthenticated GET /api/* does not query change_counter, and concurrent GET /api/* coalesce publish() before capturing X-Scheduler-Revision", async () => {
+    const a = await first();
+    const b = await h!.start();
+    const origRevision = b.store.revision.bind(b.store);
+    let revCalls = 0;
+    b.store.revision = async () => {
+      revCalls++;
+      return origRevision();
+    };
+
+    const unauth = await b.fetch(new Request(`${TEST_ORIGIN}/api/schedules`));
+    expect(unauth.status).toBe(401);
+    expect(revCalls).toBe(0);
+
+    const baseRev = await origRevision();
+    const firstRev = Promise.withResolvers<void>();
+    const releaseRev = Promise.withResolvers<void>();
+    let held = false;
+    b.store.revision = async () => {
+      revCalls++;
+      if (!held) {
+        held = true;
+        firstRev.resolve();
+        await releaseRev.promise;
+      }
+      return origRevision();
+    };
+    const req = () => b.fetch(new Request(`${TEST_ORIGIN}/api/schedules`, { headers }));
+    try {
+      const wave1 = Array.from({ length: 6 }, req);
+      await within(firstRev.promise, "first publish() revision read");
+      await a.store.record([{ resource: "schedules" }]);
+      const wave2 = Array.from({ length: 5 }, req);
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+      releaseRev.resolve();
+      const [res1, res2] = await Promise.all([Promise.all(wave1), Promise.all(wave2)]);
+      expect([...res1, ...res2].every((r) => r.status === 200)).toBe(true);
+      expect(revCalls).toBeLessThanOrEqual(2);
+      for (const r of res2) {
+        const rev = Number(r.headers.get("x-scheduler-revision")?.split(":")[1]);
+        expect(rev).toBeGreaterThanOrEqual(baseRev + 1);
+      }
+    } finally {
+      releaseRev.resolve();
+      b.store.revision = origRevision;
+    }
+  });
 });

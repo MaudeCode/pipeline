@@ -1,5 +1,5 @@
 import { clientAssets, pages } from "./assets";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { RateLimiter } from "../src/auth";
 import { Logger } from "../src/log";
 import { MINUTE, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
@@ -380,4 +380,40 @@ test("SESSION_DAYS sets how long an unused session lasts, and a session of a day
   expect((await h.call("GET", "/api/schedules", undefined, session)).headers.get("set-cookie")).toContain("Max-Age=86400");
   h.clock.advance(17 * HOUR);
   expect((await h.call("GET", "/api/schedules", undefined, session)).status).toBe(200);
+});
+
+test("authenticated browser requests read sessions once and skip no-op renewal writes", async () => {
+  h = await harness();
+  const DAY = 24 * 60 * 60_000;
+  const { headers: session } = await h.signIn();
+  const reads = spyOn(h.app.store, "getSession");
+  const renewals = spyOn(h.app.store, "renewSession");
+
+  for (const path of ["/api/schedules", "/api/meta", "/"]) {
+    reads.mockClear();
+    renewals.mockClear();
+    const res = await h.call("GET", path, undefined, session);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(renewals).toHaveBeenCalledTimes(0);
+  }
+
+  // Past the renewal interval, one read and one write renew the session; the next request writes nothing again.
+  h.clock.advance(2 * DAY);
+  reads.mockClear();
+  renewals.mockClear();
+  const renewed = await h.call("GET", "/api/schedules", undefined, session);
+  expect(renewed.status).toBe(200);
+  expect(renewed.headers.get("set-cookie")).toContain("Max-Age=2592000");
+  expect(reads).toHaveBeenCalledTimes(1);
+  expect(renewals).toHaveBeenCalledTimes(1);
+
+  reads.mockClear();
+  renewals.mockClear();
+  const after = await h.call("GET", "/api/schedules", undefined, session);
+  expect(after.status).toBe(200);
+  expect(after.headers.get("set-cookie")).toBeNull();
+  expect(reads).toHaveBeenCalledTimes(1);
+  expect(renewals).toHaveBeenCalledTimes(0);
 });

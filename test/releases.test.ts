@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -787,4 +787,45 @@ test("pluralize formats singular, plural, and irregular counts", () => {
   expect(pluralize(5, "schedule")).toBe("5 schedules");
   expect(pluralize(1, "failed delivery", "failed deliveries")).toBe("1 failed delivery");
   expect(pluralize(3, "failed delivery", "failed deliveries")).toBe("3 failed deliveries");
+});
+
+test("dispatchOnce backs off progressively while waiting for a repository turn, succeeds when released, and times out at 30 s", async () => {
+  h = await harness();
+  h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.0.0"] });
+  h.fake.setWorkflows(repository, [TAG_LAST_RELEASE]);
+  const sha = h.fake.commit(repository, "Fix a bug");
+
+  // Hold the repository turn and release it after 3 polls: request succeeds within the budget.
+  expect(await h.app.store.takeTurn("holder-1", repository, h.clock.now())).toBe(true);
+  let polls = 0;
+  const sleep = spyOn(Bun, "sleep").mockImplementation(async (ms) => {
+    h.clock.advance(Number(ms));
+    if (++polls === 3) await h.app.store.endTurn("holder-1", h.clock.now());
+  });
+  try {
+    const ok = await cut("v1.1.0", sha);
+    expect(ok.status).toBe(202);
+    const delays = sleep.mock.calls.map(([ms]) => Number(ms));
+    expect(delays).toHaveLength(3);
+    expect(delays[0]).toBeGreaterThanOrEqual(100);
+    expect(delays[0]).toBeLessThan(125);
+    expect(delays[1]).toBeGreaterThanOrEqual(250);
+    expect(delays[1]).toBeLessThan(310);
+    expect(delays[2]).toBeGreaterThanOrEqual(500);
+    expect(delays[2]).toBeLessThan(610);
+
+    // Hold the turn for the full 30 s budget: backs off instead of polling 300 times and returns 503 at 30 s.
+    sleep.mockClear();
+    polls = 100; // never release
+    expect(await h.app.store.takeTurn("holder-2", repository, h.clock.now())).toBe(true);
+    const start = h.clock.now();
+    const timedOut = await cut("v1.2.0", sha);
+    expect(timedOut.status).toBe(503);
+    expect(h.clock.now() - start).toBe(30_000);
+    expect(sleep.mock.calls.length).toBeLessThan(70);
+  } finally {
+    sleep.mockRestore();
+    await h.app.store.endTurn("holder-1", h.clock.now());
+    await h.app.store.endTurn("holder-2", h.clock.now());
+  }
 });

@@ -798,6 +798,14 @@ describe("two copies on one database", () => {
       expect(await status(b, cookie)).toBe(503);
       expect(h.clock.now() - start).toBeGreaterThanOrEqual(5000);
       expect(h.clock.now() - start).toBeLessThanOrEqual(5100);
+      const delays = sleep.mock.calls.map(([ms]) => Number(ms));
+      expect(delays.length).toBeLessThan(20);
+      expect(delays[0]).toBeGreaterThanOrEqual(100);
+      expect(delays[0]).toBeLessThan(125);
+      expect(delays[1]).toBeGreaterThanOrEqual(250);
+      expect(delays[1]).toBeLessThan(310);
+      expect(delays[2]).toBeGreaterThanOrEqual(500);
+      expect(delays[2]).toBeLessThan(610);
     } finally {
       sleep.mockRestore();
       provider.release();

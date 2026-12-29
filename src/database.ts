@@ -59,6 +59,14 @@ export class DatabaseUnavailable extends Error {
 /** How long to wait for a turn: for another process to let go of an SQLite database, or for a Postgres connection or its lock. */
 const WAIT_MS = 5_000;
 const BUSY_RETRY_MS = 10;
+const POLL_STEPS_MS = [100, 250, 500] as const;
+
+/** Progressive delay (100 -> 250 -> 500 ms) with small jitter for DB lock polling loops, bounded by remaining budget. */
+export function pollBackoff(attempt: number, remainingMs: number): number {
+  if (remainingMs <= 0) return 0;
+  const base = POLL_STEPS_MS[Math.min(attempt, POLL_STEPS_MS.length - 1)]!;
+  return Math.min(remainingMs, base + Math.floor(Math.random() * Math.round(base * 0.2)));
+}
 
 export function sqlite(path: string): Database {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });

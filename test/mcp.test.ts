@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { Logger } from "../src/log";
 import { createMcp } from "../src/mcp";
@@ -502,4 +502,38 @@ test("Relay health and replay share repository authorization and only queue the 
     { actor: "token:" + granted.id, result: "queued" }, { actor: "operator:bearer", result: "stale" },
   ]);
   expect((await h.call("GET", health)).body.queue.failed).toBe(0);
+});
+
+test("MCP tool calls authenticate the token once while enforcing permissions and limits", async () => {
+  h = await harness();
+  const { secret } = await h.issueToken({
+    name: "scoped",
+    permissions: { read: "own", create: true },
+    repositories: [REPOS[0]],
+    limits: { maxSchedules: 1 },
+  });
+  const client = await connect(secret);
+  const lookups = spyOn(h.app.store, "tokenByHash");
+
+  const created = await tool(client, "create_schedule", FIELDS);
+  expect(created.isError).toBe(false);
+  expect(lookups).toHaveBeenCalledTimes(1);
+
+  lookups.mockClear();
+  const overLimit = await tool(client, "create_schedule", { ...FIELDS, name: "Second" });
+  expect(overLimit.isError).toBe(true);
+  expect(overLimit.json().error).toMatch(/at most 1 schedule/i);
+  expect(lookups).toHaveBeenCalledTimes(1);
+
+  lookups.mockClear();
+  const denied = await tool(client, "delete_schedule", { id: created.json().schedule.id });
+  expect(denied.isError).toBe(true);
+  expect(denied.json().error).toMatch(/delete permission/i);
+  expect(lookups).toHaveBeenCalledTimes(1);
+
+  lookups.mockClear();
+  const listed = await tool(client, "list_schedules");
+  expect(listed.isError).toBe(false);
+  expect(listed.json().schedules).toHaveLength(1);
+  expect(lookups).toHaveBeenCalledTimes(1);
 });

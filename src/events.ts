@@ -81,14 +81,30 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
   /** What of the log pages are told. */
   const forPages = (changes: Change[] | null) => changes && changes.filter((c) => !c.by);
 
+  /** A catch-up queued in `inStep` whose revision read has not started yet; callers arriving before that read share it. */
+  let queuedCatchUp: Promise<void> | null = null;
+  let queuedUpTo = 0;
+
   /**
    * Hear what was logged since this was last done, by any copy, and tell open pages of it. `extra` goes in the log
    * first. With `upTo`, only if that entry has not been heard yet.
    */
   async function publish(extra: Change[] = [], upTo = Infinity): Promise<void> {
-    await store.record(extra);
-    await inStep(async () => {
-      if (published >= upTo) return;
+    if (extra.length) await store.record(extra);
+    if (published >= upTo) return;
+    if (queuedCatchUp) {
+      queuedUpTo = Math.max(queuedUpTo, upTo);
+      return queuedCatchUp;
+    }
+    queuedUpTo = upTo;
+    let turn!: Promise<void>;
+    turn = inStep(async () => {
+      const target = queuedUpTo;
+      if (queuedCatchUp === turn) {
+        queuedCatchUp = null;
+        queuedUpTo = 0;
+      }
+      if (published >= target) return;
       const newest = await store.revision();
       if (newest === published) return;
       const logged = await store.changesBetween(published, newest);
@@ -110,6 +126,8 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
       const scoped = JSON.stringify({ previous, revision: revision(), ...(changes && { changes }), webhooks, ...review });
       for (const stream of streams) stream.change(scoped, changes);
     });
+    queuedCatchUp = turn;
+    return turn;
   }
 
   /** The App was added to repositories or left some, so the run list across all of them covers others than it did. */
@@ -133,7 +151,7 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
     const scoped = principal.kind === "operator" && url.searchParams.get("scoped") === "1";
     // A browser that reconnects by itself sends the last `id` it got, with the address it first asked for.
     const since = entryOf(req.headers.get("last-event-id") ?? url.searchParams.get("since"));
-    const sessionHash = principal.kind === "operator" && principal.via === "session" ? auth.sessionHash(req) : null;
+    const sessionHash = principal.kind === "operator" && principal.via === "session" ? principal.session.hash : null;
     let end: (() => void) | undefined;
     const open = async () => {
       if (principal.kind === "changelog") {

@@ -24,6 +24,9 @@ export type TokenRow = TokenFields & { id: number; createdAt: number; lastUsedAt
 /** What a sign-in waits for: the provider's answer, or the app to redeem its hand-off. */
 export type SignInKind = "login" | "handoff";
 
+/** A live session row's stored identity JSON and expiry timestamp. */
+export type SessionRecord = { identity: string; expiresAt: number };
+
 const TOKEN_COLUMNS = `id, name, permissions, repositories, limits, created_at AS "createdAt", last_used_at AS "lastUsedAt"`;
 
 /** What a page shows of a token: itself, and its name on the schedules it created. With its ID, the token's open streams end. */
@@ -73,10 +76,9 @@ export class AuthStore {
     await this.core.run("INSERT INTO sessions (id_hash, identity, expires_at) VALUES (?, ?, ?)", idHash, identity, expiresAt);
   }
 
-  /** The session's identity JSON, or null when it is unknown or expired. */
-  async getSession(idHash: string, now: number): Promise<string | null> {
-    const row = await this.core.get("SELECT identity FROM sessions WHERE id_hash = ? AND expires_at > ?", idHash, now) as { identity: string } | null;
-    return row?.identity ?? null;
+  /** The session's identity JSON and expiry, or null when it is unknown or expired. */
+  async getSession(idHash: string, now: number): Promise<SessionRecord | null> {
+    return (await this.core.get(`SELECT identity, expires_at AS "expiresAt" FROM sessions WHERE id_hash = ? AND expires_at > ?`, idHash, now)) as SessionRecord | null;
   }
 
   /** Replace a live session's identity JSON, only while it is still `was` when that is given. True when it did. */

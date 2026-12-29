@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { ALL_RUNS_LIMIT, asksFresh, createAnswers, RecentWrites, RUNS_LIMIT } from "./answers";
 import { checkAppleKey, observeApple } from "./apple";
-import { Auth, ProviderUnavailable, RateLimiter, SESSION_COOKIE, mintTokenSecret, type Principal } from "./auth";
+import { Auth, ProviderUnavailable, RateLimiter, SESSION_COOKIE, mintTokenSecret, type Principal, type VerifiedSession } from "./auth";
 import { matches, workflowAuth, type BuildRun } from "./builds";
 import { deliverCleanups } from "./cleanup";
 import { appleKey, type AppleApp, type AppleObserver, type Config } from "./config";
@@ -941,10 +941,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     return json({ ...current, badge: catalogView(status, listed), flags: listed, builds });
   }
 
-  async function ownerActor(req: Request, principal: Principal) {
-    const identity = principal.kind === "operator" && principal.via === "session" ? await auth.identity(req) : null;
+  function ownerActor(principal: Principal) {
     return principal.kind === "token" ? `token:${principal.token.id}` :
-      identity?.method === "oidc" ? `oidc:${identity.subject}` : `operator:${principal.via}`;
+      principal.via === "session" && principal.session.identity.method === "oidc" ? `oidc:${principal.session.identity.subject}` : `operator:${principal.via}`;
   }
 
   async function checkOwner(principal: Principal, repository: string) {
@@ -960,7 +959,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const target = new URL(url);
     if (body) target.searchParams.set("repository", typeof body.repository === "string" ? body.repository : "");
     const repository = await repositoryFor(principal, editing ? "flagOwner" : ["release", "flagOwner"], target);
-    return editions(repository, body, url.searchParams.get("runId"), history, editing ? await ownerActor(req, principal) : "", () => checkOwner(principal, repository));
+    return editions(repository, body, url.searchParams.get("runId"), history, editing ? ownerActor(principal) : "", () => checkOwner(principal, repository));
   }
 
   /** Read or save the release notes of one build, or their history, for whoever may: `check` says so again under the lock. */
@@ -1035,7 +1034,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     }
     const write = flagWrite(body, importing);
     if (!write) throw new HttpError(400, { error: "Invalid feature flag request" });
-    const actor = await ownerActor(req, principal);
+    const actor = ownerActor(principal);
     const authority = principal.kind === "token" ? "flagOwner" : "operator";
     const receipt = (audit: FlagAudit) => json({ repository, revision: audit.expectedRevision + 1, audit });
     const replay = async () => {
@@ -1105,7 +1104,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const input = relayReplay(body);
     if (!input) throw new HttpError(400, { error: "Choose a failed delivery and its generation" });
     const { deliveryId, generation } = input;
-    const request = await store.beginReplay(deliveryId, generation, await ownerActor(req, principal), now());
+    const request = await store.beginReplay(deliveryId, generation, ownerActor(principal), now());
     const result = await replay(queryRelay, scope, deliveryId, generation);
     await store.finishReplay(request, result);
     if (result === "queued") return json({ result }, 202);
@@ -1129,7 +1128,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         repositoriesError,
         timeZones: TIME_ZONES,
         catchUpMinutes: CATCH_UP_MS / MINUTE_MS,
-        session: principal.kind === "token" ? { method: "apiToken", label: `Token ${principal.token.name}` } : sessionView((await auth.identity(req)) ?? { method: "token" }),
+        session: principal.kind === "token"
+          ? { method: "apiToken", label: `Token ${principal.token.name}` }
+          : sessionView(principal.via === "session" ? principal.session.identity : { method: "token" }),
         version: config.version,
       });
     }
@@ -1615,7 +1616,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     await refresh();
   }
 
-  async function route(req: Request, server?: PeerServer, onRevision?: (revision: string) => void): Promise<Response> {
+  type RouteOptions = { onRevision?: (revision: string) => void; onSession?: (session: VerifiedSession) => void; principal?: Principal };
+
+  async function route(req: Request, server?: PeerServer, opts?: RouteOptions): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
     const method = req.method;
@@ -1730,12 +1733,14 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const signedInPage = method === "GET" ? pages.PAGES[path] : undefined;
     if (signedInPage) {
       // An API token can't load a page, only the operator can.
-      if ((await auth.authenticate(req))?.kind !== "operator") {
+      const principal = await auth.authenticate(req);
+      if (principal?.kind !== "operator") {
         // Single sign-on starts by itself unless this browser chose manual login; the phone app signs in natively.
         if (oidc && auth.signInChoice(req) !== "manual" && !req.headers.get("user-agent")?.includes(DUO_USER_AGENT_PREFIX)) return beginOidc(req, server, { silent: true, returnTo: url.pathname + url.search });
         return pages.page("login");
       }
-      const identity = (await auth.identity(req)) ?? { method: "token" };
+      if (principal.via === "session") opts?.onSession?.(principal.session);
+      const identity = principal.via === "session" ? principal.session.identity : { method: "token" as const };
       const firstView = { session: sessionView(identity), version: config.version, revision: events.revision(), page: signedInPage.name, ...(await signedInPage.data(url)) };
       const res = await pages.page(signedInPage.name, 200, undefined, firstView, await pages.header(path, firstView.session));
       // Existing OIDC sessions acquire the recovery hint without another sign-in after an upgrade.
@@ -1747,17 +1752,19 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       if (!principal || (principal.kind === "operator" && principal.via === "session")) return json({ error: "Authentication required" }, 401, { "WWW-Authenticate": "Bearer" });
       // The only callers in scope are command-line agents, which send no Origin; browsers have no reason to reach this.
       if (req.headers.has("origin")) return json({ error: "Requests with an Origin header are not allowed" }, 403);
-      return mcp(req);
+      return mcp(req, principal);
     }
     if (path.startsWith("/api/builds/v1/")) {
       return github.countAs("api", () => buildApi(req, path.slice("/api/builds/v1/".length), url));
     }
     if (path.startsWith("/api/")) {
-      // What another copy heard of before this request holds for its answer, however late the news of it is.
-      if (method === "GET" && !store.alone) await events.publish();
-      if (method === "GET") onRevision?.(events.revision());
-      const principal = await auth.authenticate(req);
+      const principal = opts?.principal ?? (await auth.authenticate(req));
       if (!principal) return json({ error: "Authentication required" }, 401, { "WWW-Authenticate": "Bearer" });
+      if (principal.kind === "operator" && principal.via === "session") opts?.onSession?.(principal.session);
+      // What another copy heard of before this request holds for its answer, however late the news of it is.
+      // Opening /api/events also flushes on SQLite so a token's own touchToken is published before its stream subscribes.
+      if (method === "GET" && (!store.alone || path === "/api/events")) await events.publish();
+      if (method === "GET") opts?.onRevision?.(events.revision());
       // Browsers cannot send a cross-site JSON request without a CORS preflight, which this server never grants.
       if (principal.kind === "operator" && principal.via === "session" && method !== "GET" && !req.headers.get("content-type")?.startsWith("application/json")) {
         return json({ error: "Content-Type must be application/json" }, 415);
@@ -1772,10 +1779,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
    * here but not `fetch`, so they log no request line of their own. They need the `publish` here: a legacy
    * MCP client's response is a stream that `fetch` gets back before the tool has run.
    */
-  async function respond(req: Request, server?: PeerServer, onRevision?: (revision: string) => void): Promise<Response> {
+  async function respond(req: Request, server?: PeerServer, opts?: RouteOptions): Promise<Response> {
     let res: Response;
     try {
-      res = await route(req, server, onRevision);
+      res = await route(req, server, opts);
     } catch (err) {
       const signedInPage = req.method === "GET" && pages.PAGES[new URL(req.url).pathname];
       if (err instanceof ProviderUnavailable) err = new HttpError(503, { error: err.message });
@@ -1797,7 +1804,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (req.method !== "GET") await events.publish().catch((err) => log.error("Telling open pages failed", { error: err }));
     return res;
   }
-  const mcp = createMcp(respond, config.version, log, TOKEN_ROUTES);
+  const mcp = createMcp((req, principal) => respond(req, undefined, { principal }), config.version, log, TOKEN_ROUTES);
   await store.listen((revision) => void events.publish([], revision).catch((err) => log.error("Reading the change log failed", { error: err })));
   await events.publish();
 
@@ -1807,12 +1814,16 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const started = performance.now();
     const path = new URL(req.url).pathname;
     let arrivedAt = events.revision();
-    const res = await respond(req, server, (rev) => { arrivedAt = rev; });
+    let session: VerifiedSession | null = null;
+    const res = await respond(req, server, {
+      onRevision: (rev) => { arrivedAt = rev; },
+      onSession: (s) => { session = s; },
+    });
     if (!res.headers.has("cache-control")) res.headers.set("Cache-Control", "no-store");
     // Anything a signed-in browser asks for keeps its session going: a page, or the requests an open page makes.
     // Not when this response already sets the session (signing in or out), which must stand.
-    if (!path.startsWith("/changelog/") && path !== AASA_PATH && !pages.isStatic(path) && !res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))) {
-      const renewed = await auth.renewSession(req).catch((err) => {
+    if (session && !res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))) {
+      const renewed = await auth.renewSession(session).catch((err) => {
         if (!(err instanceof DatabaseUnavailable)) throw err;
         return null; // The next request renews it.
       });

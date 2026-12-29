@@ -374,7 +374,6 @@ test("operator streams carry scoped changes, token streams stay opaque", async (
   expect((await restricted.nextFrame())?.raw).toBe("retry: 3000\n\n");
   await h.tick();
   expect((await events.nextJson()).changes).toEqual([{ resource: "tokens" }]);
-  await restricted.next();
   const s = await h.createSchedule();
   const event = await events.nextJson();
   expect(event.previous).not.toBe(initial.revision);
