@@ -109,7 +109,9 @@ export function normalizeBaseUrl(
 
 function loadOidc(env: Env, errors: string[]): OidcConfig | null {
   const names = ["OIDC_ISSUER_URL", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "PUBLIC_URL", "OIDC_ALLOWED_GROUPS"];
-  const clientSecret = secret(env, "OIDC_CLIENT_SECRET");
+  const before = errors.length;
+  const clientSecret = secret(env, "OIDC_CLIENT_SECRET", errors);
+  if (errors.length > before) return null;
   const values: Record<string, string | undefined> = {
     OIDC_ISSUER_URL: env.OIDC_ISSUER_URL?.trim() || undefined,
     OIDC_CLIENT_ID: env.OIDC_CLIENT_ID?.trim() || undefined,
@@ -142,8 +144,14 @@ type Env = Record<string, string | undefined>;
 
 /** DATABASE_URL, or null for SQLite. One that is set and empty is a mistake, not a choice of SQLite. */
 export function loadDatabaseUrl(env: Env, errors: string[]): string | null {
-  const url = secret(env, "DATABASE_URL");
-  if (url === undefined) return null;
+  const before = errors.length;
+  const url = secret(env, "DATABASE_URL", errors);
+  if (errors.length > before) return null;
+  if (url === undefined) {
+    if (env.DATABASE_URL === undefined && env.DATABASE_URL_FILE === undefined) return null;
+    errors.push("DATABASE_URL (or DATABASE_URL_FILE) must be a postgres:// URL");
+    return null;
+  }
   if (!["postgres:", "postgresql:"].includes(parseUrl(url)?.protocol ?? "")) errors.push("DATABASE_URL (or DATABASE_URL_FILE) must be a postgres:// URL");
   return url;
 }
@@ -151,7 +159,9 @@ export function loadDatabaseUrl(env: Env, errors: string[]): string | null {
 /** Optional bearer services use the same transport and secret-file rules. */
 function service(env: Env, errors: string[], name: "COWTAIL" | "KANVIL") {
   const raw = env[`${name}_URL`]?.trim();
-  const token = secret(env, `${name}_TOKEN`);
+  const before = errors.length;
+  const token = secret(env, `${name}_TOKEN`, errors);
+  if (errors.length > before) return null;
   if (!raw && !token) return null;
   if (!raw || !token) {
     const missing = raw ? `${name}_TOKEN (or ${name}_TOKEN_FILE)` : `${name}_URL`;
@@ -184,9 +194,17 @@ function loadCowtail(env: Env, errors: string[]): CowtailConfig | null {
 }
 
 /** `NAME` or the contents of the file named by `NAME_FILE`. */
-function secret(env: Env, name: string): string | undefined {
+function secret(env: Env, name: string, errors: string[]): string | undefined {
   const file = env[`${name}_FILE`];
-  if (file) return readFileSync(file, "utf8").trim();
+  if (file) {
+    try {
+      return readFileSync(file, "utf8").trim();
+    } catch (err) {
+      const { code, message } = err as { code?: unknown; message?: string };
+      errors.push(`${name}_FILE could not be read: ${typeof code === "string" && code ? code : message ?? String(err)}`);
+      return undefined;
+    }
+  }
   return env[name]?.trim() || undefined;
 }
 
@@ -200,7 +218,9 @@ function positive(env: Env, name: string, fallback: number, errors: string[], or
 
 /** The key and identity release tags are signed with: all three settings, or none. */
 function loadTagSigner(env: Env, errors: string[]): TagSigner | null {
-  const key = secret(env, "TAG_SIGNING_KEY");
+  const before = errors.length;
+  const key = secret(env, "TAG_SIGNING_KEY", errors);
+  if (errors.length > before) return null;
   const name = env.TAG_SIGNER_NAME?.trim();
   const email = env.TAG_SIGNER_EMAIL?.trim();
   if (!key && !name && !email) return null;
@@ -219,8 +239,10 @@ function loadTagSigner(env: Env, errors: string[]): TagSigner | null {
 /** One private Caddy host, with a listener per gateway and a token per Pipeline copy. */
 function loadRelay(env: Env, errors: string[]): Config["relay"] {
   const host = env.RELAY_HOST?.trim();
-  const token = secret(env, "RELAY_TOKEN");
-  const ca = secret(env, "RELAY_CA");
+  const before = errors.length;
+  const token = secret(env, "RELAY_TOKEN", errors);
+  const ca = secret(env, "RELAY_CA", errors);
+  if (errors.length > before) return null;
   const raw = env.RELAY_PUBLIC_URL?.trim();
   if (host === undefined && token === undefined && ca === undefined && raw === undefined) return null;
   const url = parseUrl(raw);
@@ -242,8 +264,9 @@ export class ConfigError extends Error {}
 export function loadConfig(env: Env = process.env): Config {
   const errors: string[] = [];
   const fakeGitHub = env.FAKE_GITHUB === "1";
-  const operatorToken = secret(env, "OPERATOR_TOKEN") ?? "";
-  if (operatorToken.length < 16) errors.push("OPERATOR_TOKEN (or OPERATOR_TOKEN_FILE) must be at least 16 characters");
+  const beforeOperator = errors.length;
+  const operatorToken = secret(env, "OPERATOR_TOKEN", errors) ?? "";
+  if (errors.length === beforeOperator && operatorToken.length < 16) errors.push("OPERATOR_TOKEN (or OPERATOR_TOKEN_FILE) must be at least 16 characters");
 
   // Fail closed: silently ignoring an old allowlist would widen what an upgraded deployment can dispatch to.
   if (env.GITHUB_REPOSITORIES !== undefined) {
@@ -253,10 +276,11 @@ export function loadConfig(env: Env = process.env): Config {
   }
 
   const appId = env.GITHUB_APP_ID?.trim() ?? "";
-  const privateKey = secret(env, "GITHUB_APP_PRIVATE_KEY") ?? "";
+  const beforeKey = errors.length;
+  const privateKey = secret(env, "GITHUB_APP_PRIVATE_KEY", errors) ?? "";
   if (!fakeGitHub) {
     if (!/^\d+$/.test(appId)) errors.push("GITHUB_APP_ID must be the numeric GitHub App ID");
-    if (!privateKey.includes("PRIVATE KEY")) errors.push("GITHUB_APP_PRIVATE_KEY (or GITHUB_APP_PRIVATE_KEY_FILE) must be a PEM private key");
+    if (errors.length === beforeKey && !privateKey.includes("PRIVATE KEY")) errors.push("GITHUB_APP_PRIVATE_KEY (or GITHUB_APP_PRIVATE_KEY_FILE) must be a PEM private key");
   }
 
   const dataDir = env.DATA_DIR ?? "./data";
@@ -288,7 +312,7 @@ export function loadConfig(env: Env = process.env): Config {
     cowtail: loadCowtail(env, errors),
     builds: loadBuilds(env, errors),
     apple: fakeGitHub ? [] : loadApple(env, errors),
-    cleanupToken: secret(env, "KANVIL_CLEANUP_TOKEN"),
+    cleanupToken: secret(env, "KANVIL_CLEANUP_TOKEN", errors),
     kanvil: service(env, errors, "KANVIL"),
     publicUrl: loadPublicUrl(env),
     iosAppleTeamId: loadIosAppleTeamId(env, errors),
@@ -338,11 +362,14 @@ export function appleKey(pem: string): KeyObject | null {
 }
 
 function loadApple(env: Env, errors: string[]): AppleApp[] {
-  const raw = secret(env, "APPLE_APPS");
+  const raw = secret(env, "APPLE_APPS", errors);
   if (raw === undefined) return [];
   try {
     const apps = JSON.parse(raw);
-    const accounts = JSON.parse(secret(env, "APPLE_ACCOUNTS") ?? "");
+    const before = errors.length;
+    const accountsRaw = secret(env, "APPLE_ACCOUNTS", errors);
+    if (errors.length > before) return [];
+    const accounts = JSON.parse(accountsRaw ?? "");
     const unique = new Set<string>();
     if (!Array.isArray(apps)) throw new Error();
     return apps.map(({ repository, appId, bundleId, platform, storefront, account, groupId, publicLink, webhookSecret, changelog, cleanup }) => {
@@ -381,7 +408,7 @@ export type BuildApp = Pick<AppleApp, "repository" | "appId" | "bundleId"> & {
 
 /** Build trust is independent of Apple credentials and of operator sign-in. */
 function loadBuilds(env: Env, errors: string[]): Config["builds"] {
-  const raw = secret(env, "BUILD_WORKFLOWS");
+  const raw = secret(env, "BUILD_WORKFLOWS", errors);
   if (raw === undefined) return null;
   try {
     const { audience, apps } = JSON.parse(raw);

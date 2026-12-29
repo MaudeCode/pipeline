@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
+import { postgres } from "../src/database";
 import { TAG_LAST_RELEASE } from "../src/fake-github";
 import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, postgresErrorServer, requestsDuring, TEST_ORIGIN, within, type Harness } from "./harness";
 
@@ -58,34 +59,139 @@ test.each(["mysql://pipeline:hunter2-hunter2@db/pipeline", "hunter2-hunter2", ""
   expect(load).toThrow(new ConfigError("Invalid configuration:\n- DATABASE_URL (or DATABASE_URL_FILE) must be a postgres:// URL"));
 });
 
+test.each([
+  { DATABASE_URL: "" },
+  { DATABASE_URL: "   " },
+  { DATABASE_URL_FILE: "" },
+])("an explicitly set empty DATABASE_URL or DATABASE_URL_FILE stops the start instead of choosing SQLite: %p", (env) => {
+  expect(loadConfig({ OPERATOR_TOKEN, FAKE_GITHUB: "1" }).databaseUrl).toBeNull();
+  expect(() => loadConfig({ OPERATOR_TOKEN, FAKE_GITHUB: "1", ...env })).toThrow(
+    new ConfigError("Invalid configuration:\n- DATABASE_URL (or DATABASE_URL_FILE) must be a postgres:// URL"),
+  );
+});
+
+test("an unreadable *_FILE becomes a ConfigError and exits cleanly without a stack trace", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "missing-secret-"));
+  after.push(() => rmSync(dir, { recursive: true }));
+  const missing = join(dir, "does-not-exist");
+
+  expect(() => loadConfig({ OPERATOR_TOKEN, FAKE_GITHUB: "1", DATABASE_URL_FILE: missing })).toThrow(
+    new ConfigError("Invalid configuration:\n- DATABASE_URL_FILE could not be read: ENOENT"),
+  );
+  expect(() => loadConfig({ OPERATOR_TOKEN, FAKE_GITHUB: "1", COWTAIL_URL: "https://cowtail.example.com", COWTAIL_TOKEN_FILE: missing })).toThrow(
+    new ConfigError("Invalid configuration:\n- COWTAIL_TOKEN_FILE could not be read: ENOENT"),
+  );
+
+  const started = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts")], {
+    env: { OPERATOR_TOKEN, FAKE_GITHUB: "1", DATABASE_URL_FILE: missing, PORT: "0" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [err, code] = await Promise.all([new Response(started.stderr).text(), started.exited]);
+  expect(code).toBe(1);
+  expect(err).toBe("Invalid configuration:\n- DATABASE_URL_FILE could not be read: ENOENT\n");
+});
+
 /** What stands between an app and the server, and can take it away: refusing connections, or leaving them unanswered. */
 async function between(url: string) {
   const target = new URL(url);
-  type Link = { up?: Socket; early: Buffer[] };
+  type Link = {
+    up?: Socket;
+    early: Buffer[];
+    held?: Buffer[];
+    notifications: string[];
+    closed: ReturnType<typeof Promise.withResolvers<void>>;
+    upClosed: ReturnType<typeof Promise.withResolvers<void>>;
+  };
   const links = new Set<Socket<Link>>();
   let silent = false;
   let deaf = false;
+  let holdRule: {
+    pattern: RegExp;
+    captured: ReturnType<typeof Promise.withResolvers<{ match: RegExpMatchArray; release(): void; linkClosed: Promise<void>; upClosed: Promise<void> }>>;
+  } | undefined;
+  const watchers: { pattern: RegExp; resolve: (match: RegExpMatchArray) => void }[] = [];
   const kept = Promise.withResolvers<void>();
   const unanswered = Promise.withResolvers<void>();
   /** A NotificationResponse. One sent to an idle connection comes by itself. */
   const unasked = (bytes: Buffer) => deaf && bytes[0] === "A".charCodeAt(0);
+  const recordNotification = (link: Link, bytes: Buffer) => {
+    for (let offset = 0; offset + 5 <= bytes.length; ) {
+      const type = bytes[offset];
+      const len = bytes.readInt32BE(offset + 1);
+      if (len < 4 || offset + 1 + len > bytes.length) break;
+      if (type === "A".charCodeAt(0) && len >= 9) {
+        const end = bytes.indexOf(0, offset + 9);
+        if (end > offset + 9 && end < offset + 1 + len) link.notifications.push(bytes.subarray(offset + 9, end).toString("utf8"));
+      }
+      offset += 1 + len;
+    }
+  };
   const listen = (port: number) => Bun.listen<Link>({
-    hostname: "127.0.0.1", port, data: { early: [] },
+    hostname: "127.0.0.1", port, data: { early: [], notifications: [], closed: Promise.withResolvers<void>(), upClosed: Promise.withResolvers<void>() },
     socket: {
       async open(down) {
-        down.data = { early: [] };
+        down.data = { early: [], notifications: [], closed: Promise.withResolvers<void>(), upClosed: Promise.withResolvers<void>() };
         links.add(down);
-        const up = await Bun.connect({ hostname: target.hostname, port: Number(target.port || 5432), socket: { data: (_, bytes) => void (unasked(bytes) ? kept.resolve() : silent || down.write(bytes)), close: () => void down.end() } });
+        const up = await Bun.connect({
+          hostname: target.hostname, port: Number(target.port || 5432),
+          socket: {
+            data: (_, bytes) => {
+              const buf = Buffer.from(bytes);
+              if (unasked(buf)) return kept.resolve();
+              recordNotification(down.data, buf);
+              if (!silent) down.write(buf);
+            },
+            close: () => {
+              down.data.upClosed.resolve();
+              down.end();
+            },
+          },
+        });
         for (const bytes of down.data.early) up.write(bytes);
         down.data.up = up;
       },
       data(down, bytes) {
         if (silent) return unanswered.resolve();
-        if (down.data.up) down.data.up.write(bytes);
-        else down.data.early.push(Buffer.from(bytes));
+        const buf = Buffer.from(bytes);
+        const text = buf.toString("latin1");
+        for (let i = watchers.length - 1; i >= 0; i--) {
+          const match = text.match(watchers[i]!.pattern);
+          if (match) watchers.splice(i, 1)[0]!.resolve(match);
+        }
+        if (down.data.held) {
+          down.data.held.push(buf);
+          return;
+        }
+        if (holdRule) {
+          const match = text.match(holdRule.pattern);
+          if (match) {
+            const rule = holdRule;
+            holdRule = undefined;
+            const held = [buf];
+            down.data.held = held;
+            rule.captured.resolve({
+              match,
+              linkClosed: down.data.closed.promise,
+              upClosed: down.data.upClosed.promise,
+              release() {
+                const queued = down.data.held ?? [];
+                down.data.held = undefined;
+                for (const chunk of queued) {
+                  if (down.data.up) down.data.up.write(chunk);
+                  else down.data.early.push(chunk);
+                }
+              },
+            });
+            return;
+          }
+        }
+        if (down.data.up) down.data.up.write(buf);
+        else down.data.early.push(buf);
       },
       close(down) {
         links.delete(down);
+        down.data.closed.resolve();
         down.data.up?.end();
       },
     },
@@ -95,6 +201,15 @@ async function between(url: string) {
   after.push(() => listener.stop(true));
   return {
     url: Object.assign(new URL(url), { hostname: "127.0.0.1", port: String(port) }).href,
+    clearNotifications() {
+      for (const link of links) link.data.notifications.length = 0;
+    },
+    notificationsOn(channel: string) {
+      for (const link of links) {
+        if (link.data.notifications.includes(channel)) return [...link.data.notifications];
+      }
+      return [];
+    },
     stop() {
       listener.stop(true);
       for (const link of links) link.terminate();
@@ -108,6 +223,19 @@ async function between(url: string) {
     deafen() {
       deaf = true;
       return kept.promise;
+    },
+    undeafen() {
+      deaf = false;
+    },
+    holdQuery(pattern: RegExp) {
+      const captured = Promise.withResolvers<{ match: RegExpMatchArray; release(): void; linkClosed: Promise<void>; upClosed: Promise<void> }>();
+      holdRule = { pattern, captured };
+      return captured.promise;
+    },
+    watchQuery(pattern: RegExp) {
+      const seen = Promise.withResolvers<RegExpMatchArray>();
+      watchers.push({ pattern, resolve: seen.resolve });
+      return seen.promise;
     },
   };
 }
@@ -219,6 +347,73 @@ describe.if(Boolean(POSTGRES))("on Postgres", () => {
     await Promise.race([kept, started]);
     jest.advanceTimersByTime(5_000);
     await expect(started).rejects.toThrow("LISTEN gets no notifications over this connection, as through a pooler in transaction mode. Use a pooler in session mode, or connect to Postgres directly");
+  });
+
+  test("hears() cleans up its listener when LISTEN settles after timing out", async () => {
+    h = await harness();
+    const server = await between(h.env.DATABASE_URL!);
+    const listenHeld = server.holdQuery(/LISTEN "([^"]+)"/);
+    const unlistenSeen = server.watchQuery(/UNLISTEN/);
+    const notifySeen = server.watchQuery(/pg_notify/);
+    const pg = postgres(server.url);
+    after.push(() => pg.close());
+
+    jest.useFakeTimers();
+    const opening = pg.open();
+    const { match, release, linkClosed, upClosed } = await within(listenHeld, "LISTEN query to reach proxy");
+    const channel = match[1]!;
+    jest.advanceTimersByTime(5_000);
+    await expect(opening).rejects.toThrow("LISTEN gets no notifications");
+    jest.useRealTimers();
+
+    release();
+    const outcome = await within(
+      Promise.race([
+        linkClosed.then(() => "closed" as const),
+        unlistenSeen.then(() => "unlistened" as const),
+        notifySeen.then(() => "leaked-notify" as const),
+      ]),
+      "post-timeout LISTEN cleanup",
+    );
+    expect(["closed", "unlistened"]).toContain(outcome);
+    if (outcome === "closed") await within(upClosed, "Postgres backend to close listener connection");
+
+    const sentinel = Promise.withResolvers<void>();
+    await pg.listen((msg) => {
+      if (msg === "sentinel") sentinel.resolve();
+    });
+    server.clearNotifications();
+    await pg.statement("SELECT pg_notify(?, 'leak'), pg_notify('pipeline_changes', 'sentinel')", [channel]);
+    await within(sentinel.promise, "sentinel notification on pipeline_changes");
+    expect(server.notificationsOn("pipeline_changes")).toEqual(["pipeline_changes"]);
+  });
+
+  test("hears() cleans up its listener when a notification times out after LISTEN already settled", async () => {
+    h = await harness();
+    const server = await between(h.env.DATABASE_URL!);
+    const listenSeen = server.watchQuery(/LISTEN "([^"]+)"/);
+    const kept = server.deafen();
+    const pg = postgres(server.url);
+    after.push(() => pg.close());
+
+    jest.useFakeTimers();
+    const opening = pg.open();
+    const match = await within(listenSeen, "LISTEN query to reach proxy");
+    const channel = match[1]!;
+    await within(kept, "dropped notification at proxy");
+    jest.advanceTimersByTime(5_000);
+    await expect(opening).rejects.toThrow("LISTEN gets no notifications");
+    jest.useRealTimers();
+
+    server.undeafen();
+    const sentinel = Promise.withResolvers<void>();
+    await pg.listen((msg) => {
+      if (msg === "sentinel") sentinel.resolve();
+    });
+    server.clearNotifications();
+    await pg.statement("SELECT pg_notify(?, 'leak'), pg_notify('pipeline_changes', 'sentinel')", [channel]);
+    await within(sentinel.promise, "sentinel notification on pipeline_changes");
+    expect(server.notificationsOn("pipeline_changes")).toEqual(["pipeline_changes"]);
   });
 });
 
