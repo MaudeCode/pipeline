@@ -144,6 +144,27 @@ describe("Cowtail notifications", () => {
     expect(posts).toHaveLength(0);
   });
 
+  test("a completed run or deployment with a null conclusion still posts a failure", async () => {
+    const posts = await withCowtail();
+    await trigger();
+    const run = h.fake.runs[0]!;
+    run.status = "completed";
+    run.conclusion = null;
+    await h.tick();
+
+    h.fake.setWorkflows(REPOS[0], [DEPLOY_STAGING]);
+    const deployed = (await h.call("POST", "/api/releases/staging", { repository: REPOS[0] })).body.deployment;
+    const deployRun = h.fake.runs.find((r) => r.id === deployed.run.id)!;
+    deployRun.status = "completed";
+    deployRun.conclusion = null;
+    await h.tick();
+
+    expect(posts.map((p) => p.body.title)).toEqual([
+      "Nightly failed",
+      `api: Deploy Staging ${deployed.sha.slice(0, 7)} failed`,
+    ]);
+  });
+
   test("a deployment Pipeline started that fails posts one failure naming its commit, found by polling after a restart or by its delivery", async () => {
     const posts = await withCowtail();
     h.fake.setWorkflows(REPOS[0], [DEPLOY_STAGING, PROMOTE_PRODUCTION]);

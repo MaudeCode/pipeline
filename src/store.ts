@@ -1720,7 +1720,7 @@ export class Store {
   /** What a check of a followed deployment found; null when it found no run. A finished run is followed no longer, and told once if it did not succeed. */
   async recordDeploymentStatus(d: DeploymentRow, run: { id: number; status: string; conclusion: string | null; htmlUrl: string } | null, now: number): Promise<void> {
     if (run?.status !== "completed") return void await this.run("UPDATE deployments SET run_id = COALESCE(run_id, ?), checks = checks + 1, checked_at = ? WHERE id = ?", run?.id ?? null, now, d.id);
-    if (!(await this.run("DELETE FROM deployments WHERE id = ?", d.id)) || !isFailureConclusion(run.conclusion)) return;
+    if (!(await this.run("DELETE FROM deployments WHERE id = ?", d.id)) || (run.conclusion !== null && !isFailureConclusion(run.conclusion))) return;
     this.tell({ type: "deployment_failed", repository: d.repository, workflow: d.workflow, title: d.title, runId: run.id, conclusion: run.conclusion, htmlUrl: run.htmlUrl });
   }
 
@@ -1752,7 +1752,7 @@ export class Store {
       if (status === null) await this.run("UPDATE attempts SET workflow_checked_at = ? WHERE id = ?", now, attemptId);
       else await this.run("UPDATE attempts SET workflow_status = ?, workflow_conclusion = ?, workflow_checked_at = ? WHERE id = ?", status, conclusion, now, attemptId);
       await this.attemptChanged(attemptId);
-      if (status === "completed" && isFailureConclusion(conclusion)) {
+      if (status === "completed" && (conclusion === null || isFailureConclusion(conclusion))) {
         await this.emit(attemptId, (subject) => ({ ...subject, type: "run_failed", attemptId, conclusion, htmlUrl: before.htmlUrl }));
       }
     });
