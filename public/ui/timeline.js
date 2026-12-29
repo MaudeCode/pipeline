@@ -34,9 +34,14 @@ export function dispatchItem(o, { compact = false } = {}) {
     ...(o.retryAt ? [`Retry after ${when(o.retryAt)}`] : []),
     ...(o.attempts.length > 1 ? [`${o.attempts.length} attempts`] : []),
   ].join(" · ");
-  const sub = el("span", why, "sub");
+  const sub = el("button", why, "sub");
+  sub.type = "button";
   sub.title = why;
-  sub.addEventListener("click", () => sub.classList.toggle("open"));
+  sub.setAttribute("aria-expanded", "false");
+  sub.addEventListener("click", () => {
+    const open = sub.classList.toggle("open");
+    sub.setAttribute("aria-expanded", String(open));
+  });
   const who = el("span", undefined, "who");
   if (!compact) {
     const name = el("a", o.scheduleName, "name");

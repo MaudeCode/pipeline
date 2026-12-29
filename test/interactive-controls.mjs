@@ -233,6 +233,28 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
   assert.equal(historyAria.chipsRole, "group", `${engine}: .filter-chips must carry role="group"`);
   assert.equal(historyAria.chipsLabel, "Active filters", `${engine}: .filter-chips must keep aria-label="Active filters"`);
 
+  // 4b. Dispatch timeline .sub renders as a keyboard-accessible button toggling .open and aria-expanded.
+  const dispatchSub = page.locator("#history .timeline li .who .sub").first();
+  const subMeta = await dispatchSub.evaluate((node) => ({
+    tag: node.tagName,
+    type: node.getAttribute("type"),
+    expanded: node.getAttribute("aria-expanded"),
+    cursor: getComputedStyle(node).cursor,
+    open: node.classList.contains("open"),
+  }));
+  assert.equal(subMeta.tag, "BUTTON", `${engine}: dispatch reason .sub must be a <button>`);
+  assert.equal(subMeta.type, "button", `${engine}: dispatch reason .sub must have type="button"`);
+  assert.equal(subMeta.expanded, "false", `${engine}: dispatch reason .sub starts with aria-expanded="false"`);
+  assert.equal(subMeta.cursor, "pointer", `${engine}: dispatch reason .sub has pointer cursor`);
+  assert.equal(subMeta.open, false, `${engine}: dispatch reason .sub starts collapsed`);
+  await dispatchSub.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await dispatchSub.getAttribute("aria-expanded"), "true", `${engine}: Enter expands dispatch reason .sub`);
+  assert.equal(await dispatchSub.evaluate((node) => node.classList.contains("open")), true, `${engine}: Enter adds .open to dispatch reason .sub`);
+  await page.keyboard.press("Space");
+  assert.equal(await dispatchSub.getAttribute("aria-expanded"), "false", `${engine}: Space collapses dispatch reason .sub`);
+  assert.equal(await dispatchSub.evaluate((node) => node.classList.contains("open")), false, `${engine}: Space removes .open from dispatch reason .sub`);
+
   // 5. Sidebar nav badge SR text (no aria-label hiding .nav-count) and rail .brand accessible name + h1.
   const navCheck = await page.evaluate(() => {
     const links = [...document.querySelectorAll(".side nav a")];
@@ -288,11 +310,72 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
   assert.equal(unchangedResizeMutations, 0, `${engine}: unchanged resize writes neither data-side nor #side-toggle attributes`);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.waitForFunction(() => document.documentElement.dataset.side === "full");
+  await atRest();
 
-  // 5b. Combobox ArrowDown/ArrowUp moves aria-selected and aria-activedescendant in O(1) without recreating <li> nodes.
-  await page.locator("#new-schedule").click();
+  // 5a. Split-pane .grip keyboard resize, ARIA value attributes, :focus-visible::after indicator, and Enter reset.
+  await page.evaluate(() => localStorage.removeItem("list.width"));
+  const grip = page.locator(".grip");
+  const gripInit = await page.evaluate(() => {
+    const split = document.getElementById("split");
+    const list = split?.querySelector(".list-pane");
+    const sep = split?.querySelector(".grip");
+    if (!(split instanceof HTMLElement) || !(list instanceof HTMLElement) || !(sep instanceof HTMLElement)) {
+      throw new Error("Missing split/list/grip");
+    }
+    return {
+      tabIndex: sep.getAttribute("tabindex"),
+      controls: sep.getAttribute("aria-controls"),
+      listId: list.id,
+      min: Number(sep.getAttribute("aria-valuemin")),
+      max: Number(sep.getAttribute("aria-valuemax")),
+      now: Number(sep.getAttribute("aria-valuenow")),
+      expectedMax: Math.max(220, Math.round(split.clientWidth - 360)),
+      width: Math.round(list.getBoundingClientRect().width),
+    };
+  });
+  assert.equal(gripInit.tabIndex, "0", `${engine}: .grip must be keyboard focusable (tabindex="0")`);
+  assert(gripInit.listId.length > 0 && gripInit.controls === gripInit.listId, `${engine}: .grip aria-controls must reference .list-pane id`);
+  assert.equal(gripInit.min, 220, `${engine}: .grip aria-valuemin is 220`);
+  assert.equal(gripInit.max, gripInit.expectedMax, `${engine}: .grip aria-valuemax matches split container width - 360`);
+  assert.equal(gripInit.now, gripInit.width, `${engine}: .grip aria-valuenow matches current list width`);
+
+  await grip.focus();
+  await page.keyboard.press("ArrowRight");
+  const listWidth = () => page.locator(".list-pane").evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  assert.equal(await listWidth(), gripInit.width + 20, `${engine}: ArrowRight widens list by 20px`);
+  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.width + 20, `${engine}: ArrowRight updates aria-valuenow`);
+  await atRest();
+  const focusIndicator = await grip.evaluate((el) => {
+    const after = getComputedStyle(el, "::after");
+    return { visible: el.matches(":focus-visible"), width: after.width, bg: after.backgroundColor };
+  });
+  assert.equal(focusIndicator.visible, true, `${engine}: keyboard interaction activates :focus-visible on .grip`);
+  assert.equal(focusIndicator.width, "3px", `${engine}: .grip:focus-visible::after renders 3px indicator`);
+  assert.notEqual(focusIndicator.bg, "rgba(0, 0, 0, 0)", `${engine}: .grip:focus-visible::after renders visible accent color`);
+  await page.keyboard.press("Shift+ArrowRight");
+  assert.equal(await listWidth(), gripInit.width + 80, `${engine}: Shift+ArrowRight widens list by 60px`);
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await listWidth(), gripInit.width + 60, `${engine}: ArrowLeft narrows list by 20px`);
+  await page.keyboard.press("Shift+ArrowLeft");
+  assert.equal(await listWidth(), gripInit.width, `${engine}: Shift+ArrowLeft narrows list by 60px`);
+  await page.keyboard.press("Home");
+  assert.equal(await listWidth(), 220, `${engine}: Home sets list to minimum width (220px)`);
+  assert.equal(await grip.getAttribute("aria-valuenow"), "220", `${engine}: Home updates aria-valuenow to 220`);
+  await page.keyboard.press("End");
+  assert.equal(await listWidth(), gripInit.expectedMax, `${engine}: End sets list to maximum width`);
+  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.expectedMax, `${engine}: End updates aria-valuenow to max`);
+  await page.keyboard.press("Enter");
+  assert.equal(await listWidth(), gripInit.width, `${engine}: Enter resets list width to stylesheet default`);
+  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.width, `${engine}: Enter updates aria-valuenow to default width`);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("list.width") ?? "null")), null, `${engine}: Enter clears saved list.width`);
+
+  // 5b. Combobox ArrowDown/ArrowUp/Home/End DOM stability, "No matches" presentation role, Escape revert, non-strict Enter, and flipped fixed positioning.
+  await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/meta"),
+    page.locator("#new-schedule").click(),
+  ]);
   await page.locator("#editor[open]").waitFor();
-  await page.locator("#f-timezone:not([disabled])").waitFor();
+  await atRest();
   await page.locator("#f-timezone").focus();
   await page.locator('#l-timezone li[role="option"]').first().waitFor();
   const comboResult = await page.evaluate(() => {
@@ -301,36 +384,160 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
     if (!(input instanceof HTMLInputElement) || !list) throw new Error("Missing timezone combobox");
     const initialNodes = [...list.children];
     const startIdx = initialNodes.findIndex((li) => li.getAttribute("aria-selected") === "true");
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-    const afterDownNodes = [...list.children];
-    const downIdx = afterDownNodes.findIndex((li) => li.getAttribute("aria-selected") === "true");
-    const downDesc = input.getAttribute("aria-activedescendant");
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
-    const afterUpNodes = [...list.children];
-    const upIdx = afterUpNodes.findIndex((li) => li.getAttribute("aria-selected") === "true");
-    const upDesc = input.getAttribute("aria-activedescendant");
-    return {
-      count: initialNodes.length,
-      startIdx,
-      downIdx,
-      upIdx,
-      downSameNodes: afterDownNodes.length === initialNodes.length && afterDownNodes.every((n, i) => n === initialNodes[i]),
-      upSameNodes: afterUpNodes.length === initialNodes.length && afterUpNodes.every((n, i) => n === initialNodes[i]),
-      downDescMatches: downDesc === afterDownNodes[downIdx]?.id,
-      upDescMatches: upDesc === afterUpNodes[upIdx]?.id,
-      downSelectedCount: afterDownNodes.filter((li) => li.getAttribute("aria-selected") === "true").length,
+    const send = (/** @type {string} */ key) => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      const nodes = [...list.children];
+      const idx = nodes.findIndex((li) => li.getAttribute("aria-selected") === "true");
+      return {
+        idx,
+        sameNodes: nodes.length === initialNodes.length && nodes.every((n, i) => n === initialNodes[i]),
+        descMatches: input.getAttribute("aria-activedescendant") === nodes[idx]?.id,
+        selectedCount: nodes.filter((li) => li.getAttribute("aria-selected") === "true").length,
+      };
     };
+    const down = send("ArrowDown");
+    const up = send("ArrowUp");
+    const end = send("End");
+    const home = send("Home");
+    return { count: initialNodes.length, startIdx, down, up, end, home };
   });
   assert(comboResult.count > 10, `${engine}: timezone combobox lists many options (${comboResult.count})`);
-  assert.equal(comboResult.downSameNodes, true, `${engine}: Combobox ArrowDown keeps existing <li> node references intact`);
-  assert.equal(comboResult.upSameNodes, true, `${engine}: Combobox ArrowUp keeps existing <li> node references intact`);
-  assert.equal(comboResult.downIdx, Math.min(comboResult.startIdx + 1, comboResult.count - 1), `${engine}: Combobox ArrowDown advances selection`);
-  assert.equal(comboResult.upIdx, comboResult.startIdx, `${engine}: Combobox ArrowUp restores selection`);
-  assert.equal(comboResult.downDescMatches, true, `${engine}: Combobox ArrowDown updates aria-activedescendant`);
-  assert.equal(comboResult.upDescMatches, true, `${engine}: Combobox ArrowUp updates aria-activedescendant`);
-  assert.equal(comboResult.downSelectedCount, 1, `${engine}: exactly one combobox option has aria-selected=true`);
+  assert.equal(comboResult.down.sameNodes, true, `${engine}: Combobox ArrowDown keeps existing <li> node references intact`);
+  assert.equal(comboResult.up.sameNodes, true, `${engine}: Combobox ArrowUp keeps existing <li> node references intact`);
+  assert.equal(comboResult.end.sameNodes, true, `${engine}: Combobox End keeps existing <li> node references intact`);
+  assert.equal(comboResult.home.sameNodes, true, `${engine}: Combobox Home keeps existing <li> node references intact`);
+  assert.equal(comboResult.down.idx, Math.min(comboResult.startIdx + 1, comboResult.count - 1), `${engine}: Combobox ArrowDown advances selection`);
+  assert.equal(comboResult.up.idx, comboResult.startIdx, `${engine}: Combobox ArrowUp restores selection`);
+  assert.equal(comboResult.end.idx, comboResult.count - 1, `${engine}: Combobox End jumps to last option`);
+  assert.equal(comboResult.home.idx, 0, `${engine}: Combobox Home jumps to first option`);
+  assert.equal(comboResult.down.descMatches && comboResult.up.descMatches && comboResult.end.descMatches && comboResult.home.descMatches, true, `${engine}: Combobox arrow/Home/End update aria-activedescendant`);
+  assert.equal(comboResult.down.selectedCount, 1, `${engine}: exactly one combobox option has aria-selected=true`);
+
+  // Empty match state renders role="presentation".
+  await page.locator("#f-timezone").fill("zzz-no-such-timezone");
+  await page.locator("#l-timezone li.none").waitFor();
+  assert.equal(await page.locator("#l-timezone li.none").getAttribute("role"), "presentation", `${engine}: Combobox "No matches" item carries role="presentation"`);
+  assert.equal(await page.locator("#f-timezone").getAttribute("aria-activedescendant"), null, `${engine}: Combobox clears aria-activedescendant on empty matches`);
+
+  // Escape reverts exact typed match instead of committing it, without closing #editor.
+  const committedTz = await page.locator("#v-timezone").inputValue();
+  const otherTz = committedTz === "America/New_York" ? "Europe/London" : "America/New_York";
+  await page.locator("#f-timezone").fill(otherTz);
+  await page.locator('#l-timezone li[role="option"]').first().waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#editor").evaluate((d) => d instanceof HTMLDialogElement && d.open), true, `${engine}: Escape in open Combobox keeps #editor open`);
+  assert.equal(await page.locator("#l-timezone").isHidden(), true, `${engine}: Escape closes Combobox listbox`);
+  assert.equal(await page.locator("#f-timezone").inputValue(), committedTz, `${engine}: Escape reverts input value instead of committing exact typed match`);
+  assert.equal(await page.locator("#v-timezone").inputValue(), committedTz, `${engine}: Escape preserves previously committed hidden value`);
+
+  // Non-strict Combobox (#f-ref when Contents: read is absent) starts active=-1 so Enter keeps a custom prefix ref.
+  h.fake.refusedReads.add("/repos/acme-labs/cli/branches");
+  try {
+    await page.locator("#f-org").selectOption("acme-labs");
+    await page.locator("#f-repository").selectOption("acme-labs/cli");
+    await page.locator("#h-ref", { hasText: "Grant the GitHub App Contents: read" }).waitFor();
+    await page.locator("#f-ref").focus();
+    await page.locator('#l-ref li[role="option"]').first().waitFor();
+    assert.equal(await page.locator('#l-ref li[aria-selected="true"]').count(), 0, `${engine}: non-strict Combobox starts with no pre-selected option`);
+    assert.equal(await page.locator("#f-ref").getAttribute("aria-activedescendant"), null, `${engine}: non-strict Combobox starts without aria-activedescendant`);
+    await page.locator("#f-ref").fill("mai");
+    await page.locator('#l-ref li[role="option"]', { hasText: "main" }).waitFor();
+    assert.equal(await page.locator('#l-ref li[aria-selected="true"]').count(), 0, `${engine}: typing custom prefix keeps active=-1 in non-strict mode`);
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator("#l-ref").isHidden(), true, `${engine}: Enter closes non-strict Combobox`);
+    assert.equal(await page.locator("#f-ref").inputValue(), "mai", `${engine}: Enter keeps custom typed ref instead of overwriting with matching branch`);
+    assert.equal(await page.locator("#v-ref").inputValue(), "mai", `${engine}: hidden value holds custom typed ref`);
+    await page.locator("#f-ref").fill("other-ref");
+    await page.locator("#l-ref:not([hidden])").waitFor();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#f-ref").inputValue(), "mai", `${engine}: Escape in non-strict Combobox reverts to committed custom ref`);
+    assert.equal(await page.locator("#v-ref").inputValue(), "mai", `${engine}: Escape in non-strict Combobox reverts hidden value`);
+  } finally {
+    h.fake.refusedReads.delete("/repos/acme-labs/cli/branches");
+  }
+
+  // Fixed/top-layer positioning flips #l-timezone above #f-timezone at 594x368 without clipping inside .dialog-body.
+  await page.setViewportSize({ width: 594, height: 368 });
+  await page.locator("#f-timezone").evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await page.locator("#f-timezone").focus();
+  await page.locator('#l-timezone li[role="option"]').first().waitFor();
+  const tzGeom = await page.evaluate(() => {
+    const input = document.getElementById("f-timezone");
+    const list = document.getElementById("l-timezone");
+    const body = document.querySelector("#editor .dialog-body");
+    if (!input || !list || !body) throw new Error("Missing timezone layout elements");
+    const ir = input.getBoundingClientRect();
+    const lr = list.getBoundingClientRect();
+    const br = body.getBoundingClientRect();
+    return {
+      position: getComputedStyle(list).position,
+      popoverOpen: list.matches(":popover-open"),
+      ir: { top: ir.top, bottom: ir.bottom, left: ir.left, right: ir.right },
+      lr: { top: lr.top, bottom: lr.bottom, left: lr.left, right: lr.right, height: lr.height },
+      br: { top: br.top, bottom: br.bottom },
+    };
+  });
+  assert.equal(tzGeom.position, "fixed", `${engine}: Combobox listbox uses position: fixed`);
+  assert.equal(tzGeom.popoverOpen, true, `${engine}: Combobox listbox renders in the top layer`);
+  assert(tzGeom.lr.height >= 80, `${engine}: #l-timezone at 594x368 has usable height (${tzGeom.lr.height})`);
+  assert(tzGeom.lr.top >= 0 && tzGeom.lr.bottom <= 368 && tzGeom.lr.left >= 0 && tzGeom.lr.right <= 594, `${engine}: #l-timezone stays inside 594x368 viewport`);
+  assert(tzGeom.lr.bottom <= tzGeom.ir.top + 1, `${engine}: #l-timezone flips above #f-timezone when space below is tight (${tzGeom.lr.bottom} <= ${tzGeom.ir.top})`);
+  await page.keyboard.press("Escape");
+  await page.locator("#l-timezone").waitFor({ state: "hidden" });
   await page.locator("#editor .dialog-head button").first().click();
   await page.locator("#editor:not([open])").waitFor({ state: "attached" });
+
+  // 5c. Single-pane splitPage forward/back focus transfer (and deep-link fallback to list heading).
+  await page.setViewportSize({ width: 382, height: 580 });
+  await page.goto(origin + "/");
+  await page.locator("#schedule-list a").nth(1).waitFor();
+  const secondRow = page.locator("#schedule-list a").nth(1);
+  const secondHref = required(await secondRow.getAttribute("href"));
+  await secondRow.focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#detail .detail-title h2").waitFor({ state: "visible" });
+  const forwardFocus = await page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      tag: active?.tagName ?? null,
+      inDetail: Boolean(active && document.getElementById("detail")?.contains(active)),
+      tabIndex: active?.getAttribute("tabindex") ?? null,
+    };
+  });
+  assert.equal(forwardFocus.tag, "H2", `${engine}: single-pane forward navigation focuses detail heading`);
+  assert.equal(forwardFocus.inDetail, true, `${engine}: single-pane forward focus stays inside #detail`);
+  assert.equal(forwardFocus.tabIndex, "-1", `${engine}: focused detail heading sets tabindex="-1"`);
+
+  await page.locator("#detail .back").focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#schedule-list").waitFor({ state: "visible" });
+  const backFocus = await page.evaluate(() => {
+    const active = document.activeElement;
+    return {
+      tag: active?.tagName ?? null,
+      href: active instanceof HTMLAnchorElement ? active.pathname + active.search : null,
+    };
+  });
+  assert.equal(backFocus.tag, "A", `${engine}: single-pane back navigation restores focus to row link`);
+  assert.equal(backFocus.href, secondHref, `${engine}: single-pane back navigation focuses the previously selected row`);
+
+  // Deep-linked detail with no prior row anchor falls back to the list heading instead of document.body.
+  await page.goto(origin + secondHref);
+  await page.locator("#detail .back").waitFor({ state: "visible" });
+  await page.locator("#detail .back").focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#schedule-list").waitFor({ state: "visible" });
+  const fallbackFocus = await page.evaluate(() => ({
+    id: document.activeElement?.id ?? null,
+    tag: document.activeElement?.tagName ?? null,
+    tabIndex: document.activeElement?.getAttribute("tabindex") ?? null,
+  }));
+  assert.equal(fallbackFocus.id, "schedules-heading", `${engine}: single-pane deep-link back falls back to list heading`);
+  assert.equal(fallbackFocus.tabIndex, "-1", `${engine}: fallback list heading sets tabindex="-1"`);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForFunction(() => document.documentElement.dataset.side === "full");
+  await atRest();
 
   // 6. Schedules: no aria-live on #detail, skeleton aria-busy, tooltips, and active vs revoked creator token links.
   const cronHold = await holdRoute(page, (url) => url.pathname === "/api/cron-preview");
