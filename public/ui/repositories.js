@@ -122,6 +122,8 @@ function repositoryGroup({ owner, repositories }, chosen, installed) {
   });
   const all = checkbox();
   all.setAttribute("aria-label", `All repositories in ${owner}`);
+  const allWrap = el("label", undefined, "repository-group-check");
+  allWrap.append(all);
   const tally = el("span", undefined, "tally");
   const sync = () => {
     const checked = boxes.filter(({ box }) => box.checked).length;
@@ -131,21 +133,25 @@ function repositoryGroup({ owner, repositories }, chosen, installed) {
   };
   sync();
   const summary = el("summary");
-  summary.append(all, owner, tally);
+  summary.append(owner, tally);
   const details = el("details");
   details.append(summary, ...boxes.map(({ label }) => label));
-  details.addEventListener("change", (e) => {
+  const group = el("div", undefined, "repository-group");
+  group.append(allWrap, details);
+  group.addEventListener("change", (e) => {
     if (e.target === all) for (const { box } of boxes) box.checked = all.checked;
     sync();
   });
-  return details;
+  return group;
 }
 
 /** Show the repositories whose short name matches and open the groups holding one. An empty query shows them all, with only the groups holding a selection open. @param {HTMLElement} list @param {string} query */
 function filterRepositories(list, query) {
   const q = query.trim().toLowerCase();
   let found = false;
-  for (const group of list.querySelectorAll("details")) {
+  const groups = list.querySelectorAll(".repository-group");
+  for (const group of groups) {
+    const details = group.querySelector("details");
     const boxes = /** @type {HTMLInputElement[]} */ ([...group.querySelectorAll("input[name=repositories]")]);
     let matches = false;
     for (const box of boxes) {
@@ -153,8 +159,8 @@ function filterRepositories(list, query) {
       /** @type {HTMLElement} */ (box.parentElement).hidden = !match;
       matches ||= match;
     }
-    group.hidden = !matches;
-    group.open = q ? matches : boxes.some((b) => b.checked) || list.querySelectorAll("details").length === 1;
+    /** @type {HTMLElement} */ (group).hidden = !matches;
+    if (details) details.open = q ? matches : boxes.some((b) => b.checked) || groups.length === 1;
     found ||= matches;
   }
   /** @type {HTMLElement} */ (list.querySelector(".none")).hidden = found;

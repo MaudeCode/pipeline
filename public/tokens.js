@@ -242,7 +242,9 @@ const form = /** @type {HTMLFormElement} */ ($("editor").querySelector("form"));
 /** @type {HTMLTableSectionElement} */ ($("scoped-permissions").querySelector("tbody")).append(
   ...SCOPED_KEYS.map((key) => {
     const row = el("tr");
-    row.append(el("th", SCOPED[key]));
+    const th = el("th", SCOPED[key]);
+    th.scope = "row";
+    row.append(th);
     for (const [value, scope] of [["none", "none"], ["own", "own schedules"], ["all", "all schedules"]]) {
       const radio = el("input");
       radio.type = "radio";

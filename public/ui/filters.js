@@ -55,6 +55,7 @@ export function listFilters({ name, label, mount, fields, onChange, sync }) {
   panel.append(close);
   panel.id = `${name}-filters`;
   const chips = el("div", undefined, "filter-chips");
+  chips.setAttribute("role", "group");
   chips.setAttribute("aria-label", "Active filters");
 
   const filled = new WeakMap();
