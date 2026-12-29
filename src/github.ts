@@ -4,7 +4,7 @@ import type { Logger } from "./log";
 import { signedJwt, signedTag, type TagSigner } from "./signing";
 import type { AttemptOutcome, DispatchRequest, UsageRow } from "./store";
 
-export const API_VERSION = "2026-03-10";
+const API_VERSION = "2026-03-10";
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60_000;
 const DEFAULT_RETRY_MS = 60_000;
 const HOUR_MS = 60 * 60_000;
@@ -49,7 +49,7 @@ type InstalledList = { repositories: Map<string, Installed>; loadedAt: number; u
 const APP = 0;
 
 /** One of the App's webhook deliveries, as GitHub's list of them has it. */
-export type ListedDelivery = {
+type ListedDelivery = {
   /** Tells it from every other. Its GUID alone does not: a redelivery has the same one. */
   key: string;
   event: string;
@@ -59,8 +59,8 @@ export type ListedDelivery = {
 };
 
 export type Workflow = { id: number; name: string; file: string; dispatchable: boolean | null };
-export type WorkflowList = { workflows: Workflow[]; filtered: boolean };
-export type RefList = { defaultBranch: string; branches: string[]; tags: string[]; available: boolean; truncated: boolean };
+type WorkflowList = { workflows: Workflow[]; filtered: boolean };
+type RefList = { defaultBranch: string; branches: string[]; tags: string[]; available: boolean; truncated: boolean };
 
 export type WorkflowRun = {
   id: number;
@@ -79,7 +79,7 @@ export type WorkflowRun = {
   attempt: number;
 };
 
-export type WorkflowStep = { number: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null };
+type WorkflowStep = { number: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null };
 export type WorkflowJob = { id: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null; htmlUrl: string | null; steps: WorkflowStep[] };
 /** What a tag's ref points at: a commit, or an annotated tag object. */
 export type TagRef = { sha: string; type: string };
@@ -104,12 +104,12 @@ export type ReleaseState = {
 };
 /**
  * What a workflow file declares: a workflow_dispatch trigger, one taking `tag` (`takesTag`, as TestFlight Public does)
- * or `sha` (`takesSha`, as the deployments do) or both (a tag-last release), and its name.
+ * or `sha` (`takesSha`, as the deployments do) or both (a tag-last release).
  */
-type WorkflowFile = { dispatch: boolean; takesTag: boolean; takesSha: boolean; release: boolean; rebuild: boolean; buildIntent: boolean; name: string | null };
+type WorkflowFile = { dispatch: boolean; takesTag: boolean; takesSha: boolean; release: boolean; rebuild: boolean; buildIntent: boolean };
 /** `message` is the first line; `body` is all of it. */
 export type UnreleasedCommit = { sha: string; message: string; body: string; author: string | null; committedAt: string | null; url: string | null };
-export type RunFilter = { workflow?: string; branch?: string; event?: string; /** Only runs on this commit. */ sha?: string; /** Only runs created at or after this instant. */ since?: number; limit: number };
+type RunFilter = { workflow?: string; branch?: string; event?: string; /** Only runs on this commit. */ sha?: string; /** Only runs created at or after this instant. */ since?: number; limit: number };
 /** The most of a job log that is returned: its end, where a failure is. */
 export const LOG_LIMIT_BYTES = 512 * 1024;
 
@@ -124,7 +124,7 @@ export class GitHubError extends Error {
   }
 }
 
-export type GitHubOptions = {
+type GitHubOptions = {
   apiUrl: string;
   appId: string;
   privateKey: string;
@@ -990,11 +990,11 @@ function repoPath(target: Installed): string {
  * form has inputs. An unparseable file declares nothing.
  */
 export function readWorkflow(yaml: string): WorkflowFile {
-  let doc: { name?: unknown; on?: unknown } | null;
+  let doc: { on?: unknown } | null;
   try {
     doc = Bun.YAML.parse(yaml) as typeof doc;
   } catch {
-    return { dispatch: false, takesTag: false, takesSha: false, release: false, rebuild: false, buildIntent: false, name: null };
+    return { dispatch: false, takesTag: false, takesSha: false, release: false, rebuild: false, buildIntent: false };
   }
   const on = doc?.on;
   const trigger = typeof on === "object" && on !== null && !Array.isArray(on) ? (on as Record<string, unknown>).workflow_dispatch : undefined;
@@ -1008,7 +1008,6 @@ export function readWorkflow(yaml: string): WorkflowFile {
     rebuild: takesTag && (inputs as { rebuild?: { type?: string } }).rebuild?.type === "boolean",
     buildIntent: takes("build_intent") && (inputs as { build_intent?: { type?: string } }).build_intent?.type === "string",
     release: takesTag && takesSha,
-    name: typeof doc?.name === "string" ? doc.name : null,
   };
 }
 

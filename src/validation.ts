@@ -188,7 +188,7 @@ export function nextReleases(latest: string | null) {
   return { patch: `v${major}.${minor}.${v.pre.length ? patch : patch + 1}`, minor: `v${major}.${minor + 1}.0`, major: `v${major + 1}.0.0` };
 }
 
-export type Bump = "patch" | "minor" | "major";
+type Bump = "patch" | "minor" | "major";
 
 /** What a commit message says it is, by Conventional Commits: breaking (`type!:` or a BREAKING CHANGE footer), a feature (`feat:`), or neither. */
 function commitChange(message: string): "breaking" | "feature" | null {

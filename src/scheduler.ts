@@ -21,7 +21,7 @@ const POLL_INTERVAL_MS = MINUTE;
 const POLL_MAX_AGE_MS = 48 * 60 * MINUTE;
 const BATCH = 20;
 
-export type TriggerResult = { occurrenceId: number } | { retryAfterMs: number } | "not_found" | "conflict";
+type TriggerResult = { occurrenceId: number } | { retryAfterMs: number } | "not_found" | "conflict";
 
 /**
  * Owns schedule timing decisions and the single dispatch path. Scheduled ticks and manual

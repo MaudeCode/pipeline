@@ -257,6 +257,22 @@ describe("the /history filter", () => {
     const [rejected] = (await h.call("GET", "/api/occurrences?outcome=attention")).body.occurrences;
     expect(rejected).toMatchObject({ repository: REPOS[0], outcome: "attention" });
   });
+
+  test("GET /api/occurrences?scheduleId= filters without looking up the schedule", async () => {
+    const { a } = await twoSchedules();
+    const lookup = spyOn(h.app.store, "getSchedule");
+    try {
+      const matched = await h.call("GET", `/api/occurrences?scheduleId=${a.id}`);
+      expect(matched.status).toBe(200);
+      expect(matched.body.occurrences.map((o: { scheduleName: string }) => o.scheduleName)).toEqual(["A"]);
+      const missing = await h.call("GET", "/api/occurrences?scheduleId=999");
+      expect(missing.status).toBe(200);
+      expect(missing.body.occurrences).toEqual([]);
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+    }
+  });
 });
 
 test("/tokens arrives with tokens embedded, without secrets or hashes, and stored text can't break out; signed out it is the login page", async () => {

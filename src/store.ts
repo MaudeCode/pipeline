@@ -35,7 +35,7 @@ export type ScheduleRow = ScheduleFields & {
 };
 
 /** What a permission reaches: nothing, the schedules this token created, or every schedule in its repositories. */
-export type Scope = "none" | "own" | "all";
+type Scope = "none" | "own" | "all";
 export type Permissions = { read: Scope; create: boolean; edit: Scope; pause: Scope; trigger: Scope; delete: Scope; attempts: Scope; runs: boolean; release: boolean; flagOwner: boolean; relay: boolean };
 export const NO_PERMISSIONS: Permissions = { read: "none", create: false, edit: "none", pause: "none", trigger: "none", delete: "none", attempts: "none", runs: false, release: false, flagOwner: false, relay: false };
 
@@ -56,9 +56,9 @@ export type TokenRow = TokenFields & { id: number; createdAt: number; lastUsedAt
 
 export type DispatchRequest = Pick<ScheduleFields, "repository" | "workflow" | "ref" | "inputs">;
 
-export type OccurrenceKind = "scheduled" | "manual";
+type OccurrenceKind = "scheduled" | "manual";
 /** claimed: owned, awaiting an attempt; attempted: an attempt exists; skipped/missed: never dispatched. */
-export type OccurrenceStatus = "claimed" | "attempted" | "skipped" | "missed";
+type OccurrenceStatus = "claimed" | "attempted" | "skipped" | "missed";
 export type AttemptState = "pending" | "accepted" | "rejected" | "rate_limited" | "not_sent" | "unknown" | "abandoned";
 
 export type OccurrenceRow = {
@@ -107,10 +107,10 @@ export type AttemptOutcome = {
 };
 
 /** Who and what an outcome is about, read from the schedule and the attempt's request. */
-export type OutcomeSubject = { scheduleId: number; schedule: string; repository: string; workflow: string };
+type OutcomeSubject = { scheduleId: number; schedule: string; repository: string; workflow: string };
 
 /** A state change someone should hear about. Successes and rate-limit re-queues are not outcomes. */
-export type StoreOutcome = OutcomeSubject &
+type StoreOutcome = OutcomeSubject &
   (
     | { type: "dispatch_failed"; attemptId: number; occurrenceId: number; state: "rejected" | "not_sent"; error: string | null }
     | { type: "needs_review"; attemptId: number }
@@ -124,15 +124,15 @@ export type StoreOutcome = OutcomeSubject &
  */
 export type DeploymentRow = { id: number; repository: string; workflow: string; title: string; runId: number | null; afterRun: number; createdAt: number };
 /** Such a run ended without success. */
-export type DeploymentOutcome = { type: "deployment_failed"; repository: string; workflow: string; title: string; runId: number; conclusion: string | null; htmlUrl: string };
+type DeploymentOutcome = { type: "deployment_failed"; repository: string; workflow: string; title: string; runId: number; conclusion: string | null; htmlUrl: string };
 export type Outcome = StoreOutcome | DeploymentOutcome;
 
 /** The run a release start named, as the cut's answer carries it. */
 export type ReleaseRun = { id: number; htmlUrl: string | null };
 /** A release, promotion or deployment GitHub was asked to start: what it is of, and the tag's runs listed before it. */
-export type StartFields = { workflow: string; tag: string; sha: string; known: number[]; buildIntent?: string };
+type StartFields = { workflow: string; tag: string; sha: string; known: number[]; buildIntent?: string };
 /** `run` is null while GitHub's answer is awaited, and when it was lost or named none. `at` is when that wait ended. */
-export type StartRow = { id: string; buildIntent: string | null; sha: string; known: number[]; run: ReleaseRun | null; at: number };
+type StartRow = { id: string; buildIntent: string | null; sha: string; known: number[]; run: ReleaseRun | null; at: number };
 
 /** Requests made to GitHub in the hour starting at `hour`, for one cause and with one kind of answer. */
 export type UsageRow = { hour: number; cause: Cause; answer: Answer; n: number };
@@ -385,7 +385,7 @@ export async function migrate(on: Database, sql: SQL): Promise<void> {
 }
 
 /** What a sign-in waits for: the provider's answer, or the app to redeem its hand-off. */
-export type SignInKind = "login" | "handoff";
+type SignInKind = "login" | "handoff";
 
 /** One look through GitHub's list of deliveries for those that failed. */
 export type CatchUp = {

@@ -19,7 +19,7 @@ type SignedIn = { ok: true; identity: Extract<Identity, { method: "oidc" }>; ret
 /** What a hand-off is kept under. The challenge is part of it, so a caller without its verifier neither gets the hand-off nor uses it up. */
 const handoffKey = (code: string, challenge: string) => digestHex(`${code}.${challenge}`);
 
-export type OidcResult =
+type OidcResult =
   | SignedIn
   /** `interactive` is where a silent sign-in the provider answered with login_required should return after one interactive sign-in. */
   | { ok: false; status: 401 | 403; message: string; interactive?: string };

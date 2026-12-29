@@ -1,5 +1,5 @@
-export type Level = "debug" | "info" | "warn" | "error";
-export type Sink = (line: string) => void;
+type Level = "debug" | "info" | "warn" | "error";
+type Sink = (line: string) => void;
 
 const SENSITIVE_KEY = /token|authorization|secret|password|private.?key|jwt|cookie/i;
 const REDACTED = "[redacted]";
