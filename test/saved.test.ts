@@ -87,10 +87,9 @@ test("a delivery the server had no time to act on is acted on after a restart", 
   expect(ids(await embedded(`/runs?repository=${repository}`))).toEqual([run.id]);
 });
 
-test("opening Releases again within a minute asks GitHub nothing, whoever opens it", async () => {
+test("opening Releases again within a minute asks GitHub nothing while installed repositories are current, and refreshes only installation membership once they expire", async () => {
   await listed();
-  await get("/api/meta"); // the list of installed repositories is older than the first opening
-  h.clock.advance(60 * MINUTE - 30_000);
+  await get("/api/meta");
   const first = await get(RELEASE);
   const { secret } = (await h.call("POST", "/api/tokens", { name: "agent", permissions: { release: true }, repositories: [repository] })).body;
   h.clock.advance(MINUTE - 1);
@@ -100,6 +99,18 @@ test("opening Releases again within a minute asks GitHub nothing, whoever opens 
     expect((await h.call("GET", RELEASE, undefined, { authorization: `Bearer ${secret}` })).body).toEqual(first);
   });
   expect(requests).toEqual([]);
+
+  // Once the 1-hour installed-repository cache expires, verification refreshes installation membership
+  // before reusing a still-current snapshot, without re-reading repository endpoints.
+  h.clock.advance(59 * MINUTE - 30_000);
+  const refreshed = await get(RELEASE);
+  h.clock.advance(MINUTE - 1);
+  const afterExpiry = await asked(async () => {
+    expect(await get(RELEASE)).toEqual(refreshed);
+    expect((await h.call("GET", RELEASE, undefined, { authorization: `Bearer ${secret}` })).body).toEqual(refreshed);
+  });
+  expect(afterExpiry.some((r) => r.startsWith("GET /repos/"))).toBe(false);
+  expect(afterExpiry).toContain("GET /installation/repositories");
 });
 
 test("a read that ends between looking for a saved answer and joining it is not made again", async () => {

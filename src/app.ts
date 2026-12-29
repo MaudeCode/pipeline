@@ -198,6 +198,13 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         log.error("Saving a GitHub rate limit failed", { error: err, installation });
       }
     },
+    async onInstalled(repositories) {
+      try {
+        await store.pruneSnapshots(source, repositories);
+      } catch (err) {
+        log.error("Pruning saved answers failed", { error: err });
+      }
+    },
   });
   const heedLimits = async () => (await store.limits(now())).forEach((l) => github.block(l.installation, l.endsAt));
   await heedLimits();
@@ -464,17 +471,18 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
 
   /** A token's create: its name finds a schedule from an earlier try, so a retry can't leave a duplicate. */
   function createForToken(token: TokenRow, fields: ScheduleFields): Promise<Response> {
+    const allowed = allowedRepositoryFor({ kind: "token", token });
     return store.locked(async () => {
       const existing = await store.tokenScheduleNamed(token.id, fields.name);
       if (existing) {
-        if (Bun.deepEquals(fieldsOf(existing), fields)) return json({ schedule: await scheduleView(store, existing) });
+        if (Bun.deepEquals(fieldsOf(existing), fields)) return json({ schedule: await scheduleView(store, existing, allowed) });
         throw new HttpError(409, { error: `This token already has a different schedule named ${fields.name}`, scheduleId: existing.id });
       }
       const { maxSchedules } = token.limits;
       if (maxSchedules && (await store.countTokenSchedules(token.id)) >= maxSchedules) {
         throw new HttpError(409, { error: `This token may create at most ${count(maxSchedules, "schedule")}` });
       }
-      return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(fields, token.id))) }, 201);
+      return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(fields, token.id)), allowed) }, 201);
     });
   }
 
@@ -630,25 +638,32 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     return attempt;
   }
 
+  const allowedRepositoryFor = (principal: Principal) =>
+    principal.kind === "token" && principal.token.repositories !== null
+      ? (repository: string) => inRepositories(principal.token, repository)
+      : undefined;
   const readableSchedules = async (principal: Principal) => {
     const all = await store.listSchedules();
     return principal.kind === "token" ? all.filter((s) => canRead(principal.token, s)) : all;
   };
-  const schedulesView = async (rows?: ScheduleRow[]) => scheduleViews(store, rows ?? (await store.listSchedules()));
+  const schedulesView = async (rows?: ScheduleRow[], allowedRepository?: (repository: string) => boolean) =>
+    scheduleViews(store, rows ?? (await store.listSchedules()), allowedRepository);
 
   /**
    * Dispatch history, newest first, of the given schedules (all of them when undefined), narrowed to a repository
    * and to how the dispatch turned out. An outcome is not a stored column, so that filter looks through the newest
    * `HISTORY_SCAN` dispatches.
    */
-  async function historyView(scheduleIds?: number[], limit = HISTORY_LIMIT, filter: { repository?: string; outcome?: Outcome } = {}) {
+  async function historyView(scheduleIds?: number[], limit = HISTORY_LIMIT, filter: { repository?: string; outcome?: Outcome } = {}, allowedRepository?: (repository: string) => boolean) {
     const { repository, outcome } = filter;
     if (repository) {
       const inRepository = (await store.listSchedules()).filter((s) => s.repository.toLowerCase() === repository.toLowerCase()).map((s) => s.id);
       scheduleIds = scheduleIds ? scheduleIds.filter((i) => inRepository.includes(i)) : inRepository;
     }
-    const views = await occurrenceViews(store, await store.listOccurrences({ scheduleIds, limit: outcome ? HISTORY_SCAN : limit }));
-    return outcome ? views.filter((o) => o.outcome === outcome).slice(0, limit) : views;
+    const scan = outcome || allowedRepository ? Math.max(HISTORY_SCAN, limit) : limit;
+    const views = await occurrenceViews(store, await store.listOccurrences({ scheduleIds, limit: scan }), allowedRepository);
+    const filtered = outcome ? views.filter((o) => o.outcome === outcome) : views;
+    return filtered.slice(0, limit);
   }
 
   /** The repository and outcome filters a history request carries, in both `/history` and `/api/occurrences`. */
@@ -764,10 +779,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     },
   });
 
-  async function occurrenceResponse(occurrenceId: number, status = 200): Promise<Response> {
+  async function occurrenceResponse(occurrenceId: number, status = 200, allowedRepository?: (repository: string) => boolean): Promise<Response> {
     const o = await store.getOccurrence(occurrenceId);
     if (!o) throw new HttpError(404, { error: "Occurrence not found" });
-    return json({ occurrence: (await occurrenceViews(store, [o]))[0] }, status);
+    return json({ occurrence: (await occurrenceViews(store, [o], allowedRepository))[0] ?? null }, status);
   }
 
   /** Only a trusted job can read or write its own run. Operator and release tokens have no workflow authority. */
@@ -1276,10 +1291,11 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   }
 
   async function handleSchedulesApi({ req, method, url, principal, parts, resource, rawId, action }: ApiContext): Promise<Response | null> {
+    const allowed = allowedRepositoryFor(principal);
     if (resource === "schedules" && parts.length === 1) {
       if (method === "GET") {
         authorize(principal, "read");
-        return json({ schedules: await schedulesView(await readableSchedules(principal)) });
+        return json({ schedules: await schedulesView(await readableSchedules(principal), allowed) });
       }
       if (method === "POST") {
         const fields = await validateBody(req, principal, "create");
@@ -1292,8 +1308,8 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const scheduleId = id(rawId);
       if (method === "GET") {
         const s = await scheduleFor(principal, "read", scheduleId);
-        const occurrences = await historyView([scheduleId], 50);
-        return json({ schedule: await scheduleView(store, s), occurrences });
+        const occurrences = await historyView([scheduleId], 50, {}, allowed);
+        return json({ schedule: await scheduleView(store, s, allowed), occurrences });
       }
       if (method === "PUT") {
         const { createdByTokenId } = await scheduleFor(principal, "edit", scheduleId);
@@ -1307,7 +1323,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
           }
           await scheduler.update(scheduleId, fields);
         });
-        return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId)) });
+        return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId), allowed) });
       }
       if (method === "DELETE") {
         await scheduleFor(principal, "delete", scheduleId);
@@ -1322,7 +1338,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         await scheduleFor(principal, "pause", scheduleId);
         const done = action === "pause" ? await scheduler.pause(scheduleId) : await scheduler.resume(scheduleId);
         if (!done) throw new HttpError(404, { error: "Schedule not found" });
-        return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId)) });
+        return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId), allowed) });
       }
       if (action === "trigger") {
         await scheduleFor(principal, "trigger", scheduleId);
@@ -1333,7 +1349,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         if ("retryAfterMs" in result) {
           return json({ error: `This token may trigger a schedule once every ${count(cooldown, "minute")}` }, 429, { "Retry-After": String(Math.ceil(result.retryAfterMs / 1000)) });
         }
-        return occurrenceResponse(result.occurrenceId, 201);
+        return occurrenceResponse(result.occurrenceId, 201, allowed);
       }
     }
 
@@ -1345,7 +1361,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const filter = historyFilter(url.searchParams);
       if (principal.kind === "operator") return json({ occurrences: await historyView(requested, limit, filter) });
       const readable = (await readableSchedules(principal)).map((s) => s.id);
-      return json({ occurrences: await historyView(requested?.filter((i) => readable.includes(i)) ?? readable, limit, filter) });
+      return json({ occurrences: await historyView(requested?.filter((i) => readable.includes(i)) ?? readable, limit, filter, allowed) });
     }
 
     if (resource === "attempts" && parts.length === 3 && method === "POST") {
@@ -1355,7 +1371,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
           throw new HttpError(409, { error: "Only unknown or unlinked accepted attempts can be reconciled" });
         }
         await scheduler.reconcile(attempt);
-        return occurrenceResponse(attempt.occurrenceId);
+        return occurrenceResponse(attempt.occurrenceId, 200, allowed);
       }
       if (action === "resolve") {
         if (attempt.state !== "unknown") throw new HttpError(409, { error: "Only unknown attempts can be resolved" });
@@ -1379,7 +1395,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         } else {
           throw new HttpError(400, { error: 'Send {"outcome":"not_dispatched"} or {"outcome":"dispatched","runId":<id>}' });
         }
-        return occurrenceResponse(attempt.occurrenceId);
+        return occurrenceResponse(attempt.occurrenceId, 200, allowed);
       }
     }
     return null;

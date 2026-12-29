@@ -289,24 +289,31 @@ function occurrenceView(o: OccurrenceRow, attempts: AttemptRow[]) {
 
 type OccurrenceView = ReturnType<typeof occurrenceView>;
 
-export async function occurrenceViews(store: Store, rows: OccurrenceRow[]): Promise<OccurrenceView[]> {
+export async function occurrenceViews(store: Store, rows: OccurrenceRow[], allowedRepository?: (repository: string) => boolean): Promise<OccurrenceView[]> {
   const attempts = await store.attemptsFor(rows.map((o) => o.id));
   const byOccurrence = Map.groupBy(attempts, (a) => a.occurrenceId);
-  return rows.map((o) => occurrenceView(o, byOccurrence.get(o.id) ?? []));
+  const views: OccurrenceView[] = [];
+  for (const o of rows) {
+    const all = byOccurrence.get(o.id) ?? [];
+    const visible = allowedRepository ? all.filter((a) => allowedRepository(a.request.repository)) : all;
+    if (all.length > 0 && visible.length === 0) continue;
+    views.push(occurrenceView(o, visible));
+  }
+  return views;
 }
 
-export async function scheduleViews(store: Store, rows: ScheduleRow[]) {
+export async function scheduleViews(store: Store, rows: ScheduleRow[], allowedRepository?: (repository: string) => boolean) {
   const latest = new Map<number, OccurrenceView>();
   // Bound the parameters in attemptsFor, using the same maximum as a history page.
   for (let i = 0; i < rows.length; i += 500) {
     const occurrences = await store.latestOccurrences(rows.slice(i, i + 500).map((s) => s.id));
-    for (const view of await occurrenceViews(store, occurrences)) latest.set(view.scheduleId, view);
+    for (const view of await occurrenceViews(store, occurrences, allowedRepository)) latest.set(view.scheduleId, view);
   }
   return rows.map((s) => projectSchedule(s, latest.get(s.id) ?? null));
 }
 
-export async function scheduleView(store: Store, s: ScheduleRow) {
-  return (await scheduleViews(store, [s]))[0]!;
+export async function scheduleView(store: Store, s: ScheduleRow, allowedRepository?: (repository: string) => boolean) {
+  return (await scheduleViews(store, [s], allowedRepository))[0]!;
 }
 
 function projectSchedule(s: ScheduleRow, last: OccurrenceView | null) {
