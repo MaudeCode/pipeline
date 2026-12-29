@@ -32,6 +32,8 @@ export type Config = {
   kanvil: { url: string; token: string } | null;
   /** External base URL from PUBLIC_URL when valid, without a trailing slash; null when unset. */
   publicUrl: string | null;
+  /** Apple Developer Team ID for serving /.well-known/apple-app-site-association; null when unset. */
+  iosAppleTeamId: string | null;
   /** Pocket ID (or any OIDC provider) sign-in; null when OIDC_ISSUER_URL is unset. */
   oidc: OidcConfig | null;
   relay: { host: string; publicUrl?: string; token: string; ca: string; ports: [number, number] } | null;
@@ -165,6 +167,16 @@ function loadPublicUrl(env: Env): string | null {
   return normalizeBaseUrl(env.PUBLIC_URL);
 }
 
+function loadIosAppleTeamId(env: Env, errors: string[]): string | null {
+  const raw = env.IOS_APPLE_TEAM_ID?.trim();
+  if (!raw) return null;
+  if (!/^[A-Z0-9]{10}$/.test(raw)) {
+    errors.push("IOS_APPLE_TEAM_ID must be a 10-character uppercase alphanumeric Apple Team ID");
+    return null;
+  }
+  return raw;
+}
+
 function loadCowtail(env: Env, errors: string[]): CowtailConfig | null {
   const cowtail = service(env, errors, "COWTAIL");
   if (!cowtail) return null;
@@ -279,6 +291,7 @@ export function loadConfig(env: Env = process.env): Config {
     cleanupToken: secret(env, "KANVIL_CLEANUP_TOKEN"),
     kanvil: service(env, errors, "KANVIL"),
     publicUrl: loadPublicUrl(env),
+    iosAppleTeamId: loadIosAppleTeamId(env, errors),
     oidc: loadOidc(env, errors),
     github: {
       apiUrl: apiUrl ?? "",

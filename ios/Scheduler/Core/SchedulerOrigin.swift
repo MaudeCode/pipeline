@@ -1,6 +1,16 @@
 import Foundation
 
 enum SchedulerOrigin {
+    // Keep in sync with DUO_CALLBACK_SCHEME and NATIVE_CALLBACK_PATH in src/oidc.ts.
+    static let customCallbackScheme = "house.thezoo.githubscheduler"
+    static let nativeCallbackPath = "/auth/native/callback"
+    private static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "[::1]"]
+
+    enum NativeCallback: Equatable {
+        case https(host: String, path: String)
+        case customScheme(String)
+    }
+
     static func normalizedPort(_ port: Int?, scheme: String?) -> Int? {
         if let port {
             if port < 0 { return nil }
@@ -34,19 +44,66 @@ enum SchedulerOrigin {
         url.path.isEmpty ? "/" : url.path
     }
 
+    static func nativeCallback(origin: URL) -> NativeCallback? {
+        guard let scheme = origin.scheme?.lowercased(),
+              let host = origin.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        switch scheme {
+        case "https":
+            return .https(host: host, path: nativeCallbackPath)
+        case "http" where loopbackHosts.contains(host):
+            return .customScheme(customCallbackScheme)
+        default:
+            return nil
+        }
+    }
+
     static func nativeLoginURL(origin: URL, challenge: String) -> URL? {
         guard !challenge.isEmpty,
-              var components = URLComponents(url: origin, resolvingAgainstBaseURL: false),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host, !host.isEmpty else {
+              let callback = nativeCallback(origin: origin),
+              var components = URLComponents(url: origin, resolvingAgainstBaseURL: false) else {
             return nil
         }
         components.user = nil
         components.password = nil
         components.path = "/auth/oidc/login"
-        components.queryItems = [URLQueryItem(name: "native_challenge", value: challenge)]
+        var queryItems = [URLQueryItem(name: "native_challenge", value: challenge)]
+        if case .https = callback {
+            queryItems.append(URLQueryItem(name: "native_callback", value: "https"))
+        }
+        components.queryItems = queryItems
         components.fragment = nil
         return components.url
+    }
+
+    static func nativeHandoffCode(callback: URL, origin: URL, expected: NativeCallback, challenge: String) -> String? {
+        guard !challenge.isEmpty,
+              let fields = URLComponents(url: callback, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        switch expected {
+        case let .https(host, path):
+            guard matches(origin: origin, scheme: fields.scheme, host: fields.host, port: fields.port),
+                  fields.scheme?.lowercased() == "https",
+                  fields.host?.lowercased() == host.lowercased(),
+                  fields.path == path else {
+                return nil
+            }
+        case let .customScheme(scheme):
+            guard fields.scheme?.lowercased() == scheme.lowercased(),
+                  fields.host?.lowercased() == "sign-in",
+                  fields.path.isEmpty else {
+                return nil
+            }
+        }
+        let items = fields.queryItems ?? []
+        let states = items.filter { $0.name == "state" }
+        let codes = items.filter { $0.name == "code" }
+        guard states.count == 1, states[0].value == challenge,
+              codes.count == 1, let code = codes[0].value, !code.isEmpty else {
+            return nil
+        }
+        return code
     }
 }
