@@ -1,4 +1,5 @@
 // Loaded in the head, not as a module, so it is listening before a page first renders.
+const revealBase = document.currentScript instanceof HTMLScriptElement && document.currentScript.src ? document.currentScript.src : location.href;
 // Two things every page needs before it first renders: page transitions that survive a fold, and the sidebar's state.
 // A resize or fold while one page cross-fades into the next aborts the animation, not the navigation; that is not an error.
 for (const type of ["pageswap", "pagereveal"]) {
@@ -44,8 +45,11 @@ addEventListener("DOMContentLoaded", () => {
 
 // A fresh sign-in starts with fresh tab positions in the native shell.
 addEventListener("DOMContentLoaded", () => {
-  if (document.body.classList.contains("login-page")) {
-    sessionStorage.removeItem("scheduler.duo.tabs");
-    sessionStorage.removeItem("scheduler.duo.related");
-  }
+  if (!document.body.classList.contains("login-page")) return;
+  Promise.resolve()
+    .then(() => /** @type {Promise<typeof import("./lib/duo.js")>} */ (import(new URL("./lib/duo.js", revealBase).href)))
+    .then(({ REVEAL_KEYS }) => {
+      for (const key of Object.values(REVEAL_KEYS)) sessionStorage.removeItem(key);
+    })
+    .catch(() => {});
 });

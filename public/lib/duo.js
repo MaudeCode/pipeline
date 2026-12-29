@@ -1,6 +1,7 @@
 // The native rail projects the controls on this document. The web page still owns each action.
-const symbols = new Map([["/", "calendar"], ["/history", "clock.arrow.circlepath"], ["/runs", "play.circle"], ["/releases", "tag"], ["/tokens", "gearshape"]]);
 const actionSymbols = new Map([["filter", "line.3.horizontal.decrease"], ["add", "plus"], ["github", "arrow.up.right.square"]]);
+/** Session storage keys shared with `public/reveal.js` to reset native rail state on sign-in. */
+export const REVEAL_KEYS = Object.freeze({ tabs: "scheduler.duo.tabs", related: "scheduler.duo.related" });
 
 /** @typedef {{ url: string, scroll: number, detail: number }} Position */
 /** @param {() => Promise<void>} refresh */
@@ -91,7 +92,7 @@ export function startRail(refresh) {
     }));
     return {
       tab: current?.pathname === "/feature-flags" ? "/releases" : current?.pathname,
-      tabs: destinations.map(a => ({ path: a.pathname, name: a.title, symbol: symbols.get(a.pathname), badge: Number(a.querySelector(".nav-count")?.textContent) || 0 })),
+      tabs: destinations.map(a => ({ path: a.pathname, name: a.title, symbol: a.dataset.symbol || undefined, badge: Number(a.querySelector(".nav-count")?.textContent) || 0 })),
       filters: filterState(), actions, modal: !!panel, back: !!panel || detailOnly() || !!history.state?.railRelated,
       context: JSON.stringify([documentId, location.href, panel?.id, actions, document.querySelector(".detail-bar [data-rail-tool=github]")?.getAttribute("href")]),
     };
@@ -114,8 +115,7 @@ export function startRail(refresh) {
     }
   };
   // Save a tab's place only for this web view's signed-in session.
-  const tabKey = "scheduler.duo.tabs";
-  const places = () => JSON.parse(sessionStorage.getItem(tabKey) ?? "{}");
+  const places = () => JSON.parse(sessionStorage.getItem(REVEAL_KEYS.tabs) ?? "{}");
   const scroller = () => document.querySelector(".list-pane") ?? document.querySelector("main");
   let listScroll = places()[current.pathname]?.scroll ?? 0;
   const address = () => location.pathname + location.search;
@@ -147,7 +147,7 @@ export function startRail(refresh) {
   const remember = () => {
     const all = places();
     all[current.pathname] = position();
-    sessionStorage.setItem(tabKey, JSON.stringify(all));
+    sessionStorage.setItem(REVEAL_KEYS.tabs, JSON.stringify(all));
   };
   function restoreScroll() {
     // On a phone the list becomes visible only after Back removes the detail from the URL.
@@ -174,15 +174,14 @@ export function startRail(refresh) {
     if (scroller()?.checkVisibility()) pendingList = 0;
     restore = null;
   });
-  const relatedKey = "scheduler.duo.related";
-  if (sessionStorage.getItem(relatedKey) === location.pathname + location.search) {
+  if (sessionStorage.getItem(REVEAL_KEYS.related) === location.pathname + location.search) {
     history.replaceState({ ...history.state, railRelated: true }, "");
   }
-  sessionStorage.removeItem(relatedKey);
+  sessionStorage.removeItem(REVEAL_KEYS.related);
   document.addEventListener("click", event => {
     const a = event.target instanceof Element ? event.target.closest("a") : null;
     if (!event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.shiftKey && a?.origin === location.origin &&
-        a.pathname !== location.pathname && !a.target && !a.closest(".side, .subnav")) sessionStorage.setItem(relatedKey, a.pathname + a.search);
+        a.pathname !== location.pathname && !a.target && !a.closest(".side, .subnav")) sessionStorage.setItem(REVEAL_KEYS.related, a.pathname + a.search);
   });
   addEventListener("pagehide", () => { remember(); editor = null; });
   addEventListener("popstate", () => { editor = null; publish(); });
@@ -210,9 +209,12 @@ export function startRail(refresh) {
       else if (panel instanceof HTMLElement) panel.hidePopover();
       else if (history.state?.railDetail || history.state?.railRelated) history.back();
       else /** @type {HTMLButtonElement | null} */ (document.querySelector(".detail-bar .back"))?.click();
-    } else if (action === "navigate" && !next.modal && path !== current.pathname && tabs.some(a => a.pathname === path)) {
+    } else if (action === "navigate" && !next.modal && path !== current.pathname) {
+      const target = tabs.find(a => a.pathname === path);
+      if (!target) return;
+      const allowed = new Set([target.pathname, ...(target.dataset.settingsRoot?.split(/\s+/).filter(Boolean) ?? [])]);
       const url = new URL(places()[path]?.url ?? path, location.origin);
-      if (url.origin === location.origin && (url.pathname === path || (path === "/tokens" && url.pathname === "/webhook"))) location.assign(url);
+      if (url.origin === location.origin && allowed.has(url.pathname)) location.assign(url);
     } else if (action === "openAction") {
       const control = controls().find(node => node.dataset.railTool === path);
       if (path === "filter" && bridge.nativeFilters && control instanceof HTMLButtonElement && control.popoverTargetElement) {

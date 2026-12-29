@@ -16,6 +16,7 @@ final class SchedulerScene: UIResponder, UIWindowSceneDelegate {
         let window = UIWindow(windowScene: scene)
         window.backgroundColor = Self.canvas
         let configuration = WKWebViewConfiguration()
+        // Keep in sync with DUO_USER_AGENT_PREFIX in src/app.ts.
         configuration.applicationNameForUserAgent = "SchedulerDuo/1"
         window.rootViewController = SchedulerController(webView: WKWebView(frame: .zero, configuration: configuration))
         self.window = window
@@ -54,13 +55,18 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         return URL(string: "https://" + host)!
     }
 
+    func matchesOrigin(scheme: String?, host: String?, port: Int?) -> Bool {
+        SchedulerOrigin.matches(origin: origin, scheme: scheme, host: host, port: port)
+    }
+
     private func isScheduler(_ url: URL?) -> Bool {
         guard let url else { return false }
-        return url.scheme == origin.scheme && url.host == origin.host && url.port == origin.port
+        return matchesOrigin(scheme: url.scheme, host: url.host, port: url.port)
     }
     private let web: WKWebView
     private let refreshIndicator = UIActivityIndicatorView(style: .medium)
     private var rail: RailState?
+    private var restorablePaths: Set<String> = []
     private var generation = 0
     private var nextPageIsSignedIn = false
     private var currentRail: RailState? { rail?.generation == generation ? rail : nil }
@@ -130,10 +136,21 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         position = nil
         restoring = nil
         rail = nil
+        restorablePaths.removeAll()
         updateFilterSheet(nil)
         setViewControllers([page()], animated: false)
         setTabBarHidden(true, animated: false)
         attach()
+    }
+
+    private func pinEdges(of child: UIView, to container: UIView, safeArea: Bool = false) {
+        child.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.leadingAnchor : container.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.trailingAnchor : container.trailingAnchor),
+            child.topAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.topAnchor : container.topAnchor),
+            child.bottomAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.bottomAnchor : container.bottomAnchor),
+        ])
     }
 
     private func attach() {
@@ -141,10 +158,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         if web.superview !== content.view {
             web.removeFromSuperview()
             content.view.addSubview(web)
-            let area = content.view.safeAreaLayoutGuide
-            NSLayoutConstraint.activate([web.leadingAnchor.constraint(equalTo: area.leadingAnchor),
-                web.trailingAnchor.constraint(equalTo: area.trailingAnchor), web.topAnchor.constraint(equalTo: area.topAnchor),
-                web.bottomAnchor.constraint(equalTo: area.bottomAnchor)])
+            pinEdges(of: web, to: content.view, safeArea: true)
         }
         let rail = currentRail.flatMap { state in
             state.tabs.indices.contains(selectedIndex) && state.tabs[selectedIndex].path == state.tab ? state : nil
@@ -207,8 +221,8 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let source = message.frameInfo.securityOrigin
-        guard message.frameInfo.isMainFrame, source.protocol == origin.scheme, source.host == origin.host,
-              source.port == (origin.port ?? 0) || (origin.port == nil && source.port == 443),
+        guard message.frameInfo.isMainFrame,
+              matchesOrigin(scheme: source.protocol, host: source.host, port: source.port),
               let body = message.body as? [String: Any] else { return }
         receiveRailMessage(body)
     }
@@ -227,13 +241,18 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         if let saved = body["position"] as? [String: Any] {
             guard currentRail != nil, let path = saved["url"] as? String,
                   let url = URL(string: path, relativeTo: origin)?.absoluteURL, isPage(url),
-                  url.path == web.url?.path else { return }
+                  SchedulerOrigin.normalizedPath(of: url) == web.url.map(SchedulerOrigin.normalizedPath(of:)) else { return }
             position = saved
             return
         }
         guard let data = try? JSONSerialization.data(withJSONObject: body),
               let next = try? JSONDecoder().decode(RailState.self, from: data) else { return }
         guard next.generation == generation, !next.tabs.isEmpty else { return }
+        for path in next.tabs.map(\.path) + [next.tab] where path.hasPrefix("/") {
+            if let url = URL(string: path, relativeTo: origin)?.absoluteURL, isSafePageURL(url) {
+                restorablePaths.insert(SchedulerOrigin.normalizedPath(of: url))
+            }
+        }
         guard rail != next else { return }
         updateDestinations(next.tabs, previous: rail?.tabs) { page($0) }
         rail = next
@@ -306,6 +325,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         return alert
     }
 
+    // Keep in sync with DUO_CALLBACK_SCHEME in src/oidc.ts.
     private static let callbackScheme = "house.thezoo.githubscheduler"
 
     private func systemSignIn(_ url: URL) async throws -> URL {
@@ -337,12 +357,12 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         }
     }
 
-    private static let pages = ["/": "schedules", "/history": "history", "/runs": "runs", "/releases": "releases",
-                                "/feature-flags": "feature-flags", "/tokens": "tokens", "/webhook": "webhook"]
+    private func isSafePageURL(_ url: URL) -> Bool {
+        isScheduler(url) && url.user == nil && url.password == nil && url.fragment == nil
+    }
 
     private func isPage(_ url: URL) -> Bool {
-        isScheduler(url) && url.user == nil && url.password == nil && url.fragment == nil &&
-            Self.pages[url.path.isEmpty ? "/" : url.path] != nil
+        isSafePageURL(url) && restorablePaths.contains(SchedulerOrigin.normalizedPath(of: url))
     }
 
     private func loadPage(_ url: URL) {
@@ -369,11 +389,8 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         if let unavailableView { unavailableView.configuration = config; return }
         let screen = UIContentUnavailableView(configuration: config)
         screen.backgroundColor = .systemBackground
-        screen.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(screen)
-        NSLayoutConstraint.activate([screen.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            screen.trailingAnchor.constraint(equalTo: view.trailingAnchor), screen.topAnchor.constraint(equalTo: view.topAnchor),
-            screen.bottomAnchor.constraint(equalTo: view.bottomAnchor)])
+        pinEdges(of: screen, to: view)
         unavailableView = screen
         updateFilterSheet(nil)
         UIAccessibility.post(notification: .screenChanged, argument: screen)
@@ -388,9 +405,11 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         guard isMainFrame else { return .allow }
         nextPageIsSignedIn = false
         guard isScheduler(response.url), let http = response as? HTTPURLResponse else { return .allow }
-        let page = http.value(forHTTPHeaderField: "X-Scheduler-Page") ?? ""
-        nextPageIsSignedIn = http.statusCode == 200
-            && Self.pages.values.contains(page)
+        let page = http.value(forHTTPHeaderField: "X-Scheduler-Page")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        nextPageIsSignedIn = http.statusCode == 200 && SchedulerOrigin.isSignedInPageHeader(page)
+        if nextPageIsSignedIn, let url = http.url, isSafePageURL(url) {
+            restorablePaths.insert(SchedulerOrigin.normalizedPath(of: url))
+        }
         if (500...599).contains(http.statusCode), page != "login" {
             unavailable(http.url)
             return .cancel
@@ -404,6 +423,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         position = nil
         defer { nextPageIsSignedIn = false }
         if !nextPageIsSignedIn {
+            restorablePaths.removeAll()
             if rail != nil { showLogin() }
             return
         }
@@ -460,7 +480,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         generation += 1
         updateFilterSheet(nil)
         attach()
-        if let page, let saved, saved.path == page.path, isPage(saved) {
+        if let page, let saved, SchedulerOrigin.normalizedPath(of: saved) == SchedulerOrigin.normalizedPath(of: page), isPage(saved) {
             restoring = position
             loadPage(saved)
         } else {

@@ -11,6 +11,10 @@ const HANDOFF_TTL_MS = 60_000;
 /** How many sign-ins may wait for the provider, and how many for the app; one more takes the oldest's place. */
 const MAX_PENDING = 1000;
 export const CALLBACK_PATH = "/auth/oidc/callback";
+/** Base64url-encoded 32-byte PKCE verifier or S256 challenge. */
+export const PKCE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+/** Custom URL scheme registered by the iOS Duo client (`callbackScheme` in `ios/Scheduler/Scheduler.swift`). */
+export const DUO_CALLBACK_SCHEME = "house.thezoo.githubscheduler";
 
 type Pending = { state: string; nonce: string; verifier: string; returnTo: string; silent: boolean; nativeChallenge?: string };
 
@@ -36,13 +40,13 @@ export class Oidc {
   async handoff(result: SignedIn, challenge: string): Promise<URL> {
     const code = randomBytes(32).toString("base64url");
     await this.store.saveSignIn("handoff", handoffKey(code, challenge), JSON.stringify(result), this.now() + HANDOFF_TTL_MS, this.now(), MAX_PENDING);
-    const callback = new URL("house.thezoo.githubscheduler://sign-in");
+    const callback = new URL(`${DUO_CALLBACK_SCHEME}://sign-in`);
     callback.search = new URLSearchParams({ code, state: challenge }).toString();
     return callback;
   }
 
   async redeem(code: unknown, verifier: unknown): Promise<SignedIn | undefined> {
-    if (typeof code !== "string" || typeof verifier !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(verifier)) return;
+    if (typeof code !== "string" || typeof verifier !== "string" || !PKCE_TOKEN_PATTERN.test(verifier)) return;
     const result = await this.store.takeSignIn("handoff", handoffKey(code, createHash("sha256").update(verifier).digest("base64url")), this.now());
     return result ? JSON.parse(result) : undefined;
   }

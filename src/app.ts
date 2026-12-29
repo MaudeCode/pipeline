@@ -13,7 +13,7 @@ import { DatabaseUnavailable, postgres, sqlite } from "./database";
 import { GitHubClient, GitHubError, LOG_LIMIT_BYTES, WORKFLOWS, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
-import { CALLBACK_PATH, Oidc } from "./oidc";
+import { CALLBACK_PATH, Oidc, PKCE_TOKEN_PATTERN } from "./oidc";
 import { relayView, DEPLOY_JOBS, FLAG_STATES, OUTCOMES, RUN_TITLES, announced, buildHistoryView, buildReleaseView, buildView, catalogView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome, trackingView } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
@@ -67,6 +67,8 @@ function acceptsGzip(header: string | null): boolean {
 
 /** A release's files can be cached for good under its own version. */
 const VERSIONED = /^\/v\/([^/]+)(\/.+)$/;
+/** User-Agent prefix sent by the iOS Duo client (`applicationNameForUserAgent` in `ios/Scheduler/Scheduler.swift`). */
+export const DUO_USER_AGENT_PREFIX = "SchedulerDuo/";
 const TITLE = "Pipeline";
 const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
@@ -1261,23 +1263,24 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   }
 
   /** The signed-in pages in navigation order. `data` is what the page shows, so its first paint needs no request. */
-  const PAGES: Record<string, { name: string; label: string; icon: string; /** Listed under Settings, not in the sidebar. */ settings?: true; data(url: URL): Promise<object> }> = {
-    "/": { name: "schedules", label: "Schedules", icon: "calendar-sync", data: async () => ({ schedules: await schedulesView() }) },
+  const PAGES: Record<string, { name: string; label: string; icon: string; /** SF Symbol projected onto the native Duo rail. */ symbol: string; /** Listed under Settings, not in the sidebar. */ settings?: true; data(url: URL): Promise<object> }> = {
+    "/": { name: "schedules", label: "Schedules", icon: "calendar-sync", symbol: "calendar", data: async () => ({ schedules: await schedulesView() }) },
     "/history": {
       name: "history",
       label: "History",
       icon: "history",
+      symbol: "clock.arrow.circlepath",
       async data(url) {
         const { scheduleId, ...filter } = await historyFilter(url.searchParams, "schedule");
         return { schedules: await schedulesView(), occurrences: await historyView(scheduleId === null ? undefined : [scheduleId], HISTORY_LIMIT, filter) };
       },
     },
-    "/runs": { name: "runs", label: "Runs", icon: "activity", data: async (url) => ({ known: await knownRuns(url.searchParams.get("repository")?.trim() ?? "") }) },
-    "/releases": { name: "releases", label: "Releases", icon: "tag", data: releasesView },
-    "/feature-flags": { name: "feature-flags", label: "Feature Flags", icon: "flag", data: async () => ({ repositories: await flagRepositories(), states: FLAG_STATES }) },
-    "/tokens": { name: "tokens", label: "Tokens", icon: "key-round", settings: true, data: async () => ({ tokens: (await store.listTokens()).map(tokenView) }) },
-    "/webhook": { name: "webhook", label: "Webhook", icon: "webhook", settings: true, data: async () => ({ webhook: await webhook(), path: WEBHOOK_PATH, relay: !!queryRelay }) },
-    "/connections": { name: "connections", label: "Connections", icon: "link", settings: true, data: async () => ({ connections: await connectionsView() }) },
+    "/runs": { name: "runs", label: "Runs", icon: "activity", symbol: "play.circle", data: async (url) => ({ known: await knownRuns(url.searchParams.get("repository")?.trim() ?? "") }) },
+    "/releases": { name: "releases", label: "Releases", icon: "tag", symbol: "tag", data: releasesView },
+    "/feature-flags": { name: "feature-flags", label: "Feature Flags", icon: "flag", symbol: "flag", data: async () => ({ repositories: await flagRepositories(), states: FLAG_STATES }) },
+    "/tokens": { name: "tokens", label: "Tokens", icon: "key-round", symbol: "gearshape", settings: true, data: async () => ({ tokens: (await store.listTokens()).map(tokenView) }) },
+    "/webhook": { name: "webhook", label: "Webhook", icon: "webhook", symbol: "gearshape", settings: true, data: async () => ({ webhook: await webhook(), path: WEBHOOK_PATH, relay: !!queryRelay }) },
+    "/connections": { name: "connections", label: "Connections", icon: "link", symbol: "gearshape", settings: true, data: async () => ({ connections: await connectionsView() }) },
   };
 
   const SETTINGS_PAGES = () => Object.entries(PAGES).filter(([, p]) => p.settings);
@@ -1310,13 +1313,19 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     // What is waiting for a person is counted on the page that deals with it.
     const { reviewCount, reviewTitle } = await reviewBadge();
     // The settings pages are one entry, Settings, which opens the first of them and is current on each.
-    const settings = SETTINGS_PAGES()[0]![0];
-    const entries = Object.entries(PAGES).flatMap(([path, p]): [string, string, string, boolean][] =>
-      !p.settings ? [[path, p.label, p.icon, path === current]] : path === settings ? [[path, "Settings", "settings", Boolean(PAGES[current]?.settings)]] : [],
+    const settingsPages = SETTINGS_PAGES();
+    const settings = settingsPages[0]![0];
+    const settingsPaths = settingsPages.map(([path]) => path).join(" ");
+    const entries = Object.entries(PAGES).flatMap(([path, p]): [string, string, string, string, boolean, boolean][] =>
+      !p.settings
+        ? [[path, p.label, p.icon, p.symbol, path === current, false]]
+        : path === settings
+          ? [[path, "Settings", "settings", p.symbol, Boolean(PAGES[current]?.settings), true]]
+          : [],
     );
     const links = entries.map(
       // The name is on the link itself, so it survives the narrow widths where the stylesheet hides the label.
-      ([path, label, icon, isCurrent]) => `<a href="${path}" aria-label="${label}" title="${label}"${isCurrent ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-${icon}"></use></svg><span>${path === "/feature-flags" ? "Flags" : label}</span>${path === "/history" && reviewCount ? `<b class="nav-count" title="${reviewTitle}">${reviewCount}</b>` : ""}</a>`,
+      ([path, label, icon, symbol, isCurrent, isSettings]) => `<a href="${path}" aria-label="${label}" title="${label}" data-symbol="${symbol}"${isSettings ? ` data-settings-root="${settingsPaths}"` : ""}${isCurrent ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-${icon}"></use></svg><span>${path === "/feature-flags" ? "Flags" : label}</span>${path === "/history" && reviewCount ? `<b class="nav-count" title="${reviewTitle}">${reviewCount}</b>` : ""}</a>`,
     );
     return `<aside class="side"><a class="brand" href="/">${BRAND_ICON}<h1>${TITLE}</h1></a><nav aria-label="Pages">${links.join("")}</nav><div class="session" title="${escapeHtml(session.label)}"><span class="avatar">${avatar}</span><span class="who"><b>${escapeHtml(session.name)}</b><span>${escapeHtml(session.detail)}</span></span>${SIGN_OUT}<span id="version">${VERSION}</span>${SIDE_TOGGLE}</div></aside>`;
   }
@@ -2789,7 +2798,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     }
     if (method === "GET" && path === "/auth/oidc/login" && oidc) {
       const challenge = url.searchParams.get("native_challenge");
-      if (challenge !== null && !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return json({ error: "Invalid sign-in challenge" }, 400);
+      if (challenge !== null && !PKCE_TOKEN_PATTERN.test(challenge)) return json({ error: "Invalid sign-in challenge" }, 400);
       return beginOidc({ nativeChallenge: challenge ?? undefined });
     }
     if (method === "POST" && path === "/auth/native/exchange" && oidc) {
@@ -2836,7 +2845,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       // An API token can't load a page, only the operator can.
       if ((await auth.authenticate(req))?.kind !== "operator") {
         // Single sign-on starts by itself unless this browser chose manual login; the phone app signs in natively.
-        if (oidc && auth.signInChoice(req) !== "manual" && !req.headers.get("user-agent")?.includes("SchedulerDuo/")) return beginOidc({ silent: true, returnTo: url.pathname + url.search });
+        if (oidc && auth.signInChoice(req) !== "manual" && !req.headers.get("user-agent")?.includes(DUO_USER_AGENT_PREFIX)) return beginOidc({ silent: true, returnTo: url.pathname + url.search });
         return page("login");
       }
       const identity = (await auth.identity(req)) ?? { method: "token" };
