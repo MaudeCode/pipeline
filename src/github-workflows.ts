@@ -10,6 +10,8 @@ export const WORKFLOWS = {
 } as const;
 /** Branch and tag lists stop after this many pages of 100. */
 const REF_PAGE_LIMIT = 10;
+/** Parsed workflow blobs kept in memory, least recently used first. */
+const WORKFLOW_BLOB_LIMIT = 1_024;
 
 export type Workflow = { id: number; name: string; file: string; dispatchable: boolean | null };
 type WorkflowList = { workflows: Workflow[]; filtered: boolean };
@@ -47,6 +49,9 @@ export function readWorkflow(yaml: string): WorkflowFile {
 }
 
 export class GitHubWorkflows {
+  /** Parsed workflow blobs by SHA, least recently used first. Failed loads are dropped. */
+  private workflowBlobs = new Map<string, Promise<WorkflowFile>>();
+
   constructor(private transport: GitHubTransport) {}
 
   /** A result derived from a cached directory must expire with that directory. */
@@ -103,10 +108,21 @@ export class GitHubWorkflows {
 
   private workflowFile(target: Installed, sha: string): Promise<WorkflowFile> {
     // Blob contents are immutable. Share pending reads too, dropping failures like any other listing.
-    return this.transport.listing("workflow-blob", sha, async () => {
+    const key = sha.toLowerCase();
+    const hit = this.workflowBlobs.get(key);
+    if (hit) {
+      this.workflowBlobs.delete(key);
+      this.workflowBlobs.set(key, hit);
+      return hit;
+    }
+    const value = (async () => {
       const blob = await this.transport.get<{ content: string }>(target, `/git/blobs/${sha}`, "Reading workflow file failed", CONTENTS);
       return readWorkflow(Buffer.from(blob.content, "base64").toString("utf8"));
-    }, Infinity);
+    })();
+    this.workflowBlobs.set(key, value);
+    while (this.workflowBlobs.size > WORKFLOW_BLOB_LIMIT) this.workflowBlobs.delete(this.workflowBlobs.keys().next().value!);
+    value.catch(() => this.workflowBlobs.get(key) === value && this.workflowBlobs.delete(key));
+    return value;
   }
 
   /**

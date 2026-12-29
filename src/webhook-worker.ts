@@ -107,7 +107,10 @@ export function createWebhookWorker({
 
   /** Queue what is still marked: by a process that stopped, or after a re-read that failed. */
   async function rereadMarked(): Promise<void> {
-    for (const { repository } of await store.markedAnswers(source)) {
+    const marked = await store.markedAnswers(source);
+    const active = new Set(marked.map((m) => m.repository.toLowerCase()));
+    for (const key of failing.keys()) if (!active.has(key)) failing.delete(key);
+    for (const { repository } of marked) {
       const key = repository.toLowerCase();
       if (settling.has(key) || due.has(key) || now() < (failing.get(key) ?? 0) || github.limited(repository)) continue;
       due.set(key, { repository, changes: new Map() });
@@ -152,7 +155,10 @@ export function createWebhookWorker({
     const leads = await store.leads();
     if (leads && github.limited(repository)) return;
     // One the App has left can't be read, and its mark would have it tried for good.
-    if (leads && (await github.canonicalRepository(repository).catch(() => repository)) === null) return store.unmark(repository);
+    if (leads && (await github.canonicalRepository(repository).catch(() => repository)) === null) {
+      failing.delete(key);
+      return store.unmark(repository);
+    }
     const marked = leads ? (await store.markedAnswers(source)).filter((m) => m.repository.toLowerCase() === key) : [];
     const results = await Promise.allSettled(marked.map((m) => answerAbout(m.kind, m.repository)));
     const failed = marked.filter((_, i) => results[i]!.status === "rejected").map((m): string => m.kind);
@@ -326,6 +332,10 @@ export function createWebhookWorker({
     await checking;
   }
 
+  function clearFailure(repository: string): void {
+    failing.delete(repository.toLowerCase());
+  }
+
   function close(): void {
     for (const { timer } of settling.values()) clearTimeout(timer);
   }
@@ -336,6 +346,7 @@ export function createWebhookWorker({
     readEvents,
     catchUp,
     receive,
+    clearFailure,
     drain,
     close,
   };

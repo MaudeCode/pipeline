@@ -119,7 +119,7 @@ export class GitHubTransport {
   private installed?: InstalledList;
   private loading?: Promise<InstalledList>;
   /** Workflow and ref lists per repository, shared by concurrent callers. Failed loads are dropped. */
-  private listings = new Map<string, { value: Promise<unknown>; loadedAt: number }>();
+  private listings = new Map<string, { value: Promise<unknown>; loadedAt: number; expiresAt: number }>();
   /** While GitHub reports a rate limit for an installation, its calls are refused locally until this instant. */
   private blockedUntil = new Map<number, number>();
   /** Only parsed JSON is shared. Each reader walks its own pagination links. */
@@ -147,7 +147,7 @@ export class GitHubTransport {
   appJwt(): string {
     const now = Math.floor(this.opts.now() / 1000);
     const jwt = signedJwt(this.key, { iat: now - 60, exp: now + 540, iss: this.opts.appId });
-    this.opts.log.addSecret(jwt);
+    this.opts.log.addSecret(jwt, (now + 600) * 1000);
     return jwt;
   }
 
@@ -219,7 +219,7 @@ export class GitHubTransport {
         redirect: "manual",
       });
       if (res.status < 400) answer = res.status === 304 ? "unchanged" : "ok";
-      const installation = [...this.tokens.values()].find((token) => token === auth)?.installation;
+      const installation = typeof auth !== "string" && this.tokens.get(auth.scope) === auth ? auth.installation : undefined;
       const remaining = Number(res.headers.get("x-ratelimit-remaining") ?? NaN);
       // Through a Date, so a reset that is no time at all is dropped here, not met by whoever formats it.
       const resetAt = new Date(Number(res.headers.get("x-ratelimit-reset") ?? NaN) * 1000).getTime();
@@ -239,7 +239,7 @@ export class GitHubTransport {
           throw new GitHubError(`Rate limited by GitHub: ${message}`, res.status, retryAt);
         }
       }
-      if (res.status === 401) {
+      if (res.status === 401 && installation !== undefined) {
         // Reinstalls and revocations can invalidate every scope together. A late 401 from an
         // already discarded token must not evict its replacement or another installation's tokens.
         for (const [key, token] of this.tokens) if (token.installation === installation) this.tokens.delete(key);
@@ -312,8 +312,16 @@ export class GitHubTransport {
       throw error;
     }
     const token = (await res.json()) as { token: string; expires_at: string };
-    this.opts.log.addSecret(token.token);
+    const expiresAt = Date.parse(token.expires_at);
+    this.opts.log.addSecret(token.token, Number.isFinite(expiresAt) ? expiresAt + 60_000 : Infinity);
     return token;
+  }
+
+  private sweepTokens(): void {
+    const now = this.opts.now();
+    for (const [key, token] of this.tokens) {
+      if (token.expiresAt <= now) this.tokens.delete(key);
+    }
   }
 
   /** Share both a valid token and its in-flight refresh with callers of the same scope. */
@@ -326,6 +334,7 @@ export class GitHubTransport {
     if (pending) return pending;
     const request = this.accessToken(installation, scope).then(({ token, expires_at }) => {
       const minted = { value: token, expiresAt: Date.parse(expires_at), installation, scope: key };
+      this.sweepTokens();
       this.tokens.set(key, minted);
       return minted;
     }).finally(() => this.tokenRequests.delete(key));
@@ -518,11 +527,15 @@ export class GitHubTransport {
 
   // The listing lifetime avoids a network trip. On expiry the pages revalidate through readPage.
   listing<T>(kind: string, repository: string, load: () => Promise<T>, ttl = LISTING_TTL_MS, loadedAt = this.opts.now()): Promise<T> {
+    const now = this.opts.now();
     const key = `${kind}:${repository.toLowerCase()}`;
     const hit = this.listings.get(key);
-    if (hit && this.opts.now() - hit.loadedAt < ttl) return hit.value as Promise<T>;
+    if (hit && now < hit.expiresAt && now - hit.loadedAt < ttl) return hit.value as Promise<T>;
+    for (const [existingKey, entry] of this.listings) {
+      if (now >= entry.expiresAt) this.listings.delete(existingKey);
+    }
     const value = load();
-    this.listings.set(key, { value, loadedAt });
+    this.listings.set(key, { value, loadedAt, expiresAt: loadedAt + ttl });
     value.catch(() => this.listings.get(key)?.value === value && this.listings.delete(key));
     return value;
   }

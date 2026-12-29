@@ -1,3 +1,4 @@
+import type { RecentWrites } from "./answers";
 import type { Auth, Principal } from "./auth";
 import type { GitHubClient } from "./github";
 import { authorize, encoder, HttpError, json, WRITTEN } from "./http";
@@ -16,8 +17,7 @@ type EventsDeps = {
   store: Store;
   github: GitHubClient;
   auth: Auth;
-  now: () => number;
-  writtenAt: Map<string, number>;
+  writtenAt: RecentWrites;
   heedLimits: () => Promise<void>;
   applyConnections: () => Promise<void>;
   detach: (kind?: SavedKind, repository?: string) => void;
@@ -25,7 +25,7 @@ type EventsDeps = {
   reviewBadge: () => Promise<{ reviewCount: number; reviewTitle: string }>;
 };
 
-export async function createEvents({ store, github, auth, now, writtenAt, heedLimits, applyConnections, detach, webhooksWork, reviewBadge }: EventsDeps) {
+export async function createEvents({ store, github, auth, writtenAt, heedLimits, applyConnections, detach, webhooksWork, reviewBadge }: EventsDeps) {
   const streams = new Set<Stream>();
   // Bounded across all public names. Removing a stream also forgets its peer.
   const publicPeers = new Map<Stream, string>();
@@ -59,7 +59,7 @@ export async function createEvents({ store, github, auth, now, writtenAt, heedLi
     if (resource === "connections") await applyConnections();
     if (!repository) return;
     github.invalidateReads(repository);
-    if (resource === WRITTEN) writtenAt.set(repository.toLowerCase(), now());
+    if (resource === WRITTEN) writtenAt.note(repository);
     const kind = SAVED_KINDS.find((k) => k === resource);
     if (kind) detach(kind, repository);
   }
