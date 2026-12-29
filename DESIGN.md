@@ -40,13 +40,12 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Repositories as filter choices, the installed list, the organization and repository selects that pick one, a checkbox picker for several, a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositorySelects`, `repositoryPicker`, `repositoryLink` | `ui/repositories.js` |
 | Feature and verified inclusion links | `flagLink`, `releaseLink` | `ui/flags.js` |
 | Build notes previews, pending launches and editor | `readEdition`, `renderEdition` | `ui/edition.js` |
-| Confirmed revision writes with one retry using the same receipt | `saveRevision` | `lib/api.js` |
+| Schedule editor modal: organization/repository selects, workflow/ref/time zone pickers, repeat builder, cron preview and save | `scheduleEditor` | `ui/schedule-editor.js` |
+| Release cut-version form, post-action await timers, cut/public/deploy confirmations and add/patch dialogs | `releaseActions`, `publicTag`, `promotion` | `ui/release-actions.js` |
 | One dispatch on a timeline | `dispatchItem` | `ui/timeline.js` |
-| API call, page start and live reload (a read the person asked for is `refresh(undefined, true)`, which skips what the server saved), follow GitHub every 10 s while something runs, and idle only while the server isn't told of every change | `api`, `start`, `refresh`, `following` | `lib/api.js` |
-| Cancel pending reads together when a selection changes | `readGroup` | `lib/api.js` |
-| What the page showed last visit | `recall`, `keep` | `lib/api.js` |
-| Keep server answers for this build and retry the first paint without an unusable answer | `keepAnswer`, `recallAnswer`, `paintKept` | `lib/api.js` |
-| The later of this browser's copy of an answer and the page's | `newer` | `lib/api.js` |
+| API calls and selection-scoped read cancellation (re-exported by `lib/api.js`) | `api`, `readGroup` | `lib/http.js` |
+| What the page showed last visit, current-build server answers, safe first-paint fallback and fresher-copy comparison (re-exported by `lib/api.js`) | `recall`, `keep`, `recallAnswer`, `keepAnswer`, `newer`, `paintKept` | `lib/cache.js` |
+| Page start, SSE live reload (`refresh(undefined, true)` skips saved answers), confirmed revision writes with one retry using the same receipt, and adaptive GitHub polling (re-exported by `lib/api.js`) | `start`, `refresh`, `following`, `saveRevision` | `lib/live.js` |
 | Date and time, time of day, timeline day heading | `when`, `TIME`, `dayLabel` | `lib/format.js` |
 | Relative time, short past and future times, elapsed time | `relative`, `ago`, `until`, `duration` | `lib/format.js` |
 | Repeat patterns and cron sentences | `CRON_SHAPES`, `describeCron` | `lib/format.js` |

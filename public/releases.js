@@ -10,27 +10,16 @@ import { confirmAction } from "./ui/confirm.js";
 import { listFilters } from "./ui/filters.js";
 import { splitPage } from "./ui/split.js";
 import { block, detailHead, factList, hero } from "./ui/detail.js";
-import { api, following, keepAnswer, newer, paintKept, readGroup, recallAnswer, refresh, start } from "./lib/api.js";
+import { api, following, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
 import { pageTitle, plural, repositoryName, repositoryOwner, runHref, sameName, when } from "./lib/format.js";
-import { formDialog } from "./ui/dialog.js";
 import { $, badge, bone, button, el, externalLink, githubLink, relativeEl, show, showCount } from "./ui/elements.js";
 import { keyedList, pickItem, runItem, skeletonList } from "./ui/list.js";
-import { notify } from "./ui/notify.js";
-import { repositoryPicker } from "./ui/repositories.js";
+import { promotion, publicTag, releaseActions } from "./ui/release-actions.js";
 
-const form = /** @type {HTMLFormElement} */ ($("cut-form"));
-const customTag = /** @type {HTMLInputElement} */ ($("f-tag"));
-const cutButton = /** @type {HTMLButtonElement} */ ($("cut-button"));
-const retry = /** @type {HTMLInputElement} */ (form.querySelector('input[value="retry"]'));
-/** The failed version Retry was last made the choice for. */
-let offeredRetry = "";
-/** Whether the person has chosen a version themselves since the form was last reset. Until then the suggested bump is the choice. */
-let chosen = false;
-const BUMPS = /** @type {Record<string, string>} */ ({ patch: "Patch", minor: "Minor", major: "Major" });
+/** @typedef {import("./ui/release-actions.js").Environment} Environment */
+
 /** Each repository's last answer, so the next visit paints at once. */
 const KEPT = "releases.views";
-/** After a cut, how long to keep reading until GitHub has started the tag's runs. */
-const AWAIT_RUNS_MS = 2 * 60_000;
 /** Rows other than the chosen one are read again at most this often. */
 const ROW_FRESH_MS = 60_000;
 
@@ -45,43 +34,9 @@ let views = recallAnswer(KEPT) ?? {};
 const read = new Map();
 /** Only the most recent request for a still-listed repository may commit. @type {Map<string, symbol>} */
 const loading = new Map();
-/** The tag just cut, whose runs are awaited until `until`, and the tag being cut right now. */
-/** `after` is the failed attempt a retry replaces: still seeing that run is not the new one arriving. */
-let awaited = { tag: "", rebuild: false, until: 0, after: /** @type {number | null} */ (null) };
-let cutting = "";
-/**
- * The version just submitted for public testing, whose run is awaited until `until` as a cut's runs are. `after`
- * is the previous run it replaces: still seeing that run is not the new one arriving.
- */
-let promoted = { repository: "", tag: "", until: 0, after: /** @type {number | null} */ (null) };
-/** @typedef {"staging" | "production"} Environment */
-/** The commit just sent to each environment, whose run is awaited in the same way. @type {Record<Environment, typeof promoted>} */
-const deploying = { staging: { ...promoted }, production: { ...promoted } };
-/** Whether GitHub has yet to list the run a start on the chosen repository waits for. @param {typeof promoted} start @param {number | undefined} run the newest run shown */
-const pending = (start, run) => Date.now() < start.until && start.repository === split.selected && (run ?? null) === start.after;
-/** The commit on its way to an environment without a run to show yet. @param {any} v @param {Environment} environment */
-const awaitingDeployment = (v, environment) => (pending(deploying[environment], v?.deployment?.[environment].latestRun?.id) ? deploying[environment].tag : "");
-/** Whether a deployment to an environment is on its way. @param {any} v @param {Environment} environment */
-const deploymentActive = (v, environment) => Boolean(v?.deployment?.[environment].latestRun?.active || awaitingDeployment(v, environment));
-/** The version eligible for public testing. @param {any} v */
-const publicTag = (v) => v?.rebuild?.publicTag ?? v?.latest?.tag;
-/** The promotion run the view shows for the latest release, if any. @param {any} v */
-const promotion = (v) => v?.public?.runs.find((/** @type {any} */ p) => p.tag === publicTag(v)) ?? null;
-/** Whether the submission is still waiting for GitHub to list its run. @param {any} v */
-const awaitingPromotion = (v) => promoted.tag === publicTag(v) && pending(promoted, promotion(v)?.run.id);
-/**
- * Whether the page is still waiting on the tag it cut: GitHub can take a moment to list a new tag and to start its
- * runs, and until both show, the view is still the release before it, whose finished runs must not end the wait.
- * @param {any} v
- */
-const awaiting = (v) => Date.now() < awaited.until && (awaited.rebuild
-  ? (v?.rebuild?.run?.id ?? null) === awaited.after
-  : (v?.attempt?.tag !== awaited.tag || v.attempt.run.id === awaited.after) && (v?.latest?.tag !== awaited.tag || !v.runs.length));
 
 /** How a repository's release stands: a tag-last attempt running or failed, else its latest release run. @param {any} v */
 const releaseStatus = (v) => v?.attempt?.badge ?? v?.runs[0]?.badge;
-/** The version a failed tag-last attempt left, which the form offers again. @param {any} v */
-const failedTag = (v) => (v?.attempt?.state === "failed" ? v.attempt.tag : "");
 
 /** What the Status filter's choices mean for a repository's release state. @type {Record<string, (v: any) => boolean>} */
 const STATUSES = {
@@ -143,66 +98,15 @@ const split = splitPage({
   back: "Back to releases",
   render,
   changed() {
-    resetSelection();
+    actions.resetSelection();
     void refresh();
   },
 });
 
-const preflight = readGroup();
-
-function resetSelection() {
-  preflight.cancel();
-  awaited = { tag: "", rebuild: false, until: 0, after: null };
-  offeredRetry = "";
-  resetForm();
-  $("e-tag").textContent = "";
-}
-
-const view = () => (split.selected ? views[split.selected] : null);
+/** @param {string | null} [repository] */
+const view = (repository = split.selected) => (repository ? views[repository] : null);
 /** Only what this visit has read is cut from: a kept answer may name an old head. */
 const fresh = () => Boolean(split.selected && read.has(split.selected) && !read.get(split.selected)?.error && view());
-
-/** The tag each choice would cut: the next versions, and the failed one to retry. @param {any} v @returns {Record<string, string>} */
-const choices = (v) => ({ ...v?.next, retry: failedTag(v) });
-
-/** The tag the form would cut. */
-function chosenTag() {
-  const bump = new FormData(form).get("bump");
-  return bump === "custom" ? customTag.value.trim() : (choices(view())[String(bump)] ?? "");
-}
-
-/** Back to no choice of the person's, so the suggestion is made the choice again. */
-function resetForm() {
-  form.reset();
-  chosen = false;
-}
-
-function syncForm() {
-  const v = view();
-  // Retry comes first and is the default while there is a failed version; otherwise Patch is.
-  /** @type {HTMLElement} */ (retry.parentElement).hidden = !failedTag(v);
-  // The failed version is offered once, as Retry, not again as the bump that happens to equal it.
-  for (const bump of ["patch", "minor", "major"]) {
-    const choice = /** @type {HTMLElement} */ (form.querySelector(`input[value="${bump}"]`)?.parentElement);
-    choice.hidden = Boolean(failedTag(v)) && v.next[bump] === failedTag(v);
-  }
-  if (v && !failedTag(v) && retry.checked) /** @type {HTMLInputElement} */ (form.querySelector('input[value="patch"]')).checked = true;
-  // A version that has just failed, here or while being followed, becomes the choice once. After that the choice is
-  // the person's, and a refresh leaves it alone.
-  if (failedTag(v) && failedTag(v) !== offeredRetry) retry.checked = true;
-  if (v) offeredRetry = failedTag(v);
-  // The bump the commits call for is the choice until the person makes one, unless a failed version is waiting. A
-  // refresh that changes the suggestion changes the line under the choices, never a choice the person made.
-  const suggested = failedTag(v) ? null : v?.suggested;
-  if (suggested?.bump && !chosen) /** @type {HTMLInputElement} */ (form.querySelector(`input[value="${suggested.bump}"]`)).checked = true;
-  $("h-suggested").textContent = suggested ? (suggested.bump ? `${BUMPS[suggested.bump]} suggested · ${suggested.reason}` : suggested.reason) : failedTag(v) ? `Retry suggested · ${v.attempt.badge.label}` : "";
-  for (const code of form.querySelectorAll("code[data-tag]")) code.textContent = choices(v)[/** @type {HTMLElement} */ (code).dataset.tag ?? ""] ?? "";
-  const tag = chosenTag();
-  /** @type {HTMLElement} */ (cutButton.querySelector("span")).textContent = cutting ? `Cutting ${cutting}…` : tag ? `Cut ${tag}` : "Cut release";
-  cutButton.disabled = Boolean(cutting) || !fresh() || !tag;
-  const at = v && `${v.defaultBranch} at ${v.head.sha.slice(0, 7)}`;
-  $("h-cut").textContent = !v ? "" : v.mode === "dispatch" ? `Starts the release workflow on ${at}` : `Tags ${at} and starts the release workflow`;
-}
 
 /** How old the chosen repository's view is, in the pane's bar. Kept when the bar is redrawn. */
 const checked = el("span", undefined, "checked");
@@ -285,6 +189,17 @@ function renderPreflight(build) {
       ...build.blocked.map((/** @type {string} */ reason) => el("p", reason, "field-error"))];
   });
 }
+
+const actions = releaseActions({
+  selected: () => split.selected,
+  view,
+  fresh,
+  repositories: () => repositories,
+  setRepositories: (next) => { repositories = next; },
+  choose: (repository, push) => split.choose(repository, push),
+  renderPreflight,
+  flagDetail,
+});
 
 /** @param {any} v */
 function renderBuilds(v) {
@@ -375,7 +290,7 @@ function renderDetail() {
 
   show($("d-head"), [repository, v?.htmlUrl, v?.defaultBranch, Boolean(v), v?.patch?.afterDays], () => {
     // Its days are only known once the repository is read, so until then there is nothing to edit.
-    const patch = button(v?.patch ? `Automatic patch after ${plural(v.patch.afterDays, "day")}` : "Automatic patch release", "calendar-sync", async () => openPatcher(repository), v?.patch ? "active" : "");
+    const patch = button(v?.patch ? `Automatic patch after ${plural(v.patch.afterDays, "day")}` : "Automatic patch release", "calendar-sync", async () => actions.openPatcher(repository), v?.patch ? "active" : "");
     patch.disabled = !v;
     const remove = button(
       "Remove from Releases",
@@ -399,7 +314,7 @@ function renderDetail() {
     return [...hero("Latest release", v.latest ? externalLink(v.latest.url, v.latest.tag) : "None yet", sub, { off: !v.latest }), ...(error ? [el("p", error, "error small")] : [])];
   });
 
-  show($("d-facts"), [repository, Boolean(v), error, releaseStatus(v), v?.attempt?.run.id ?? v?.runs[0]?.id, v?.patch, v?.next?.patch, v?.head, v?.defaultBranch, v?.public, v?.rebuild, fresh(), awaiting(v), awaitingPromotion(v)], () => {
+  show($("d-facts"), [repository, Boolean(v), error, releaseStatus(v), v?.attempt?.run.id ?? v?.runs[0]?.id, v?.patch, v?.next?.patch, v?.head, v?.defaultBranch, v?.public, v?.rebuild, fresh(), actions.awaiting(v), actions.awaitingPromotion(v)], () => {
     if (!v && error) return [];
     const { facts, fact } = factList();
     if (!v) {
@@ -423,8 +338,8 @@ function renderDetail() {
       const parts = /** @type {(Node | string)[]} */ ([el("code", v.rebuild.tag)]);
       const build = v.rebuild.run;
       if (build) parts.push(" ", runLink(build));
-      if (v.rebuild.available && !awaiting(v)) {
-        const publish = button("Publish new build", "refresh-cw", () => cut(undefined, true), "quiet");
+      if (v.rebuild.available && !actions.awaiting(v)) {
+        const publish = button("Publish new build", "refresh-cw", () => actions.cut(undefined, true), "quiet");
         publish.disabled = !fresh();
         parts.push(" ", publish);
       }
@@ -434,12 +349,12 @@ function renderDetail() {
       // GitHub reports submission runs. Only Apple knows whether external testers have access.
       const tag = publicTag(v);
       const submission = promotion(v);
-      if (awaitingPromotion(v)) {
+      if (actions.awaitingPromotion(v)) {
         fact("Submission run", [`Waiting for GitHub to start ${tag}…`], "muted");
       } else {
         if (submission) fact("Submission run", [el("code", tag), " ", runLink(submission.run)]);
-        if (!submission?.run.active && !v.rebuild?.run?.active && !awaiting(v)) {
-          const submit = button(`${submission ? "Resubmit" : "Submit"} ${tag} for review`, null, () => makePublic(repository, tag), "submit-build");
+        if (!submission?.run.active && !v.rebuild?.run?.active && !actions.awaiting(v)) {
+          const submit = button(`${submission ? "Resubmit" : "Submit"} ${tag} for review`, null, () => actions.makePublic(repository, tag), "submit-build");
           submit.disabled = !fresh();
           fact("Public testing", [submit]);
         }
@@ -454,19 +369,19 @@ function renderDetail() {
 
   const deployment = v?.deployment;
   $("d-deployment").hidden = !deployment;
-  const waits = deployment && [awaitingDeployment(v, "staging"), awaitingDeployment(v, "production")];
+  const waits = deployment && [actions.awaitingDeployment(v, "staging"), actions.awaitingDeployment(v, "production")];
   show($("d-deployment"), [repository, deployment, v?.head.sha, v?.htmlUrl, waits, fresh()], () => {
     if (!deployment) return [];
     const { facts, fact } = factList();
     const list = el("ul", undefined, "pick-list flush");
     for (const environment of /** @type {Environment[]} */ (["staging", "production"])) {
       const { workflow, deployedSha, latestRun, badge: status } = deployment[environment];
-      const waiting = awaitingDeployment(v, environment);
+      const waiting = actions.awaitingDeployment(v, environment);
       const parts = /** @type {(Node | string)[]} */ ([deployedSha ? externalLink(`${v.htmlUrl}/commit/${deployedSha}`, deployedSha.slice(0, 7)) : "—"]);
       parts.push(waiting ? el("span", `Waiting for GitHub to start ${waiting.slice(0, 7)}…`, "muted") : badge(status));
       const sha = environment === "staging" ? v.head.sha : deployment.staging.deployedSha;
-      if (environment === "staging" ? workflow && !deploymentActive(v, environment) : deployment.canPromote && !waiting) {
-        const start = environment === "staging" ? button("Deploy staging", "rocket", () => deploy(environment, sha), "quiet") : button(`Promote ${sha.slice(0, 7)}`, null, () => deploy(environment, sha));
+      if (environment === "staging" ? workflow && !actions.deploymentActive(v, environment) : deployment.canPromote && !waiting) {
+        const start = environment === "staging" ? button("Deploy staging", "rocket", () => actions.deploy(environment, sha), "quiet") : button(`Promote ${sha.slice(0, 7)}`, null, () => actions.deploy(environment, sha));
         start.disabled = !fresh();
         parts.push(start);
       } else if (environment === "production" && deployment.promoteBlocked && !waiting) parts.push(el("span", deployment.promoteBlocked.reason, "muted"));
@@ -476,7 +391,7 @@ function renderDetail() {
     return [...block("Deployment").children, facts, ...(list.childElementCount ? [list] : [])];
   });
 
-  show($("d-commits"), [repository, v?.commits, v?.unreleased, v?.compareUrl, v?.latest, v?.head, v?.mode, cutting, fresh()], () => {
+  show($("d-commits"), [repository, v?.commits, v?.unreleased, v?.compareUrl, v?.latest, v?.head, v?.mode, actions.cutting, fresh()], () => {
     if (!v) return [...block("Unreleased").children, skeletonList("rows", 3)];
     const rows = el("ol", undefined, "rows");
     // With no release yet there is nothing to compare with, so the head stands for what a first release would hold.
@@ -488,9 +403,9 @@ function renderDetail() {
         aside.append(c.url ? externalLink(c.url, c.sha.slice(0, 7)) : el("code", c.sha.slice(0, 7)), ...(c.committedAt ? [" · ", relativeEl(c.committedAt)] : []));
         // Tag last, a release stays on the commit it was started for, so any unreleased commit can be the one.
         if (v.mode === "dispatch") {
-          const release = button(`Release ${c.sha.slice(0, 7)}`, "tag", () => cut(c), "quiet");
+          const release = button(`Release ${c.sha.slice(0, 7)}`, "tag", () => actions.cut(c), "quiet");
           // Like the main button: nothing is released from a view this visit has not had from the server.
-          release.disabled = Boolean(cutting) || !fresh();
+          release.disabled = Boolean(actions.cutting) || !fresh();
           aside.append(release);
         }
         li.append(el("span", c.message, "label"), aside);
@@ -507,15 +422,15 @@ function renderDetail() {
     ];
   });
 
-  syncForm();
+  actions.syncForm();
 
-  show($("d-runs"), [repository, v?.runs, v?.latest, v?.attempt, awaiting(v)], () => {
+  show($("d-runs"), [repository, v?.runs, v?.latest, v?.attempt, actions.awaiting(v)], () => {
     if (!v) return [...block("Runs").children, skeletonList("pick-list flush", 1)];
     // While the tag just cut is awaited, the release before it is not what was asked about. A tag-last version
     // running or failed comes before the latest release.
-    const waiting = awaiting(v);
+    const waiting = actions.awaiting(v);
     const attempt = waiting ? null : v.attempt;
-    const tag = waiting ? awaited.tag : (attempt?.tag ?? v.latest?.tag);
+    const tag = waiting ? actions.awaitedTag : (attempt?.tag ?? v.latest?.tag);
     if (!tag) return [];
     const all = el("a", "All runs");
     all.href = `/runs?${new URLSearchParams({ repository })}`;
@@ -535,8 +450,8 @@ function render() {
 /** Whether something in a release view is still on its way. @param {any} v */
 function moving(v) {
   if (!v) return false;
-  const releasing = v.rebuild?.run?.active || v.runs.some((/** @type {any} */ r) => r.active) || v.attempt?.state === "running" || awaiting(v);
-  return Boolean(releasing || v.deployment?.promoteBlocked?.ci === "running" || promotion(v)?.run.active || awaitingPromotion(v) || deploymentActive(v, "staging") || deploymentActive(v, "production"));
+  const releasing = v.rebuild?.run?.active || v.runs.some((/** @type {any} */ r) => r.active) || v.attempt?.state === "running" || actions.awaiting(v);
+  return Boolean(releasing || v.deployment?.promoteBlocked?.ci === "running" || promotion(v)?.run.active || actions.awaitingPromotion(v) || actions.deploymentActive(v, "staging") || actions.deploymentActive(v, "production"));
 }
 
 /** Read one repository's release state and show it. @param {string} repository @param {boolean} [asked] As in `readAll`. */
@@ -593,7 +508,7 @@ async function readAll(changes, asked) {
       loading.delete(r);
       read.delete(r);
     }
-    if (settle()) resetSelection();
+    if (settle()) actions.resetSelection();
     split.render();
   }
   const due = repositories.filter((r) => {
@@ -607,7 +522,7 @@ async function readAll(changes, asked) {
   // What a person asks to have read again is what they are looking at: the chosen repository, else the list.
   await Promise.all(due.map((r) => load(r, asked && (!split.selected || r === split.selected))));
   if (settle()) {
-    resetSelection();
+    actions.resetSelection();
     split.render();
     if (split.selected && !due.includes(split.selected)) await load(split.selected, asked);
   }
@@ -617,151 +532,6 @@ async function readAll(changes, asked) {
     return [r, kept];
   })));
   return moving(view());
-}
-
-/** Cut the chosen version at `at`, one of the unreleased commits; the head when none is given. @param {any} [at] */
-async function cut(at, rebuild = false) {
-  $("e-tag").textContent = "";
-  const v = view();
-  const tag = rebuild ? v?.rebuild?.tag : chosenTag();
-  const repository = split.selected;
-  if (!v || !repository || cutting || !fresh()) return;
-  if (!tag) {
-    $("e-tag").textContent = "Choose a version";
-    return;
-  }
-  at ??= v.head;
-  const commit = el("span");
-  commit.append(el("code", at.sha.slice(0, 7)), ` on ${v.defaultBranch}`, el("span", at.message, "sub"));
-  const facts = /** @type {[string, (Node | string)[]][]} */ ([["Repository", [repository]], ["Commit", [commit]]]);
-  const query = new URLSearchParams({ repository, sha: at.sha, variant: "distribution", fresh: "1" });
-  let preview;
-  try {
-    preflight.cancel();
-    preview = await preflight.get(`/api/releases?${query}`);
-  } catch (err) {
-    if (repository === split.selected) notify(/** @type {Error} */ (err).message, true);
-    return;
-  }
-  if (!preview || repository !== split.selected || cutting || !fresh() || (!rebuild && tag !== chosenTag())) return;
-  const { build } = preview;
-  renderPreflight(build);
-  if (build?.blocked.length) return notify(build.blocked[0], true);
-  if (preview.mode !== v.mode || (rebuild && (!preview.rebuild?.available || preview.rebuild.tag !== tag)) ||
-      (v.mode !== "dispatch" && at.sha !== preview.head.sha)) {
-    notify("Release changed. Refresh and review the selected commit.", true);
-    return;
-  }
-  for (const flag of build?.flags ?? []) facts.push([flag.decision, [flagDetail(flag)]]);
-  const dispatch = v.mode === "dispatch";
-  const body = rebuild ? "Uploads a new TestFlight build and updates the release notes. The tag stays in place. Public testing is separate." : dispatch ? "Starts the release workflow. The tag is created when it succeeds." : "Starts the release workflow. The tag can't be moved afterwards.";
-  const action = rebuild ? "Publish new build" : `Cut ${tag}`;
-  if (!(await confirmAction({ title: rebuild ? `Publish another build of ${tag}?` : `${action}?`, facts, body, action }))) return;
-  if (repository !== split.selected || cutting || !fresh()) return;
-  cutting = tag;
-  syncForm();
-  try {
-    const { release } = await api("POST", rebuild ? "/api/releases/rebuild" : "/api/releases", { repository, tag, sha: at.sha, expectedRevision: build?.revision });
-    notify(rebuild ? `Started a new TestFlight build of ${tag} in ${repository}` : dispatch ? `Started the release of ${release.tag} in ${repository}` : `Tagged ${release.tag} in ${repository}`);
-    awaited = { tag: release.tag, rebuild, until: Date.now() + AWAIT_RUNS_MS, after: rebuild ? (v.rebuild.run?.id ?? null) : v.attempt?.tag === release.tag ? v.attempt.run.id : null };
-    resetForm();
-  } catch (err) {
-    const fields = /** @type {any} */ (err).data?.fields;
-    if (fields?.tag || fields?.sha) $("e-tag").textContent = fields.tag ?? fields.sha;
-    else notify(/** @type {Error} */ (err).message, true);
-  } finally {
-    cutting = "";
-    await refresh();
-  }
-}
-
-/** Submit a shipped TestFlight build for review by starting the repository's TestFlight Public workflow. @param {string} repository @param {string} tag */
-async function makePublic(repository, tag) {
-  const facts = /** @type {[string, (Node | string)[]][]} */ ([["Repository", [repository]], ["Version", [el("code", tag)]]]);
-  const body = "The workflow adds the existing TestFlight build to the external group and requests Apple’s review. Check App Store Connect for approval.";
-  if (!(await confirmAction({ title: `Submit ${tag} for Beta App Review?`, facts, body, action: "Submit for review" }))) return;
-  const after = publicTag(views[repository]) === tag ? (promotion(views[repository])?.run.id ?? null) : null;
-  try {
-    await api("POST", "/api/releases/public", { repository, tag });
-    notify(`Started the TestFlight submission workflow for ${repository} ${tag}`);
-    promoted = { repository, tag, until: Date.now() + AWAIT_RUNS_MS, after };
-  } finally {
-    await refresh();
-  }
-}
-
-/** Start the chosen repository's deployment of a commit: its head to staging, or what staging runs to production. @param {Environment} environment @param {string} sha */
-async function deploy(environment, sha) {
-  const v = view();
-  const repository = split.selected;
-  if (!v || !repository) return;
-  const short = sha.slice(0, 7);
-  const facts = /** @type {[string, (Node | string)[]][]} */ ([["Repository", [repository]], ["Commit", [el("code", sha)]]]);
-  const staging = environment === "staging";
-  const body = staging ? "Starts the staging deployment workflow." : "Starts the production deployment workflow. Production changes when it succeeds.";
-  if (!(await confirmAction({ title: staging ? `Deploy ${short} to staging?` : `Promote ${short} to production?`, facts, body, action: staging ? "Deploy" : `Promote ${short}` }))) return;
-  const after = v.deployment[environment].latestRun?.id ?? null;
-  try {
-    const { deployment } = await api("POST", `/api/releases/${staging ? "staging" : "promote"}`, { repository, sha });
-    notify(staging ? `Started deploying ${short} of ${repository} to staging` : `Started promoting ${short} of ${repository} to production`);
-    // A run already shown, such as one started elsewhere meanwhile, is not waited for.
-    if (deployment.run?.id !== after) deploying[environment] = { repository, tag: sha, until: Date.now() + AWAIT_RUNS_MS, after };
-  } finally {
-    await refresh();
-  }
-}
-
-const adder = formDialog("adder", ["repository"], async (dialogForm) => {
-  const chosen = new FormData(dialogForm).getAll("repositories").map(String);
-  for (const repository of chosen) ({ repositories } = await api("POST", "/api/release-repositories", { repository }));
-  adder.close();
-  if (chosen.length) notify(chosen.length === 1 ? `Added ${chosen[0]}` : `Added ${plural(chosen.length, "repository", "repositories")}`);
-  if (chosen[0]) split.choose(repositories.find((r) => sameName(r, chosen[0] ?? "")) ?? null, true);
-});
-
-const patchDays = /** @type {HTMLInputElement} */ ($("f-patch-days"));
-/** The repository the automatic patch dialog is for. */
-let patching = "";
-const patcher = formDialog("patcher", ["patchAfterDays"], async () => {
-  const days = patchDays.value.trim();
-  await api("PUT", `/api/release-repositories?${new URLSearchParams({ repository: patching })}`, { patchAfterDays: days ? Number(days) : null });
-  patcher.close();
-  notify(days ? `${patching} gets a patch release after ${plural(Number(days), "day")} without one` : `Turned off automatic patch releases for ${patching}`);
-  await refresh([{ resource: "releases", repository: patching }]);
-});
-
-/** Edit the days a repository may go without a release. @param {string} repository */
-function openPatcher(repository) {
-  patching = repository;
-  patcher.open(() => {
-    patchDays.value = views[repository]?.patch?.afterDays ?? "";
-  });
-}
-
-/** Offer every installed repository not on the page yet. */
-function openAdder() {
-  const list = $("adder-list");
-  const submit = /** @type {HTMLButtonElement} */ ($("adder-submit"));
-  const fill = (/** @type {string[]} */ installed) => repositoryPicker(list, installed.filter((i) => !repositories.some((r) => sameName(r, i))), []);
-  const syncSubmit = () => {
-    const n = list.querySelectorAll("input[name=repositories]:checked").length;
-    submit.textContent = n ? `Add ${n}` : "Add";
-    submit.disabled = !n;
-  };
-  list.onchange = syncSubmit;
-  const kept = recallAnswer("repositories");
-  adder.open(() => {
-    if (Array.isArray(kept)) fill(kept);
-    else list.replaceChildren(bone("w3"));
-    syncSubmit();
-  });
-  // The kept list shows at once; what GitHub says now replaces it unless something is already ticked.
-  void api("GET", "/api/meta").then((meta) => {
-    if (meta.repositoriesError) return ($("e-repository").textContent = meta.repositoriesError), undefined;
-    keepAnswer("repositories", meta.repositories);
-    if (!list.querySelector("input[name=repositories]:checked")) fill(meta.repositories);
-    syncSubmit();
-  });
 }
 
 // Flag decisions and Apple expiry can occur without a GitHub delivery.
@@ -779,23 +549,4 @@ paintKept(split.render, () => {
 });
 // Not left to the event stream's first connection, which a proxy can hold up.
 void refresh();
-form.addEventListener("change", (e) => {
-  chosen = true;
-  // Choosing Custom is choosing to type one.
-  if (/** @type {HTMLInputElement} */ (e.target).value === "custom" && e.target !== customTag) customTag.focus();
-  syncForm();
-});
-customTag.addEventListener("input", () => {
-  chosen = true;
-  syncForm();
-});
-customTag.addEventListener("focus", () => {
-  chosen = true;
-  /** @type {HTMLInputElement} */ (form.querySelector('input[value="custom"]')).checked = true;
-  syncForm();
-});
-form.addEventListener("submit", (e) => {
-  e.preventDefault();
-  void cut();
-});
-for (const b of document.querySelectorAll("#add-repository, [data-add-repository]")) b.addEventListener("click", openAdder);
+for (const b of document.querySelectorAll("#add-repository, [data-add-repository]")) b.addEventListener("click", actions.openAdder);
