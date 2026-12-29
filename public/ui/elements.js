@@ -113,6 +113,16 @@ export function durationEl(from, to = null, className) {
   return node;
 }
 
+/** Update a leaf element's text in place when it holds a single Text node, avoiding childList mutations. @param {Element} node @param {string} value */
+function setText(node, value) {
+  if (node.textContent === value) return;
+  if (node.firstChild?.nodeType === 3 && node.childNodes.length === 1) {
+    /** @type {Text} */ (node.firstChild).data = value;
+  } else {
+    node.textContent = value;
+  }
+}
+
 /**
  * Keep every time on the page current: running durations each second, relative times each minute, so neither
  * waits for the next change to move.
@@ -132,7 +142,7 @@ export function tick() {
   function updateDurations() {
     for (const node of running) {
       if (!node.isConnected || !node.dataset.since) running.delete(node);
-      else node.textContent = duration(node.dataset.since);
+      else setText(node, duration(node.dataset.since));
     }
     if (!running.size) {
       clearInterval(seconds);
@@ -141,10 +151,14 @@ export function tick() {
   }
 
   function updateRelative() {
-    for (const node of document.querySelectorAll("[data-rel]")) node.textContent = relative(/** @type {HTMLElement} */ (node).dataset.rel ?? null, "upcoming" in /** @type {HTMLElement} */ (node).dataset);
-    for (const node of document.querySelectorAll("[data-ago]")) node.textContent = ago(/** @type {HTMLElement} */ (node).dataset.ago ?? "");
-    for (const node of document.querySelectorAll("[data-until]")) node.textContent = until(/** @type {HTMLElement} */ (node).dataset.until ?? "");
-    for (const node of document.querySelectorAll(".mark")) /** @type {HTMLElement} */ (node).title = (node.textContent ?? "").trim();
+    for (const node of document.querySelectorAll("[data-rel]")) setText(node, relative(/** @type {HTMLElement} */ (node).dataset.rel ?? null, "upcoming" in /** @type {HTMLElement} */ (node).dataset));
+    for (const node of document.querySelectorAll("[data-ago]")) setText(node, ago(/** @type {HTMLElement} */ (node).dataset.ago ?? ""));
+    for (const node of document.querySelectorAll("[data-until]")) setText(node, until(/** @type {HTMLElement} */ (node).dataset.until ?? ""));
+    for (const node of document.querySelectorAll(".mark")) {
+      const mark = /** @type {HTMLElement} */ (node);
+      const text = (mark.textContent ?? "").trim();
+      if (mark.title !== text) mark.title = text;
+    }
   }
 
   /** @param {ParentNode} root */

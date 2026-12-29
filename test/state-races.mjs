@@ -203,26 +203,96 @@ export async function checkStateRaces({ browser, context, origin, page, h, sched
   assert.equal(new URL(page.url()).pathname, "/");
   assert.equal(await page.evaluate(() => Boolean(history.state?.railDetail)), false);
 
-  // 5b. splitPage resizable() removes both pointerup and pointercancel listeners on drag end.
+  // 5b. splitPage resizable() caches clientWidth on pointerdown, coalesces pointermove via rAF, flushes on pointerup, caches list.width on resize, and removes listeners cleanly.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(origin + "/");
   await page.locator(".grip").waitFor({ state: "visible" });
-  const leakedWidth = await page.evaluate(() => {
+  const splitPerf = await page.evaluate(() => {
     const readWidth = () => JSON.parse(localStorage.getItem("list.width") ?? "null");
     localStorage.removeItem("list.width");
+    const split = document.getElementById("split");
     const grip = document.querySelector(".grip");
-    if (!grip) throw new Error("Missing .grip");
+    if (!split || !grip) throw new Error("Missing #split or .grip");
     grip.setPointerCapture = () => {};
-    grip.dispatchEvent(new PointerEvent("pointerdown", { clientX: 300, pointerId: 1, bubbles: true, cancelable: true }));
-    grip.dispatchEvent(new PointerEvent("pointermove", { clientX: 360, pointerId: 1, bubbles: true }));
-    grip.dispatchEvent(new PointerEvent("pointerup", { clientX: 360, pointerId: 1, bubbles: true }));
-    if (readWidth() === null) throw new Error("Expected drag to save list.width");
-    grip.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
-    if (readWidth() !== null) throw new Error("Expected dblclick to reset list.width");
-    grip.dispatchEvent(new PointerEvent("pointercancel", { clientX: 360, pointerId: 2, bubbles: true }));
-    return readWidth();
+
+    const clientWidthDesc = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+    const origSetProperty = CSSStyleDeclaration.prototype.setProperty;
+    const origGetItem = Storage.prototype.getItem;
+    let clientWidthReads = 0;
+    let listWritesDuringMoves = 0;
+    let totalListWrites = 0;
+    let storageReadsOnResize = 0;
+    let countingResize = false;
+
+    if (clientWidthDesc?.get) {
+      Object.defineProperty(split, "clientWidth", {
+        configurable: true,
+        get() {
+          clientWidthReads++;
+          return clientWidthDesc.get?.call(this) ?? 0;
+        },
+      });
+    }
+    /** @param {string} prop @param {string | null} value @param {string} [priority] */
+    CSSStyleDeclaration.prototype.setProperty = function (prop, value, priority) {
+      if (this === split.style && prop === "--list") totalListWrites++;
+      return origSetProperty.call(this, prop, value, priority);
+    };
+    Storage.prototype.getItem = function (key) {
+      if (countingResize && key === "list.width") storageReadsOnResize++;
+      return origGetItem.call(this, key);
+    };
+
+    try {
+      grip.dispatchEvent(new PointerEvent("pointerdown", { clientX: 300, pointerId: 1, bubbles: true, cancelable: true }));
+      const readsAfterDown = clientWidthReads;
+      for (const x of [310, 320, 330, 340, 360]) {
+        grip.dispatchEvent(new PointerEvent("pointermove", { clientX: x, pointerId: 1, bubbles: true }));
+      }
+      listWritesDuringMoves = totalListWrites;
+      const readsDuringMoves = clientWidthReads - readsAfterDown;
+      grip.dispatchEvent(new PointerEvent("pointerup", { clientX: 360, pointerId: 1, bubbles: true }));
+      const writesAfterUp = totalListWrites;
+      const readsAfterUp = clientWidthReads - readsAfterDown;
+      const savedWidth = readWidth();
+
+      countingResize = true;
+      window.dispatchEvent(new Event("resize"));
+      countingResize = false;
+      const listVarAfterResize = split.style.getPropertyValue("--list");
+
+      grip.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      const afterReset = readWidth();
+      grip.dispatchEvent(new PointerEvent("pointercancel", { clientX: 360, pointerId: 2, bubbles: true }));
+      const leakedWidth = readWidth();
+      return {
+        readsAfterDown,
+        readsDuringMoves,
+        readsAfterUp,
+        listWritesDuringMoves,
+        writesAfterUp,
+        savedWidth,
+        storageReadsOnResize,
+        listVarAfterResize,
+        afterReset,
+        leakedWidth,
+      };
+    } finally {
+      delete /** @type {any} */ (split).clientWidth;
+      CSSStyleDeclaration.prototype.setProperty = origSetProperty;
+      Storage.prototype.getItem = origGetItem;
+    }
   });
-  assert.equal(leakedWidth, null, "orphaned pointercancel listener must not re-save list.width after reset");
+  assert.equal(splitPerf.readsAfterDown, 1, "pointerdown caches split.clientWidth once");
+  assert.equal(splitPerf.readsDuringMoves, 0, "pointermove does not re-read split.clientWidth");
+  assert.equal(splitPerf.readsAfterUp, 0, "pointerup flush uses cached split.clientWidth");
+  assert.equal(splitPerf.listWritesDuringMoves, 0, "pointermove coalesces --list writes into rAF");
+  assert.equal(splitPerf.writesAfterUp, 1, "pointerup flushes final --list width once");
+  assert.notEqual(splitPerf.savedWidth, null, "drag saves list.width");
+  assert.equal(splitPerf.storageReadsOnResize, 0, "resize uses cached list.width instead of localStorage.getItem");
+  assert(splitPerf.listVarAfterResize.endsWith("px"), "resize preserves clamped --list width");
+  assert.equal(splitPerf.afterReset, null, "dblclick resets list.width");
+  assert.equal(splitPerf.leakedWidth, null, "orphaned pointercancel listener must not re-save list.width after reset");
 
   // 6. runs.js keeps surviving row hrefs synced when status or q filters change.
   await trackReads(page);

@@ -31,6 +31,9 @@ export const backButton = () => {
 const LIST_MIN = 220;
 const DETAIL_MIN = 360;
 
+/** Remembered list width cached in memory so resize events skip localStorage reads and JSON parsing. @type {number | null} */
+let rememberedWidth = null;
+
 /**
  * Let the edge between the panes be dragged to resize the list. The width is kept by this browser, so each device
  * has its own; a double tap on the edge returns to the stylesheet's width.
@@ -45,35 +48,69 @@ function resizable(split) {
   grip.setAttribute("aria-label", "Resize the list");
   grip.title = "Drag to resize, double tap to reset";
   list.after(grip);
-  /** @param {number | null} width */
-  const set = (width) => {
+  /** @param {number | null} width @param {number} [containerWidth] */
+  const set = (width, containerWidth = split.clientWidth) => {
     if (width === null) split.style.removeProperty("--list");
-    else split.style.setProperty("--list", `${Math.round(Math.min(Math.max(width, LIST_MIN), Math.max(LIST_MIN, split.clientWidth - DETAIL_MIN)))}px`);
+    else split.style.setProperty("--list", `${Math.round(Math.min(Math.max(width, LIST_MIN), Math.max(LIST_MIN, containerWidth - DETAIL_MIN)))}px`);
   };
-  set(recall("list.width"));
+  /** @param {number | null} width */
+  const save = (width) => {
+    rememberedWidth = width;
+    keep("list.width", width);
+  };
+  const recalled = recall("list.width");
+  rememberedWidth = typeof recalled === "number" && Number.isFinite(recalled) ? recalled : null;
+  set(rememberedWidth);
   // A width chosen on a wide window still leaves the detail its room on a narrower one.
-  addEventListener("resize", () => split.style.getPropertyValue("--list") && set(recall("list.width")));
+  addEventListener("resize", () => rememberedWidth !== null && set(rememberedWidth));
   grip.addEventListener("pointerdown", (down) => {
     down.preventDefault();
     grip.setPointerCapture(down.pointerId);
     grip.classList.add("dragging");
     // The edge keeps its place under the finger: the list grows by as far as the pointer has moved.
+    const containerWidth = split.clientWidth;
     const from = list.getBoundingClientRect().width - down.clientX;
     let moved = false;
-    const move = (/** @type {PointerEvent} */ e) => ((moved = true), set(from + e.clientX));
+    /** @type {number | null} */
+    let pending = null;
+    let frame = 0;
+    const flush = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      if (pending !== null) {
+        set(pending, containerWidth);
+        pending = null;
+      }
+    };
+    const move = (/** @type {PointerEvent} */ e) => {
+      moved = true;
+      pending = from + e.clientX;
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (pending !== null) {
+            set(pending, containerWidth);
+            pending = null;
+          }
+        });
+      }
+    };
     const up = () => {
+      flush();
       grip.classList.remove("dragging");
       grip.removeEventListener("pointermove", move);
       grip.removeEventListener("pointerup", up);
       grip.removeEventListener("pointercancel", up);
       // A tap that dragged nothing chose no width, so the stylesheet's stays in charge.
-      if (moved) keep("list.width", list.getBoundingClientRect().width);
+      if (moved) save(list.getBoundingClientRect().width);
     };
     grip.addEventListener("pointermove", move);
     grip.addEventListener("pointerup", up);
     grip.addEventListener("pointercancel", up);
   });
-  grip.addEventListener("dblclick", () => (keep("list.width", null), set(null)));
+  grip.addEventListener("dblclick", () => (save(null), set(null)));
 }
 
 /**

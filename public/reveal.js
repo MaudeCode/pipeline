@@ -19,27 +19,35 @@ const sideChoice = () => {
     return null;
   }
 };
-const placeSide = () => (document.documentElement.dataset.side = sideChoice() ?? (innerWidth <= 1100 ? "rail" : "full"));
-placeSide();
-addEventListener("resize", placeSide);
-addEventListener("DOMContentLoaded", () => {
-  const toggle = document.getElementById("side-toggle");
+/** @type {HTMLElement | null} */
+let toggle = null;
+/** @param {string} side */
+const syncToggle = (side) => {
   if (!toggle) return;
-  // The button names what pressing it does, and draws it.
-  const name = () => {
-    const rail = document.documentElement.dataset.side === "rail";
-    toggle.title = rail ? "Expand sidebar" : "Collapse sidebar";
-    toggle.setAttribute("aria-label", toggle.title);
-    toggle.setAttribute("aria-expanded", String(!rail));
-  };
-  name();
-  addEventListener("resize", name);
+  const rail = side === "rail";
+  const label = rail ? "Expand sidebar" : "Collapse sidebar";
+  const expanded = String(!rail);
+  if (toggle.title !== label) toggle.title = label;
+  if (toggle.getAttribute("aria-label") !== label) toggle.setAttribute("aria-label", label);
+  if (toggle.getAttribute("aria-expanded") !== expanded) toggle.setAttribute("aria-expanded", expanded);
+};
+const syncSide = () => {
+  const next = sideChoice() ?? (innerWidth <= 1100 ? "rail" : "full");
+  if (document.documentElement.dataset.side === next) return;
+  document.documentElement.dataset.side = next;
+  syncToggle(next);
+};
+syncSide();
+addEventListener("resize", syncSide);
+addEventListener("DOMContentLoaded", () => {
+  toggle = document.getElementById("side-toggle");
+  if (!toggle) return;
+  syncToggle(document.documentElement.dataset.side ?? "full");
   toggle.addEventListener("click", () => {
     try {
       localStorage.setItem("side", document.documentElement.dataset.side === "rail" ? "full" : "rail");
     } catch {}
-    placeSide();
-    name();
+    syncSide();
   });
 });
 

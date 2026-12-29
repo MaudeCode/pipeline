@@ -29,7 +29,9 @@ let dialogs;
 
 function watchDialogs() {
   if (dialogs) return;
-  dialogs = new MutationObserver(placeOpen);
+  dialogs = new MutationObserver((records) => {
+    if (records.some((r) => r.target instanceof HTMLDialogElement)) placeOpen();
+  });
   dialogs.observe(document.body, { subtree: true, attributeFilter: ["open"] });
 }
 
