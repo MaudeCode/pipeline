@@ -100,8 +100,9 @@ export function releaseWaits(timeoutMs = AWAIT_RUNS_MS) {
  * @param {(repository: string | null, push?: boolean) => void} options.choose
  * @param {(build: any) => void} options.renderPreflight
  * @param {(flag: any) => HTMLElement} options.flagDetail
+ * @param {() => void} [options.onCuttingChange]
  */
-export function releaseActions({ selected, view, fresh, repositories, setRepositories, choose, renderPreflight, flagDetail }) {
+export function releaseActions({ selected, view, fresh, repositories, setRepositories, choose, renderPreflight, flagDetail, onCuttingChange }) {
   const form = /** @type {HTMLFormElement} */ ($("cut-form"));
   const customTag = /** @type {HTMLInputElement} */ ($("f-tag"));
   const cutButton = /** @type {HTMLButtonElement} */ ($("cut-button"));
@@ -113,9 +114,24 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
   /** Whether the person has chosen a version themselves since the form was last reset. Until then the suggested bump is the choice. */
   let chosen = false;
 
-  /** The tag being cut right now, and post-dispatch waits scoped by repository and action kind. */
-  let cutting = "";
+  /** Active cut or rebuild tag per repository (lowercased key), and post-dispatch waits scoped by repository and action kind. @type {Map<string, string>} */
+  const cutting = new Map();
   const waits = releaseWaits();
+  /** @param {string | null | undefined} repository */
+  const cuttingKey = (repository) => repository?.toLowerCase() ?? "";
+  /** @param {string | null | undefined} [repository] */
+  const cuttingTag = (repository = selected()) => (repository ? (cutting.get(cuttingKey(repository)) ?? "") : "");
+  /** @param {string} repository */
+  const isSelected = (repository) => {
+    const current = selected();
+    return Boolean(current && sameName(current, repository));
+  };
+  /** @param {string} repository */
+  function syncCutting(repository) {
+    if (!isSelected(repository)) return;
+    syncForm();
+    onCuttingChange?.();
+  }
 
   /** @param {WaitSlot} slot @param {any} v */
   const waiting = (slot, v) => waits.pending(selected(), slot, v);
@@ -164,19 +180,22 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     $("h-suggested").textContent = suggested ? (suggested.bump ? `${BUMPS[suggested.bump]} suggested · ${suggested.reason}` : suggested.reason) : failedTag(v) ? `Retry suggested · ${v.attempt.badge.label}` : "";
     for (const code of form.querySelectorAll("code[data-tag]")) code.textContent = choices(v)[/** @type {HTMLElement} */ (code).dataset.tag ?? ""] ?? "";
     const tag = chosenTag();
-    /** @type {HTMLElement} */ (cutButton.querySelector("span")).textContent = cutting ? `Cutting ${cutting}…` : tag ? `Cut ${tag}` : "Cut release";
-    cutButton.disabled = Boolean(cutting) || !fresh() || !tag;
+    const activeCut = cuttingTag();
+    const label = /** @type {HTMLElement} */ (cutButton.querySelector("span"));
+    const nextLabel = activeCut ? `Cutting ${activeCut}…` : tag ? `Cut ${tag}` : "Cut release";
+    if (label.textContent !== nextLabel) label.textContent = nextLabel;
+    cutButton.disabled = Boolean(activeCut) || !fresh() || !tag;
     const at = v && `${v.defaultBranch} at ${v.head.sha.slice(0, 7)}`;
     $("h-cut").textContent = !v ? "" : v.mode === "dispatch" ? `Starts the release workflow on ${at}` : `Tags ${at} and starts the release workflow`;
   }
 
   /** Cut the chosen version at `at`, one of the unreleased commits; the head when none is given. @param {any} [at] */
   async function cut(at, rebuild = false) {
-    $("e-tag").textContent = "";
     const v = view();
     const tag = rebuild ? v?.rebuild?.tag : chosenTag();
     const repository = selected();
-    if (!v || !repository || cutting || !fresh()) return;
+    if (!v || !repository || cuttingTag(repository) || !fresh()) return;
+    $("e-tag").textContent = "";
     if (!tag) {
       $("e-tag").textContent = "Choose a version";
       return;
@@ -191,10 +210,10 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
       preflight.cancel();
       preview = await preflight.get(`/api/releases?${query}`);
     } catch (err) {
-      if (repository === selected()) notify(/** @type {Error} */ (err).message, true);
+      if (isSelected(repository)) notify(/** @type {Error} */ (err).message, true);
       return;
     }
-    if (!preview || repository !== selected() || cutting || !fresh() || (!rebuild && tag !== chosenTag())) return;
+    if (!preview || !isSelected(repository) || cuttingTag(repository) || !fresh() || (!rebuild && tag !== chosenTag())) return;
     const { build } = preview;
     renderPreflight(build);
     if (build?.blocked.length) return notify(build.blocked[0], true);
@@ -208,21 +227,23 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     const body = rebuild ? "Uploads a new TestFlight build and updates the release notes. The tag stays in place. Public testing is separate." : dispatch ? "Starts the release workflow. The tag is created when it succeeds." : "Starts the release workflow. The tag can't be moved afterwards.";
     const action = rebuild ? "Publish new build" : `Cut ${tag}`;
     if (!(await confirmAction({ title: rebuild ? `Publish another build of ${tag}?` : `${action}?`, facts, body, action }))) return;
-    if (repository !== selected() || cutting || !fresh()) return;
-    cutting = tag;
-    syncForm();
+    if (!isSelected(repository) || cuttingTag(repository) || !fresh()) return;
+    cutting.set(cuttingKey(repository), tag);
+    syncCutting(repository);
     try {
       const { release } = await api("POST", rebuild ? "/api/releases/rebuild" : "/api/releases", { repository, tag, sha: at.sha, expectedRevision: build?.revision });
       notify(rebuild ? `Started a new TestFlight build of ${tag} in ${repository}` : dispatch ? `Started the release of ${release.tag} in ${repository}` : `Tagged ${release.tag} in ${repository}`);
       waits.start(repository, rebuild ? "rebuild" : "cut", release.tag, rebuild ? (v.rebuild.run?.id ?? null) : v.attempt?.tag === release.tag ? v.attempt.run.id : null);
-      resetForm();
+      if (isSelected(repository)) resetForm();
     } catch (err) {
       const fields = /** @type {any} */ (err).data?.fields;
-      if (fields?.tag || fields?.sha) $("e-tag").textContent = fields.tag ?? fields.sha;
-      else notify(/** @type {Error} */ (err).message, true);
+      const fieldError = fields?.tag ?? fields?.sha;
+      if (fieldError && isSelected(repository)) $("e-tag").textContent = fieldError;
+      else notify(isSelected(repository) ? /** @type {Error} */ (err).message : `${repository}: ${fieldError ?? /** @type {Error} */ (err).message}`, true);
     } finally {
-      cutting = "";
+      cutting.delete(cuttingKey(repository));
       await refresh();
+      syncCutting(repository);
     }
   }
 
@@ -352,7 +373,7 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
 
   return {
     get cutting() {
-      return cutting;
+      return cuttingTag();
     },
     chosenTag,
     syncForm,

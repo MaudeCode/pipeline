@@ -199,6 +199,13 @@ const actions = releaseActions({
   choose: (repository, push) => split.choose(repository, push),
   renderPreflight,
   flagDetail,
+  onCuttingChange: () => {
+    const repository = split.selected;
+    if (!repository) return;
+    const v = view(repository);
+    renderFacts(repository, v, read.get(repository)?.error);
+    renderCommits(repository, v);
+  },
 });
 
 /** @param {any} v */
@@ -277,6 +284,88 @@ function renderBuilds(v) {
   });
 }
 
+/** @param {string} repository @param {any} v @param {string | undefined} error */
+function renderFacts(repository, v, error) {
+  const waitingRelease = actions.waiting("release", v);
+  const waitingPublic = actions.waiting("public", v);
+  show($("d-facts"), [repository, Boolean(v), error, releaseStatus(v), v?.attempt?.run.id ?? v?.runs[0]?.id, v?.patch, v?.next?.patch, v?.head, v?.defaultBranch, v?.public, v?.rebuild, actions.cutting, fresh(), waitingRelease, waitingPublic], () => {
+    if (!v && error) return [];
+    const { facts, fact } = factList();
+    if (!v) {
+      facts.ariaBusy = "true";
+      for (const term of ["Release run", "Automatic patch", "Head"]) fact(term, [bone("w2")]);
+      return [facts];
+    }
+    // How the latest release went, or a tag-last version on its way or failed; the badge opens that run.
+    const run = v.attempt?.run ?? v.runs[0];
+    fact("Release run", [run ? runBadge(repository, run.id, releaseStatus(v)) : "—"]);
+    const patch = !v.patch ? "Off" : v.patch.dueAt ? [el("code", v.next.patch), " ", relativeEl(v.patch.dueAt, true)] : `After ${plural(v.patch.afterDays, "day")}, from the first release`;
+    fact("Automatic patch", [patch].flat(), v.patch ? "" : "muted");
+    if (v.rebuild && v.latest) {
+      const parts = /** @type {(Node | string)[]} */ ([el("code", v.rebuild.tag)]);
+      const build = v.rebuild.run;
+      if (build) parts.push(" ", runBadge(repository, build.id, build.badge));
+      if (v.rebuild.available && !waitingRelease) {
+        const publish = button("Publish new build", "refresh-cw", () => actions.cut(undefined, true), "quiet");
+        publish.disabled = Boolean(actions.cutting) || !fresh();
+        parts.push(" ", publish);
+      }
+      fact("TestFlight build", parts);
+    }
+    if (v.public && v.latest) {
+      // GitHub reports submission runs. Only Apple knows whether external testers have access.
+      const tag = publicTag(v);
+      const submission = promotion(v);
+      if (waitingPublic) {
+        fact("Submission run", [waitMessage(waitingPublic)], "muted");
+      } else {
+        if (submission) fact("Submission run", [el("code", tag), " ", runBadge(repository, submission.run.id, submission.run.badge)]);
+        if (!submission?.run.active && !v.rebuild?.run?.active && !waitingRelease) {
+          const submit = button(`${submission ? "Resubmit" : "Submit"} ${tag} for review`, null, () => actions.makePublic(repository, tag), "submit-build");
+          submit.disabled = !fresh();
+          fact("Public testing", [submit]);
+        }
+      }
+    }
+    fact(`Head of ${v.defaultBranch}`, [v.head.url ? externalLink(v.head.url, v.head.sha.slice(0, 7)) : el("code", v.head.sha.slice(0, 7)), ...(v.head.committedAt ? [" · ", relativeEl(v.head.committedAt)] : [])]);
+    return [facts];
+  });
+}
+
+/** @param {string} repository @param {any} v */
+function renderCommits(repository, v) {
+  show($("d-commits"), [repository, v?.commits, v?.unreleased, v?.compareUrl, v?.latest, v?.head, v?.mode, actions.cutting, fresh()], () => {
+    if (!v) return [...block("Unreleased").children, skeletonList("rows", 3)];
+    const rows = el("ol", undefined, "rows");
+    // With no release yet there is nothing to compare with, so the head stands for what a first release would hold.
+    const commits = v.latest ? v.commits : [{ ...v.head, author: null }];
+    rows.append(
+      ...commits.map((/** @type {any} */ c) => {
+        const li = el("li");
+        const aside = el("span");
+        aside.append(c.url ? externalLink(c.url, c.sha.slice(0, 7)) : el("code", c.sha.slice(0, 7)), ...(c.committedAt ? [" · ", relativeEl(c.committedAt)] : []));
+        // Tag last, a release stays on the commit it was started for, so any unreleased commit can be the one.
+        if (v.mode === "dispatch") {
+          const release = button(`Release ${c.sha.slice(0, 7)}`, "tag", () => actions.cut(c), "quiet");
+          // Like the main button: nothing is released from a view this visit has not had from the server.
+          release.disabled = Boolean(actions.cutting) || !fresh();
+          aside.append(release);
+        }
+        li.append(el("span", c.message, "label"), aside);
+        return li;
+      }),
+    );
+    const more = v.unreleased - v.commits.length;
+    const aside = v.latest && v.unreleased ? externalLink(v.compareUrl, "Compare on GitHub") : undefined;
+    const title = v.latest ? (v.unreleased ? `Unreleased · ${v.unreleased}` : "Unreleased") : `Head of ${v.defaultBranch}`;
+    return [
+      ...block(title, aside).children,
+      ...(commits.length ? [rows] : [el("p", v.unreleased ? "Too many commits to list here." : `Nothing since ${v.latest.tag}`, "muted small")]),
+      ...(v.latest && more > 0 && commits.length ? [el("p", `and ${plural(more, "older commit")}`, "muted small")] : []),
+    ];
+  });
+}
+
 function renderDetail() {
   const repository = split.selected;
   $("detail").className = repository ? "detail-pane" : "detail-pane idle";
@@ -315,49 +404,7 @@ function renderDetail() {
   });
 
   const waitingRelease = actions.waiting("release", v);
-  const waitingPublic = actions.waiting("public", v);
-  show($("d-facts"), [repository, Boolean(v), error, releaseStatus(v), v?.attempt?.run.id ?? v?.runs[0]?.id, v?.patch, v?.next?.patch, v?.head, v?.defaultBranch, v?.public, v?.rebuild, fresh(), waitingRelease, waitingPublic], () => {
-    if (!v && error) return [];
-    const { facts, fact } = factList();
-    if (!v) {
-      facts.ariaBusy = "true";
-      for (const term of ["Release run", "Automatic patch", "Head"]) fact(term, [bone("w2")]);
-      return [facts];
-    }
-    // How the latest release went, or a tag-last version on its way or failed; the badge opens that run.
-    const run = v.attempt?.run ?? v.runs[0];
-    fact("Release run", [run ? runBadge(repository, run.id, releaseStatus(v)) : "—"]);
-    const patch = !v.patch ? "Off" : v.patch.dueAt ? [el("code", v.next.patch), " ", relativeEl(v.patch.dueAt, true)] : `After ${plural(v.patch.afterDays, "day")}, from the first release`;
-    fact("Automatic patch", [patch].flat(), v.patch ? "" : "muted");
-    if (v.rebuild && v.latest) {
-      const parts = /** @type {(Node | string)[]} */ ([el("code", v.rebuild.tag)]);
-      const build = v.rebuild.run;
-      if (build) parts.push(" ", runBadge(repository, build.id, build.badge));
-      if (v.rebuild.available && !waitingRelease) {
-        const publish = button("Publish new build", "refresh-cw", () => actions.cut(undefined, true), "quiet");
-        publish.disabled = !fresh();
-        parts.push(" ", publish);
-      }
-      fact("TestFlight build", parts);
-    }
-    if (v.public && v.latest) {
-      // GitHub reports submission runs. Only Apple knows whether external testers have access.
-      const tag = publicTag(v);
-      const submission = promotion(v);
-      if (waitingPublic) {
-        fact("Submission run", [waitMessage(waitingPublic)], "muted");
-      } else {
-        if (submission) fact("Submission run", [el("code", tag), " ", runBadge(repository, submission.run.id, submission.run.badge)]);
-        if (!submission?.run.active && !v.rebuild?.run?.active && !waitingRelease) {
-          const submit = button(`${submission ? "Resubmit" : "Submit"} ${tag} for review`, null, () => actions.makePublic(repository, tag), "submit-build");
-          submit.disabled = !fresh();
-          fact("Public testing", [submit]);
-        }
-      }
-    }
-    fact(`Head of ${v.defaultBranch}`, [v.head.url ? externalLink(v.head.url, v.head.sha.slice(0, 7)) : el("code", v.head.sha.slice(0, 7)), ...(v.head.committedAt ? [" · ", relativeEl(v.head.committedAt)] : [])]);
-    return [facts];
-  });
+  renderFacts(repository, v, error);
 
   renderBuilds(v);
   renderPreflight(fresh() ? v.build : null);
@@ -386,36 +433,7 @@ function renderDetail() {
     return [...block("Deployment").children, facts, ...(list.childElementCount ? [list] : [])];
   });
 
-  show($("d-commits"), [repository, v?.commits, v?.unreleased, v?.compareUrl, v?.latest, v?.head, v?.mode, actions.cutting, fresh()], () => {
-    if (!v) return [...block("Unreleased").children, skeletonList("rows", 3)];
-    const rows = el("ol", undefined, "rows");
-    // With no release yet there is nothing to compare with, so the head stands for what a first release would hold.
-    const commits = v.latest ? v.commits : [{ ...v.head, author: null }];
-    rows.append(
-      ...commits.map((/** @type {any} */ c) => {
-        const li = el("li");
-        const aside = el("span");
-        aside.append(c.url ? externalLink(c.url, c.sha.slice(0, 7)) : el("code", c.sha.slice(0, 7)), ...(c.committedAt ? [" · ", relativeEl(c.committedAt)] : []));
-        // Tag last, a release stays on the commit it was started for, so any unreleased commit can be the one.
-        if (v.mode === "dispatch") {
-          const release = button(`Release ${c.sha.slice(0, 7)}`, "tag", () => actions.cut(c), "quiet");
-          // Like the main button: nothing is released from a view this visit has not had from the server.
-          release.disabled = Boolean(actions.cutting) || !fresh();
-          aside.append(release);
-        }
-        li.append(el("span", c.message, "label"), aside);
-        return li;
-      }),
-    );
-    const more = v.unreleased - v.commits.length;
-    const aside = v.latest && v.unreleased ? externalLink(v.compareUrl, "Compare on GitHub") : undefined;
-    const title = v.latest ? (v.unreleased ? `Unreleased · ${v.unreleased}` : "Unreleased") : `Head of ${v.defaultBranch}`;
-    return [
-      ...block(title, aside).children,
-      ...(commits.length ? [rows] : [el("p", v.unreleased ? "Too many commits to list here." : `Nothing since ${v.latest.tag}`, "muted small")]),
-      ...(v.latest && more > 0 && commits.length ? [el("p", `and ${plural(more, "older commit")}`, "muted small")] : []),
-    ];
-  });
+  renderCommits(repository, v);
 
   actions.syncForm();
 

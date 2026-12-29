@@ -118,5 +118,112 @@ export async function checkReleaseFlows({ engine, origin, out, page, h, webhookS
     await poll();
     await deployment.getByRole("button", { name }).and(page.locator(":enabled")).waitFor({ timeout: 25_000 });
   }
+  // Switching repositories while a cut is in flight keeps the other repository's controls, form, errors, and polling
+  // isolated, while returning to the cut repository keeps its in-flight state and post-cut run wait.
+  const holdCut = async () => {
+    const captured = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
+    const gate = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
+    const continued = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
+    let held = false;
+    /** @param {import("playwright-core").Route} route */
+    const handler = async (route) => {
+      if (held || route.request().method() !== "POST") return route.continue();
+      held = true;
+      captured.resolve(route);
+      await gate.promise;
+      await route.continue().catch(() => {});
+      continued.resolve();
+    };
+    await page.route("**/api/releases", handler);
+    return {
+      started: captured.promise,
+      release: async () => {
+        gate.resolve();
+        if (held) await continued.promise;
+        await page.unroute("**/api/releases", handler);
+      },
+    };
+  };
+
+  // A field error settling after switching away must not lock B, reset B's choice, or write into B's #e-tag.
+  h.fake.commit("example-org/api", "fix: next patch");
+  await page.goto(origin + "/releases?repository=example-org/api");
+  await page.locator("#cut-button:not([disabled])", { hasText: "Cut v1.5.1" }).waitFor();
+  await page.locator("#f-tag").fill("v1.0.0");
+  await page.locator("#cut-button:not([disabled])", { hasText: "Cut v1.0.0" }).click();
+  await page.locator("#ask .dialog-head h2", { hasText: "Cut v1.0.0?" }).waitFor();
+  const invalidCut = await holdCut();
+  try {
+    await page.locator("#ask-submit", { hasText: "Cut v1.0.0" }).click();
+    await invalidCut.started;
+    assert.equal(await page.locator("#cut-button").textContent(), "Cutting v1.0.0…", `${engine}: A shows its own in-flight cut`);
+    assert.equal(await page.locator("#cut-button").isDisabled(), true, `${engine}: A disables its cut button while in flight`);
+    await page.locator("#release-list a", { hasText: "cli" }).click();
+    await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor();
+    await readsFinished(page);
+    assert.equal(await page.locator("#cut-button").textContent(), "Cut v0.5.0", `${engine}: switching away while A is cutting leaves B's cut button unaffected`);
+    assert.equal(await page.locator("#cut-button").isDisabled(), false, `${engine}: B's cut button stays enabled while A is cutting`);
+    assert.equal(await page.locator("#d-commits button").first().isDisabled(), false, `${engine}: B's per-commit release buttons stay enabled while A is cutting`);
+    await page.locator(".versions label", { hasText: "Major" }).click();
+    assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.0.0", `${engine}: user picks Major on B while A is cutting`);
+  } finally {
+    await invalidCut.release();
+  }
+  await page.locator("#status", { hasText: "example-org/api: Choose a version after v1.5.0" }).waitFor();
+  await readsFinished(page);
+  assert.equal(await page.locator("#e-tag").textContent(), "", `${engine}: A's field error does not write into B's #e-tag`);
+  assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.0.0", `${engine}: A's failed cut does not reset B's form`);
+
+  // A successful cut settling after switching away must not reset B's form or show A's wait / 10-second polling on B,
+  // and returning to A within AWAIT_RUNS_MS still shows A's wait and follows until its run appears.
+  await page.locator("#release-list a", { hasText: "api" }).click();
+  await page.locator("#cut-button:not([disabled])", { hasText: "Cut v1.5.1" }).waitFor();
+  await page.locator("#cut-button:not([disabled])").click();
+  await page.locator("#ask .dialog-head h2", { hasText: "Cut v1.5.1?" }).waitFor();
+  const liveCut = await holdCut();
+  try {
+    await page.locator("#ask-submit", { hasText: "Cut v1.5.1" }).click();
+    await liveCut.started;
+    await page.locator("#release-list a", { hasText: "cli" }).click();
+    await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor();
+    await readsFinished(page);
+    assert.equal(await page.locator("#cut-button").isDisabled(), false, `${engine}: B stays cuttable while A's release POST is in flight`);
+    await page.locator("#release-list a", { hasText: "api" }).click();
+    await page.locator("#cut-button", { hasText: "Cutting v1.5.1…" }).waitFor();
+    assert.equal(await page.locator("#cut-button").isDisabled(), true, `${engine}: returning to A while its cut is in flight still shows its cutting state`);
+    await page.locator("#release-list a", { hasText: "cli" }).click();
+    await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor();
+    await readsFinished(page);
+    await page.locator(".versions label", { hasText: "Major" }).click();
+    assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.0.0");
+  } finally {
+    await liveCut.release();
+  }
+  await page.locator("#status", { hasText: "Tagged v1.5.1 in example-org/api" }).waitFor();
+  await readsFinished(page);
+  assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.0.0", `${engine}: A's settled cut does not reset B's chosen version`);
+  assert.equal(await page.locator("#d-runs h3").textContent(), "v0.5.0 failed", `${engine}: B keeps its own runs block instead of showing A's wait`);
+  assert.equal(await page.locator("#d-runs", { hasText: "Waiting for GitHub" }).count(), 0, `${engine}: B does not show A's waiting message`);
+  let pollsOnB = 0;
+  /** @param {import("playwright-core").Request} req */
+  const countPoll = (req) => {
+    if (req.method() === "GET" && new URL(req.url()).pathname === "/api/releases") pollsOnB++;
+  };
+  page.on("request", countPoll);
+  try {
+    // Advance only the browser clock past FOLLOW_MS (10 s) so FakeGitHub's tag/run lag stays active for the return check.
+    await page.clock.fastForward(15_000);
+    await readsFinished(page);
+  } finally {
+    page.off("request", countPoll);
+  }
+  assert.equal(pollsOnB, 0, `${engine}: A's awaited cut does not start 10-second polling while B is selected`);
+  await page.locator("#release-list a", { hasText: "api" }).click();
+  await page.locator("#d-runs p", { hasText: "Waiting for GitHub to start v1.5.1's runs…" }).waitFor();
+  await readsFinished(page);
+  assert.equal(await page.locator("#d-runs p").textContent(), "Waiting for GitHub to start v1.5.1's runs…", `${engine}: returning to A still shows its wait after refreshing`);
+  await poll();
+  await page.locator("#d-runs h3", { hasText: "Runs for v1.5.1" }).waitFor();
+  await page.locator("#d-runs a", { hasText: "v1.5.1" }).waitFor({ timeout: 25_000 });
   console.log(`${engine}: a repository is added, a release is cut from the page and its run is followed, and a failed tag-last version is started again`);
 }
