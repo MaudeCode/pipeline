@@ -85,6 +85,17 @@ test("runs of every workflow and event are listed newest first, and filter by wo
   expect(await ids("&branch=v1.2.0&event=push")).toEqual([release.id]);
   expect(await ids("&workflow=ci.yml&event=push")).toEqual([ci.id]);
   expect(await ids("&limit=1")).toHaveLength(1);
+
+  // Invalid workflow filters (including path traversal segments) are rejected before reaching GitHub.
+  const before = h.fake.requests.length;
+  for (const bad of ["..", ".", "../runs", "ci.yml/other", "not-a-workflow"]) {
+    const rejected = await runs(`&workflow=${encodeURIComponent(bad)}`);
+    expect([bad, rejected.status]).toEqual([bad, 400]);
+    expect(rejected.body.fields?.workflow).toBeTruthy();
+  }
+  expect(h.fake.requests).toHaveLength(before);
+  // Numeric workflow IDs remain valid.
+  expect((await runs("&workflow=12345")).status).toBe(200);
 });
 
 test("a run shows its jobs and steps, and a finished job's log is read through GitHub's redirect without the token", async () => {
@@ -128,6 +139,23 @@ test("a run shows its jobs and steps, and a finished job's log is read through G
 
   expect((await h.call("GET", `/api/runs/424242?repository=${REPOS[0]}`)).status).toBe(404);
   expect((await h.call("GET", `/api/jobs/424241/log?repository=${REPOS[0]}`)).status).toBe(404);
+});
+
+test("job log download refuses non-loopback HTTP redirects and never follows downstream redirects", async () => {
+  h = await harness();
+  const run = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.t });
+  const jobId = run.id * 10 + 1;
+
+  // A downstream 302 from log storage is not followed (redirect: "manual").
+  h.fake.jobLogLocations.set(jobId, `${h.fake.url}/_logs-hop/${jobId}`);
+  const hop = await h.call("GET", `/api/jobs/${jobId}/log?repository=${REPOS[0]}`);
+  expect(hop.status).toBe(502);
+  expect(h.fake.requests).not.toContain(`GET /_logs/${jobId}`);
+
+  // Non-loopback plain HTTP redirect is refused even when apiUrl is loopback.
+  h.fake.jobLogLocations.set(jobId, "http://169.254.169.254/latest/meta-data");
+  const blocked = await h.call("GET", `/api/jobs/${jobId}/log?repository=${REPOS[0]}`);
+  expect(blocked.status).toBe(502);
 });
 
 test("API tokens need the runs permission and stay inside their repositories", async () => {

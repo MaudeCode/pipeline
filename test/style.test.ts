@@ -153,3 +153,37 @@ test("button() sets aria-busy while its async action runs and clears it on settl
   expect(b.disabled).toBe(false);
   expect(b.getAttribute("aria-busy")).toBeNull();
 });
+
+test("externalLink() assigns href only for http and https URLs", async () => {
+  const fakeDocument = Object.assign(new EventTarget(), {
+    createElement: (tag: string) => ({ tagName: tag, textContent: "", className: "", href: "", target: "", rel: "" }),
+  });
+  using _globals = browserGlobals(fakeDocument, { location: { origin: "https://pipeline.example" } });
+  const { externalLink } = await import("../public/ui/elements.js");
+
+  for (const [input, expected] of [
+    ["https://github.com/org/repo", "https://github.com/org/repo"],
+    ["http://localhost:8080/org/repo", "http://localhost:8080/org/repo"],
+  ] as const) {
+    const a = externalLink(input, "Open") as unknown as { href: string; target: string; rel: string };
+    expect(a.href).toBe(expected);
+    expect(a.target).toBe("_blank");
+    expect(a.rel).toBe("noopener noreferrer");
+  }
+
+  for (const rejected of [
+    "javascript:alert(1)",
+    "JAVASCRIPT:alert(1)",
+    "  java\tscript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "vbscript:msgbox(1)",
+    "blob:https://pipeline.example/123",
+    "http://[invalid",
+    "",
+  ]) {
+    const a = externalLink(rejected, "Open") as unknown as { href: string; target: string; rel: string };
+    expect(a.href, rejected).toBe("");
+    expect(a.target).toBe("_blank");
+    expect(a.rel).toBe("noopener noreferrer");
+  }
+});

@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeRun, type FakeWorkflow } from "../src/fake-github";
 import { deliver as sendDelivery, deliverBody, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
@@ -292,6 +293,44 @@ test.each([
   h = await harness();
   const { secret } = (await h.call("POST", "/api/webhook")).body;
   expect((await deliverBody(h, secret, "ping", body)).status).toBe(status);
+});
+
+test("webhook verifies raw bytes for size and HMAC regardless of Content-Length and never logs unbounded delivery headers", async () => {
+  h = await harness();
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+
+  // Oversized body without Content-Length (and with understated Content-Length) returns 413.
+  const oversize = new Uint8Array(1024 * 1024 + 1).fill(0x20);
+  const oversizeSig = `sha256=${createHmac("sha256", secret).update(oversize).digest("hex")}`;
+  for (const extra of [{}, { "content-length": "10" }] as Record<string, string>[]) {
+    const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/webhooks/github`, {
+      method: "POST",
+      body: oversize,
+      headers: { "content-type": "application/json", "x-github-event": "ping", "x-hub-signature-256": oversizeSig, ...extra },
+    }));
+    expect(res.status).toBe(413);
+  }
+
+  // Raw non-UTF-8 bytes signed with valid HMAC pass signature check and fail UTF-8/JSON decoding with 400 (not 401).
+  const rawBytes = new Uint8Array([0x7b, 0xff, 0x7d]);
+  const rawSig = `sha256=${createHmac("sha256", secret).update(rawBytes).digest("hex")}`;
+  const rawRes = await h.app.fetch(new Request(`${TEST_ORIGIN}/webhooks/github`, {
+    method: "POST",
+    body: rawBytes,
+    headers: { "content-type": "application/json", "x-github-event": "ping", "x-hub-signature-256": rawSig },
+  }));
+  expect(rawRes.status).toBe(400);
+
+  // Oversized x-github-delivery on 401 is not logged unboundedly.
+  const hugeDelivery = "d".repeat(500);
+  const beforeLogs = h.logs.length;
+  const badRes = await h.app.fetch(new Request(`${TEST_ORIGIN}/webhooks/github`, {
+    method: "POST",
+    body: "{}",
+    headers: { "content-type": "application/json", "x-github-event": "ping", "x-github-delivery": hugeDelivery, "x-hub-signature-256": "sha256=bad" },
+  }));
+  expect(badRes.status).toBe(401);
+  for (const line of h.logs.slice(beforeLogs)) expect(line).not.toContain("d".repeat(101));
 });
 
 test("a delivery is refused with no secret, a wrong signature, or the secret a new one replaced", async () => {

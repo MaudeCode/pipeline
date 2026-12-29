@@ -99,7 +99,7 @@ Every secret can be given directly or as `<NAME>_FILE` pointing at a file.
 | `APPLE_ACCOUNTS` / `_FILE` | unset | Private JSON map of team API keys for those observers. |
 | `TAG_SIGNING_KEY` / `_FILE` | unset | OpenSSH ed25519 private key, without a passphrase, that signs the release tags Pipeline cuts. Unset, tags are unsigned. See [Signed release tags](#signed-release-tags). |
 | `TAG_SIGNER_NAME` / `TAG_SIGNER_EMAIL` | — | The tagger written into signed tags. Required with `TAG_SIGNING_KEY`. |
-| `GITHUB_API_URL` | `https://api.github.com` | API base, for GitHub Enterprise Server. |
+| `GITHUB_API_URL` | `https://api.github.com` | API base, for GitHub Enterprise Server. Must be HTTPS (or loopback HTTP; `http://host.docker.internal` is also allowed when `COOKIE_SECURE=false`). |
 | `DATA_DIR` | `./data` (`/data` in the image) | Directory holding `scheduler.sqlite`. Not used with `DATABASE_URL`. |
 | `DATABASE_URL` / `_FILE` | unset | A `postgres://` URL. Set, everything is kept in that [Postgres](#postgres) database and none of it in `DATA_DIR`. |
 | `PIPELINE_VERSION` | `0.0.0-dev` | Version shown in the UI and reported by `/readyz`, `GET /api/meta` and MCP. The image sets it from the `VERSION` build argument. |

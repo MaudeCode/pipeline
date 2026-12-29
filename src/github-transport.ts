@@ -90,6 +90,72 @@ function nextPage(link: string | null, apiUrl: string): string | null {
   return new URL(next).origin === new URL(apiUrl).origin ? next : null;
 }
 
+function isLoopbackHost(host: string): boolean {
+  return host === "localhost" || host === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+function isPrivateIp4(a: number, b: number): boolean {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+function isPrivateOrLoopbackHost(host: string): boolean {
+  if (isLoopbackHost(host) || host.endsWith(".localhost")) return true;
+  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    const [a, b] = host.split(".").map(Number) as [number, number];
+    return isPrivateIp4(a, b);
+  }
+  if (host.startsWith("[") && host.endsWith("]")) {
+    const ip6 = host.slice(1, -1);
+    if (ip6 === "::" || ip6 === "::1" || /^fe[89ab][0-9a-f]:/.test(ip6) || /^f[cd][0-9a-f]{2}:/.test(ip6)) return true;
+    if (ip6.startsWith("::ffff:")) {
+      const mapped = ip6.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+      if (!mapped) return true;
+      const hi = Number.parseInt(mapped[1]!, 16);
+      return isPrivateIp4(hi >> 8, hi & 0xff);
+    }
+    if (/^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(ip6)) return true;
+  }
+  return false;
+}
+
+/** Validate a job-log redirect target before fetching it without authentication. */
+function validatedLogRedirect(location: string, apiUrl: string): URL {
+  let target: URL;
+  let api: URL;
+  try {
+    api = new URL(apiUrl);
+    target = new URL(location, api);
+  } catch {
+    throw new GitHubError("Refused invalid job log redirect URL", null);
+  }
+  const apiHost = api.hostname.toLowerCase().replace(/\.+$/, "");
+  const host = target.hostname.toLowerCase().replace(/\.+$/, "");
+  if (isLoopbackHost(apiHost)) {
+    if (target.protocol === "https:" || (target.protocol === "http:" && isLoopbackHost(host))) return target;
+    throw new GitHubError("Refused job log redirect URL", null);
+  }
+  if (target.protocol !== "https:" || isPrivateOrLoopbackHost(host)) {
+    throw new GitHubError("Refused job log redirect URL", null);
+  }
+  if (
+    api.origin === "https://api.github.com" &&
+    host !== "api.github.com" &&
+    !host.endsWith(".blob.core.windows.net") &&
+    !host.endsWith(".githubusercontent.com")
+  ) {
+    throw new GitHubError("Refused job log redirect URL", null);
+  }
+  return target;
+}
+
 export async function errorMessage(res: Response): Promise<string> {
   const text = await res.text().catch(() => "");
   try {
@@ -159,8 +225,9 @@ export class GitHubTransport {
   }
 
   /** Fetch an unauthenticated external URL (such as a short-lived job log redirect) under the transport deadline. */
-  fetchExternal(url: string): Promise<Response> {
-    return fetch(url, { signal: this.deadline() });
+  fetchExternal(location: string): Promise<Response> {
+    const url = validatedLogRedirect(location, this.opts.apiUrl);
+    return fetch(url.href, { signal: this.deadline(), redirect: "manual" });
   }
 
   /** Count every request `work` starts, and those it leads to, as made for `cause`. A shared read stays with who started it. */
