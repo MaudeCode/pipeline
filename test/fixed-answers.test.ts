@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
-import { DEPLOY_STAGING, PROMOTE_PRODUCTION } from "../src/fake-github";
-import { MINUTE, REPOS, deliver, harness, requestsDuring, type Harness } from "./harness";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE } from "../src/fake-github";
+import { MINUTE, REPOS, deliver, harness, requestsDuring, within, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -130,4 +130,66 @@ test("without a delivery a new repository appears after an hour, or at once when
   h.fake.install(named);
   expect((await h.call("POST", "/api/release-repositories", { repository: named })).status).toBe(201);
   expect(await installed()).toContain(named);
+});
+
+test("deploymentView and deploy write each fixed_answers deployment row at most once", async () => {
+  h = await harness();
+  h.fake.setWorkflows(repository, [TAG_LAST_RELEASE, DEPLOY_STAGING, PROMOTE_PRODUCTION]);
+  tagHead();
+  h.clock.advance(MINUTE);
+  const sha = h.fake.commit(repository, "feat: deployable change");
+  h.fake.ranCi(repository, sha);
+  const staging = deployed("deploy-staging.yml", sha);
+  const prod = deployed("promote-production.yml", sha);
+  await list();
+
+  const fixedAnswerSpy = spyOn(h.app.store, "fixedAnswer");
+  const keepFixedSpy = spyOn(h.app.store, "keepFixed");
+  try {
+    const body = await release();
+    expect(body.deployment).toMatchObject({ staging: { deployedSha: sha }, production: { deployedSha: sha } });
+
+    const deploymentReads = fixedAnswerSpy.mock.calls.filter(([, kind]) => kind === "deployment").map(([, , , key]) => key).sort();
+    const deploymentWrites = keepFixedSpy.mock.calls.filter(([, kind]) => kind === "deployment").map(([, , , key]) => key).sort();
+    expect(deploymentReads).toEqual([`${staging.id}.1`, `${prod.id}.1`].sort());
+    expect(deploymentWrites).toEqual([`${staging.id}.1`, `${prod.id}.1`].sort());
+
+    // deploy() promoting to production without an explicit sha must also check the staging run once.
+    fixedAnswerSpy.mockClear();
+    keepFixedSpy.mockClear();
+    h.clock.advance(MINUTE);
+    const nextSha = h.fake.commit(repository, "feat: next change");
+    h.fake.ranCi(repository, nextSha);
+    const nextStaging = deployed("deploy-staging.yml", nextSha);
+    const promoted = await h.call("POST", "/api/releases/promote", { repository });
+    expect(promoted.status).toBe(202);
+    const promoteReads = fixedAnswerSpy.mock.calls.filter(([, kind]) => kind === "deployment").map(([, , , key]) => key);
+    const promoteWrites = keepFixedSpy.mock.calls.filter(([, kind]) => kind === "deployment").map(([, , , key]) => key);
+    expect(promoteReads).toEqual([`${nextStaging.id}.1`]);
+    expect(promoteWrites).toEqual([`${nextStaging.id}.1`]);
+  } finally {
+    fixedAnswerSpy.mockRestore();
+    keepFixedSpy.mockRestore();
+  }
+});
+
+test("readRelease starts deploymentView before releaseRuns finishes", async () => {
+  h = await harness();
+  h.fake.setWorkflows(repository, [TAG_LAST_RELEASE, DEPLOY_STAGING, PROMOTE_PRODUCTION]);
+  tagHead();
+  h.clock.advance(MINUTE);
+  const sha = h.fake.commit(repository, "feat: deployable change");
+  const staging = deployed("deploy-staging.yml", sha);
+  await list();
+
+  const releaseRunsHold = h.fake.holdNext(`/repos/${repository}/actions/workflows/release.yml/runs`);
+  const stagingJobsHold = h.fake.holdNext(`/repos/${repository}/actions/runs/${staging.id}/jobs`);
+  const reading = release();
+  try {
+    await within(Promise.all([releaseRunsHold.captured, stagingJobsHold.captured]), "deploymentView jobs read to start while releaseRuns is still held", 1_000);
+  } finally {
+    releaseRunsHold.release();
+    stagingJobsHold.release();
+    await reading;
+  }
 });

@@ -1,10 +1,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { ConfigError, loadConfig, normalizeBaseUrl } from "../src/config";
-import { FakeGitHub } from "../src/fake-github";
+import { FakeGitHub, deferredGate } from "../src/fake-github";
 import { GitHubClient, orNotFound } from "../src/github";
 import { GitHubError, GitHubTransport } from "../src/github-transport";
 import { Logger } from "../src/log";
-import { Clock, MINUTE, REPOS, deliver, harness, requestsDuring, tickAndDrain, type Harness } from "./harness";
+import { Clock, MINUTE, REPOS, deliver, harness, requestsDuring, tickAndDrain, within, type Harness } from "./harness";
 
 let h: Harness;
 let fake: FakeGitHub | undefined;
@@ -536,4 +536,140 @@ test("normalizeBaseUrl validates HTTPS or loopback URLs, strips trailing slashes
   });
   expect(oidcConfig.oidc?.issuer.href).toBe("https://sso.example.com/realm/");
   expect(oidcConfig.oidc?.publicUrl).toBe("https://pipeline.example.com/app");
+});
+
+test("slow onWrite and onLimit callbacks release the GitHub concurrency slot before awaiting", async () => {
+  const other = "other-org/tools";
+  const clock = new Clock("2026-11-02T12:00:00Z");
+  const server = (fake = FakeGitHub.start([REPOS[0], other], clock.now));
+  let writeGate: ReturnType<typeof deferredGate> | undefined;
+  let limitGate: ReturnType<typeof deferredGate> | undefined;
+  const github = new GitHubClient({
+    apiUrl: server.url,
+    appId: server.appId,
+    privateKey: server.privateKeyPem,
+    tagSigner: null,
+    async onWrite() {
+      if (!writeGate) return;
+      writeGate.enter();
+      await writeGate.resume;
+    },
+    async onLimit() {
+      if (!limitGate) return;
+      limitGate.enter();
+      await limitGate.resume;
+    },
+    timeoutMs: 10_000,
+    deadline: clock.deadline,
+    now: clock.now,
+    log: new Logger(() => {}, clock.now),
+  });
+
+  const heldRuns = Array.from({ length: 7 }, () =>
+    server.addRun({ repository: other, workflow: "ci.yml", ref: "main", status: "completed", conclusion: "success", createdAt: 0 }).id,
+  );
+  const probeRun = server.addRun({ repository: other, workflow: "ci.yml", ref: "main", status: "completed", conclusion: "success", createdAt: 0 }).id;
+
+  // Prime installation discovery and read tokens before saturating the 8-slot pool.
+  await github.getRun(other, probeRun);
+
+  async function withSevenSlotsHeld(run: () => Promise<void>) {
+    const holds = heldRuns.map((id) => server.holdNext(`/repos/${other}/actions/runs/${id}`));
+    const pending = heldRuns.map((id) => github.getRun(other, id));
+    try {
+      await within(Promise.all(holds.map((h) => h.captured)), "7 GET slots to fill");
+      await run();
+    } finally {
+      for (const h of holds) h.release();
+      await Promise.all(pending);
+    }
+  }
+
+  // Case 1: slow onWrite must not hold a concurrency slot.
+  await withSevenSlotsHeld(async () => {
+    writeGate = deferredGate();
+    const tagging = github.createTag(REPOS[0], "v1.0.0", server.head(REPOS[0]).sha, "release");
+    let probe: Promise<unknown> | undefined;
+    try {
+      await within(writeGate.captured, "onWrite to enter");
+      probe = github.getRun(other, probeRun);
+      await within(probe, "probe GET to bypass held onWrite slot", 1_000);
+    } finally {
+      writeGate.release();
+      writeGate = undefined;
+      await Promise.allSettled([tagging, probe]);
+    }
+    expect(await tagging).toBe("created");
+  });
+
+  // Case 2: slow onLimit must not hold a concurrency slot.
+  await withSevenSlotsHeld(async () => {
+    limitGate = deferredGate();
+    server.faults.dispatch.push({ kind: "status", status: 429, headers: { "retry-after": "60" }, body: { message: "API rate limit exceeded" } });
+    const limited = github.dispatch({ repository: REPOS[0], workflow: "nightly.yml", ref: "main", inputs: {} });
+    let probe: Promise<unknown> | undefined;
+    try {
+      await within(limitGate.captured, "onLimit to enter");
+      probe = github.getRun(other, probeRun);
+      await within(probe, "probe GET to bypass held onLimit slot", 1_000);
+    } finally {
+      limitGate.release();
+      limitGate = undefined;
+      await Promise.allSettled([limited, probe]);
+    }
+    expect((await limited).state).toBe("rate_limited");
+  });
+});
+
+test("onWrite fires only on succeeded or ambiguous repository POSTs, never on 4xx refusals, rate limits, or POST /git/tags", async () => {
+  const clock = new Clock("2026-11-02T12:00:00Z");
+  const server = (fake = FakeGitHub.start([REPOS[0]], clock.now));
+  const writes: string[] = [];
+  const github = new GitHubClient({
+    apiUrl: server.url,
+    appId: server.appId,
+    privateKey: server.privateKeyPem,
+    tagSigner: null,
+    async onWrite(repository) {
+      writes.push(repository);
+    },
+    async onLimit() {},
+    timeoutMs: 2_000,
+    deadline: clock.deadline,
+    now: clock.now,
+    log: new Logger(() => {}, clock.now),
+  });
+
+  // createTag POSTs /git/tags then /git/refs; only /git/refs publishes a ref and triggers onWrite once.
+  expect(await github.createTag(REPOS[0], "v1.0.0", server.head(REPOS[0]).sha, "release")).toBe("created");
+  expect(writes).toEqual([REPOS[0]]);
+
+  // Definite 4xx refusals and rate limits do not trigger onWrite.
+  writes.length = 0;
+  server.faults.dispatch.push({ kind: "status", status: 422, body: { message: "Workflow does not have workflow_dispatch" } });
+  expect((await github.dispatch({ repository: REPOS[0], workflow: "nightly.yml", ref: "main", inputs: {} })).state).toBe("rejected");
+  expect((await github.dispatch({ repository: REPOS[0], workflow: "missing.yml", ref: "main", inputs: {} })).state).toBe("rejected");
+  server.faults.dispatch.push({ kind: "status", status: 429, headers: { "retry-after": "60" }, body: { message: "API rate limit exceeded" } });
+  expect((await github.dispatch({ repository: REPOS[0], workflow: "nightly.yml", ref: "main", inputs: {} })).state).toBe("rate_limited");
+  expect(writes).toEqual([]);
+
+  // Succeeded POST triggers onWrite.
+  clock.advance(61_000);
+  expect((await github.dispatch({ repository: REPOS[0], workflow: "nightly.yml", ref: "main", inputs: {} })).state).toBe("accepted");
+  expect(writes).toEqual([REPOS[0]]);
+
+  // Ambiguous 5xx triggers onWrite.
+  writes.length = 0;
+  server.faults.dispatch.push({ kind: "create-then-status", status: 502 });
+  expect((await github.dispatch({ repository: REPOS[0], workflow: "nightly.yml", ref: "main", inputs: {} })).state).toBe("unknown");
+  expect(writes).toEqual([REPOS[0]]);
+
+  // Ambiguous network/timeout failure triggers onWrite.
+  writes.length = 0;
+  server.faults.dispatch.push({ kind: "hang" });
+  const hanging = github.dispatch({ repository: REPOS[0], workflow: "nightly.yml", ref: "main", inputs: {} });
+  await server.waitForHang();
+  clock.advance(2_000);
+  expect((await hanging).state).toBe("unknown");
+  expect(writes).toEqual([REPOS[0]]);
 });

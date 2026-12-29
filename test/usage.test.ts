@@ -91,10 +91,10 @@ test("a request counts by its answer, and one refused here during a rate limit d
   h.fake.stop();
   await h.call("GET", "/api/meta");
   await h.app.drain();
-  // ok: the installations and their repositories after the 503, and the installations before it and before the 429.
+  // unchanged: the 3 repository reads plus the 4 unchanged installation-discovery re-reads (before/after 503 and before 429).
   // failed: the 503, and the request that reached nobody, which GitHub never saw.
-  expect(await totals("answer")).toEqual({ ok: ok + 4, unchanged: 3, limited: 1, failed: 2 });
-  expect(answered).toBe(ok + 4 + 3 + 1 + 1);
+  expect(await totals("answer")).toEqual({ ok, unchanged: 7, limited: 1, failed: 2 });
+  expect(answered).toBe(ok + 7 + 1 + 1);
 });
 
 test("counts add up across a restart, and go after 30 days", async () => {
