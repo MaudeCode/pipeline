@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { Answer } from "./answers";
+import type { RateLimiter } from "./auth";
 import type { AppleApp, AppleObserver, BuildApp } from "./config";
 import { connectedApps, unseal } from "./connections";
 import type { GitHubClient } from "./github";
@@ -40,11 +41,12 @@ type WebhookWorkerDeps = {
   publish: (extra?: Change[], upTo?: number) => Promise<void>;
   installedChanged: () => Promise<void>;
   revision: () => string;
+  webhookLimiter: RateLimiter;
 };
 
 export function createWebhookWorker({
   store, source, github, scheduler, log, now, operatorToken, givenApple, trustedApps, serverApp,
-  detach, answerAbout, publish, installedChanged, revision,
+  detach, answerAbout, publish, installedChanged, revision, webhookLimiter,
 }: WebhookWorkerDeps) {
   // Deliveries are hints. One worker acts on them: it checks linked runs, keeping at most one follow-up per run, and
   // then reads the saved answers again, one repository at a time. A burst of runs larger than the queue falls back to
@@ -233,7 +235,7 @@ export function createWebhookWorker({
   }
 
   /** Check the exact bytes before decoding any field, including on a replay. */
-  async function signedBody(req: Request, secrets: string[], apple: boolean, expectedId?: string) {
+  async function signedBody(req: Request, secrets: string[], apple: boolean, expectedId?: string, clientKey?: string) {
     const limit = webhookLimit(apple);
     if (Number(req.headers.get("content-length")) > limit) throw new HttpError(413, { error: "Payload too large" });
     const body = Buffer.from(await req.arrayBuffer());
@@ -245,6 +247,10 @@ export function createWebhookWorker({
       return given.length === expected.length && timingSafeEqual(given, expected);
     });
     if (!valid) {
+      if (!apple && clientKey !== undefined) {
+        const retry = webhookLimiter.take(clientKey);
+        if (retry !== null) throw new HttpError(429, { error: "Too many requests" }, { "Retry-After": String(retry) });
+      }
       log.warn("Webhook delivery rejected", { reason: "signature" });
       throw new HttpError(401, { error: "Invalid signature" });
     }
@@ -294,11 +300,11 @@ export function createWebhookWorker({
     return new Response(null, { status: wake ? 202 : 204 });
   }
 
-  async function delivery(req: Request, expectedId?: string): Promise<Response> {
+  async function delivery(req: Request, expectedId?: string, clientKey?: string): Promise<Response> {
     const hook = await store.getWebhook();
     if (!hook) return json({ error: "The webhook is not set up" }, 404);
     log.addSecret(hook.secret);
-    const signed = await signedBody(req, [hook.secret], false, expectedId);
+    const signed = await signedBody(req, [hook.secret], false, expectedId, clientKey);
     const payload: Delivery = signed.payload;
     const name = payload?.repository?.full_name;
     const repository = typeof name === "string" ? name : null;
@@ -326,8 +332,8 @@ export function createWebhookWorker({
     return new Response(null, { status: 204 });
   }
 
-  function receive(req: Request, path: string, expectedId?: string) {
-    return path === WEBHOOK_PATH ? github.countAs("webhook", () => delivery(req, expectedId))
+  function receive(req: Request, path: string, expectedId?: string, clientKey?: string) {
+    return path === WEBHOOK_PATH ? github.countAs("webhook", () => delivery(req, expectedId, clientKey))
       : appleDelivery(req, path.slice(APPLE_PATH.length), expectedId);
   }
 

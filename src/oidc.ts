@@ -8,8 +8,15 @@ import type { Store } from "./store";
 const LOGIN_COOKIE = "gs_oidc";
 const LOGIN_TTL_MS = 10 * 60_000;
 const HANDOFF_TTL_MS = 60_000;
-/** How many sign-ins may wait for the provider, and how many for the app; one more takes the oldest's place. */
+/** How many sign-ins may wait for the provider, and how many for the app; further attempts are refused until one finishes or expires. */
 const MAX_PENDING = 1000;
+
+/** Too many sign-ins are already waiting for the provider or app; refuse instead of evicting pending ones. */
+export class SignInBusyError extends Error {
+  constructor() {
+    super("Too many sign-ins in progress. Try again in a minute.");
+  }
+}
 export const CALLBACK_PATH = "/auth/oidc/callback";
 /** Base64url-encoded 32-byte PKCE verifier or S256 challenge. */
 export const PKCE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -39,7 +46,9 @@ export class Oidc {
   /** The validated identity stays in the database until the original phone redeems its code. */
   async handoff(result: SignedIn, challenge: string): Promise<URL> {
     const code = randomBytes(32).toString("base64url");
-    await this.store.saveSignIn("handoff", handoffKey(code, challenge), JSON.stringify(result), this.now() + HANDOFF_TTL_MS, this.now(), MAX_PENDING);
+    if (!(await this.store.saveSignIn("handoff", handoffKey(code, challenge), JSON.stringify(result), this.now() + HANDOFF_TTL_MS, this.now(), MAX_PENDING))) {
+      throw new SignInBusyError();
+    }
     const callback = new URL(`${DUO_CALLBACK_SCHEME}://sign-in`);
     callback.search = new URLSearchParams({ code, state: challenge }).toString();
     return callback;
@@ -108,7 +117,9 @@ export class Oidc {
       nativeChallenge: options.nativeChallenge,
     };
     const id = randomBytes(32).toString("base64url");
-    await this.store.saveSignIn("login", digestHex(id), JSON.stringify(pending), this.now() + LOGIN_TTL_MS, this.now(), MAX_PENDING);
+    if (!(await this.store.saveSignIn("login", digestHex(id), JSON.stringify(pending), this.now() + LOGIN_TTL_MS, this.now(), MAX_PENDING))) {
+      throw new SignInBusyError();
+    }
     const url = client.buildAuthorizationUrl(config, {
       redirect_uri: this.redirectUri,
       scope: "openid profile email groups offline_access",

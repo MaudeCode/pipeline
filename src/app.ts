@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { ALL_RUNS_LIMIT, asksFresh, createAnswers, RecentWrites, RUNS_LIMIT } from "./answers";
 import { checkAppleKey, observeApple } from "./apple";
-import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Principal } from "./auth";
+import { Auth, ProviderUnavailable, RateLimiter, SESSION_COOKIE, mintTokenSecret, type Principal } from "./auth";
 import { matches, workflowAuth, type BuildRun } from "./builds";
 import { deliverCleanups } from "./cleanup";
 import { appleKey, type AppleApp, type AppleObserver, type Config } from "./config";
@@ -18,7 +18,7 @@ import {
 import { Logger, registerDatabaseSecret } from "./log";
 import { createMcp } from "./mcp";
 import { CowtailNotifier } from "./notify";
-import { CALLBACK_PATH, Oidc, PKCE_TOKEN_PATTERN } from "./oidc";
+import { CALLBACK_PATH, Oidc, PKCE_TOKEN_PATTERN, SignInBusyError } from "./oidc";
 import { createPages, DUO_USER_AGENT_PREFIX, SECURITY_HEADERS, sessionView, signedInDocument } from "./pages";
 import {
   buildView, catalogView, changelogView, cleanupView, distributionView, FLAG_STATES, flagView, jobView,
@@ -53,6 +53,15 @@ const COPY_LIFE_MS = 45_000;
 
 /** A schedule's fields, for comparing with a validated body. */
 const fieldsOf = ({ name, repository, workflow, ref, inputs, cron, timezone }: ScheduleRow): ScheduleFields => ({ name, repository, workflow, ref, inputs, cron, timezone });
+
+type PeerServer = Pick<Bun.Server<unknown>, "requestIP">;
+
+/** Per-client rate-limit key: leftmost X-Forwarded-For entry, else Bun's peer IP, else "direct". */
+function clientKey(req: Request, server?: PeerServer): string {
+  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 128);
+  if (forwarded) return forwarded;
+  return server?.requestIP(req)?.address || "direct";
+}
 
 /** Reject cross-origin or same-site browser form POSTs while allowing direct same-origin and non-browser callers. */
 function requireSameOrigin(req: Request, url: URL, publicUrl: string | null): void {
@@ -427,6 +436,11 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     reviewBadge,
   });
 
+  const loginLimiter = new RateLimiter(10, MINUTE, now);
+  const oidcLoginLimiter = new RateLimiter(20, MINUTE, now);
+  const nativeExchangeLimiter = new RateLimiter(20, MINUTE, now);
+  const webhookFailureLimiter = new RateLimiter(30, MINUTE, now);
+
   webhookWorker = createWebhookWorker({
     store,
     source,
@@ -443,6 +457,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     publish: events.publish,
     installedChanged: events.installedChanged,
     revision: events.revision,
+    webhookLimiter: webhookFailureLimiter,
   });
 
   /** Authorize when requested, parse JSON, resolve its target repository for this caller, and run `validate`. */
@@ -1532,7 +1547,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const { location, cookie } = await oidc!.begin(options);
       return new Response(null, { status: 302, headers: { Location: location, "Set-Cookie": cookie, "Cache-Control": "no-store" } });
     } catch (err) {
-      if (err instanceof DatabaseUnavailable) throw err;
+      if (err instanceof DatabaseUnavailable || err instanceof SignInBusyError) throw err;
       const code = (err as { code?: unknown }).code;
       log.warn("OIDC provider unavailable", { error: typeof code === "string" ? code : (err as Error).name });
       const res = await pages.page("login", 502, "Pocket ID is unavailable. Sign in with the operator token.");
@@ -1592,7 +1607,6 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     await refresh();
   }
 
-  type PeerServer = Pick<Bun.Server<unknown>, "requestIP">;
   async function route(req: Request, server?: PeerServer): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -1626,6 +1640,12 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (method === "GET" && path === "/login") return pages.page("login");
     if (method === "POST" && path === "/login") {
       requireSameOrigin(req, url, publicUrl);
+      const retry = loginLimiter.take(clientKey(req, server));
+      if (retry !== null) {
+        const res = await pages.page("login", 429, "Too many sign-in attempts. Try again in a moment.");
+        res.headers.set("Retry-After", String(retry));
+        return res;
+      }
       const form = await req.formData().catch(() => null);
       const token = form?.get("token");
       if (typeof token === "string" && auth.checkToken(token)) {
@@ -1639,11 +1659,15 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       return pages.page("login", 401, "Invalid token");
     }
     if (method === "GET" && path === "/auth/oidc/login" && oidc) {
+      const retry = oidcLoginLimiter.take(clientKey(req, server));
+      if (retry !== null) return json({ error: "Too many requests" }, 429, { "Retry-After": String(retry) });
       const challenge = url.searchParams.get("native_challenge");
       if (challenge !== null && !PKCE_TOKEN_PATTERN.test(challenge)) return json({ error: "Invalid sign-in challenge" }, 400);
       return beginOidc({ nativeChallenge: challenge ?? undefined });
     }
     if (method === "POST" && path === "/auth/native/exchange" && oidc) {
+      const retry = nativeExchangeLimiter.take(clientKey(req, server));
+      if (retry !== null) return json({ error: "Too many requests" }, 429, { "Retry-After": String(retry) });
       if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return json({ error: "Expected JSON" }, 415);
       const { code, verifier } = await readJson(req);
       const result = await oidc.redeem(code, verifier);
@@ -1683,7 +1707,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       headers.set("Clear-Site-Data", '"cache"');
       return new Response(null, { status: 303, headers });
     }
-    if (method === "POST" && (path === WEBHOOK_PATH || path.startsWith(APPLE_PATH))) return webhookWorker.receive(req, path);
+    if (method === "POST" && (path === WEBHOOK_PATH || path.startsWith(APPLE_PATH))) {
+      return webhookWorker.receive(req, path, undefined, clientKey(req, server));
+    }
     const signedInPage = method === "GET" ? pages.PAGES[path] : undefined;
     if (signedInPage) {
       // An API token can't load a page, only the operator can.
@@ -1737,7 +1763,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       if (err instanceof ProviderUnavailable) err = new HttpError(503, { error: err.message });
       if (err instanceof HttpError && err.status === 503 && signedInPage) {
         res = await pages.page("login", 503, "Pocket ID verification is temporarily unavailable. Try again or sign in with the operator token.");
-      } else if (err instanceof HttpError) res = json(err.body, err.status);
+      } else if (err instanceof SignInBusyError) {
+        res = await pages.page("login", 429, err.message);
+        res.headers.set("Retry-After", "60");
+      } else if (err instanceof HttpError) res = json(err.body, err.status, err.headers);
       else if (err instanceof DatabaseUnavailable) {
         log.error("Request failed", { method: req.method, path: new URL(req.url).pathname, error: err, reason: err.reason });
         res = signedInPage ? await pages.page("login", 503, `${err.message}. Try again in a moment.`) : json({ error: err.message }, 503);

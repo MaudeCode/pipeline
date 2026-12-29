@@ -312,7 +312,7 @@ export class Store {
     return this.auth.dropExpired(now);
   }
 
-  saveSignIn(kind: SignInKind, keyHash: string, contents: string, expiresAt: number, now: number, most: number): Promise<void> {
+  saveSignIn(kind: SignInKind, keyHash: string, contents: string, expiresAt: number, now: number, most: number): Promise<boolean> {
     return this.auth.saveSignIn(kind, keyHash, contents, expiresAt, now, most);
   }
 

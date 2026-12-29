@@ -50,13 +50,14 @@ export class AuthStore {
     await this.core.run("DELETE FROM sign_ins WHERE expires_at <= ?", now);
   }
 
-  /** Keep a sign-in until it is taken or expires, in place of the oldest of its kind past `most`. */
-  async saveSignIn(kind: SignInKind, keyHash: string, contents: string, expiresAt: number, now: number, most: number): Promise<void> {
-    await this.core.locked(async () => {
+  /** Keep a sign-in until it is taken or expires, refusing new entries once `most` unexpired ones of its kind already wait. */
+  async saveSignIn(kind: SignInKind, keyHash: string, contents: string, expiresAt: number, now: number, most: number): Promise<boolean> {
+    return this.core.locked(async () => {
       await this.dropExpired(now);
-      await this.core.run(`DELETE FROM sign_ins WHERE kind = ?1 AND key_hash NOT IN (
-        SELECT key_hash FROM sign_ins WHERE kind = ?1 ORDER BY expires_at DESC LIMIT ?2)`, kind, most - 1);
+      const { n } = await this.core.get("SELECT COUNT(*) AS n FROM sign_ins WHERE kind = ?", kind) as { n: number };
+      if (n >= most) return false;
       await this.core.run("INSERT INTO sign_ins (key_hash, kind, contents, expires_at) VALUES (?, ?, ?, ?)", keyHash, kind, contents, expiresAt);
+      return true;
     });
   }
 
