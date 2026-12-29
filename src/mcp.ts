@@ -1,4 +1,5 @@
 import { createMcpHandler, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
+import type { Principal } from "./auth";
 import { WORKFLOWS } from "./github";
 import type { Logger } from "./log";
 import { RUN_TITLES } from "./projection";
@@ -257,31 +258,39 @@ const TOOLS: Record<string, Tool> = {
 const textResult = (text: string, isError?: true) => ({ content: [{ type: "text" as const, text }], isError });
 
 /**
- * The /mcp handler. Tools hold no logic: each becomes an internal request carrying the caller's own
- * Authorization header, so permissions, repository rules and limits apply once, in the API.
+ * The /mcp handler. Tools hold no logic: each becomes an internal request reusing the authenticated
+ * principal from /mcp, so permissions, repository rules and limits apply once, in the API.
  */
-export function createMcp(respond: (req: Request) => Promise<Response>, version: string, log: Logger, tokenRoutes: ReadonlySet<string>) {
+export function createMcp(
+  respond: (req: Request, principal: Principal) => Promise<Response>,
+  version: string,
+  log: Logger,
+  tokenRoutes: ReadonlySet<string>,
+) {
   // A tool for a route no API token can reach would be refused for every token: fail at startup, not at the first call.
-  for (const [name, { route }] of Object.entries(TOOLS)) {
+  const tools = Object.entries(TOOLS).map(([name, { route, description, properties = {}, required = [], readOnly, destructive, view }]) => {
     if (!tokenRoutes.has(route.replace("/api/", ""))) throw new Error(`MCP tool ${name} uses ${route}, which API tokens cannot reach`);
-  }
+    const [method, path] = route.split(" ") as [string, string];
+    const annotations = { ...(readOnly && { readOnlyHint: true }), ...(destructive && { destructiveHint: true }) };
+    const inputSchema = fromJsonSchema<Args>({ type: "object", properties, required, additionalProperties: false });
+    return { name, method, path, description, inputSchema, annotations, view };
+  });
   const { fetch } = createMcpHandler(
-    ({ requestInfo }) => {
+    ({ requestInfo, authInfo }) => {
+      const principal = authInfo!.extra!.principal as Principal;
       const server = new McpServer({ name: "pipeline", version }, { instructions: INSTRUCTIONS });
-      for (const [name, { route, description, properties = {}, required = [], readOnly, destructive, view }] of Object.entries(TOOLS)) {
-        const annotations = { ...(readOnly && { readOnlyHint: true }), ...(destructive && { destructiveHint: true }) };
-        const inputSchema = fromJsonSchema<Args>({ type: "object", properties, required, additionalProperties: false });
+      for (const { name, method, path, description, inputSchema, annotations, view } of tools) {
         server.registerTool(name, { description, inputSchema, annotations }, async (args) => {
-          const [method, path] = route.split(" ") as [string, string];
           const { id, ...rest } = args;
           const url = new URL(path.replace(":id", String(id)), requestInfo!.url);
           if (method === "GET") for (const [key, value] of Object.entries(rest)) url.searchParams.set(key, String(value));
           const res = await respond(
             new Request(url, {
               method,
-              headers: { authorization: requestInfo!.headers.get("authorization")!, "content-type": "application/json" },
+              headers: { "content-type": "application/json" },
               body: method === "GET" ? undefined : JSON.stringify(rest),
             }),
+            principal,
           );
           const text = await res.text();
           if (!res.ok) return textResult(text, true);
@@ -292,5 +301,6 @@ export function createMcp(respond: (req: Request) => Promise<Response>, version:
     },
     { legacy: "stateless", responseMode: "json", onerror: (error) => log.warn("MCP request failed", { error }) },
   );
-  return fetch;
+  return (req: Request, principal: Principal) =>
+    fetch(req, { authInfo: { token: "", clientId: "", scopes: [], extra: { principal } } });
 }

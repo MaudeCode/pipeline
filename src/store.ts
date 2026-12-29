@@ -6,7 +6,7 @@ import type { AppleObserver } from "./config";
 import type { Database, Rows } from "./database";
 import type { Catalog, FlagAudit } from "./feature-flags";
 import type { Edition, Publication } from "./release-notes";
-import { AuthStore, type SignInKind, type TokenFields, type TokenRow } from "./store-auth";
+import { AuthStore, type SessionRecord, type SignInKind, type TokenFields, type TokenRow } from "./store-auth";
 import { ClusterStore, type CatchUp, type UsageRow, type WebhookRow } from "./store-cluster";
 import { StoreCore, type Change, type Outcome } from "./store-core";
 import { DistributionStore } from "./store-distribution";
@@ -19,7 +19,7 @@ import type { BuildMapping } from "./validation";
 
 export { SCHEMA_VERSION } from "./migrations";
 export { CHANGES_KEPT, DAY_MS, DELIVERIES_KEPT_MS, HOUR_MS, MINUTE_MS, type Change, type Outcome } from "./store-core";
-export { LIMIT_KEYS, NO_PERMISSIONS, type Permissions, type TokenFields, type TokenLimits, type TokenRow } from "./store-auth";
+export { LIMIT_KEYS, NO_PERMISSIONS, type Permissions, type SessionRecord, type TokenFields, type TokenLimits, type TokenRow } from "./store-auth";
 export { IDLE_ANSWER_MS, SAVED_KINDS, WEBHOOK_ANSWER_MS, type FixedKind, type ReleaseRun, type SavedKind } from "./store-releases";
 export { type CatchUp, type UsageRow, type WebhookRow } from "./store-cluster";
 export {
@@ -324,7 +324,7 @@ export class Store {
     return this.auth.insertSession(idHash, identity, expiresAt, now);
   }
 
-  getSession(idHash: string, now: number): Promise<string | null> {
+  getSession(idHash: string, now: number): Promise<SessionRecord | null> {
     return this.auth.getSession(idHash, now);
   }
 

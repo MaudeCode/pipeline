@@ -3,6 +3,7 @@ import type { Answer } from "./answers";
 import type { Principal } from "./auth";
 import type { BuildRun } from "./builds";
 import type { AppleObserver } from "./config";
+import { pollBackoff } from "./database";
 import { GitHubError, orNotFound, WORKFLOWS, type GitHubClient, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
 import { createFromGitHub, HttpError, json, SCHEDULER, who, type Action } from "./http";
 import type { Logger } from "./log";
@@ -16,9 +17,8 @@ import { compareVersions, FULL_SHA, latestRelease, nextReleases, parseVersion, s
 
 /** How long a start stands for a run GitHub has not listed yet. */
 const RELEASE_START_MS = 30_000;
-/** How long a start waits for the one before it in its repository, and how often it looks whether that is done. */
+/** How long a start waits for the one before it in its repository. */
 const TURN_WAIT_MS = 30_000;
-const TURN_LOOK_MS = 100;
 /** How often a repository with an automatic patch release is checked, and so how soon a failed one is tried again. */
 const PATCH_CHECK_MS = DAY_MS;
 /** How many unreleased commits a release view lists; its count and its suggested version cover them all. */
@@ -557,8 +557,11 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
     const lost = () => new HttpError(503, { error: `Another start in ${repository} is still under way. Retrying is safe.` });
     // One start at a time per repository: a dispatch has no uniqueness of its own, so two requests that both
     // looked before either dispatched would each start a run.
-    for (const giveUpAt = now() + TURN_WAIT_MS; !(await store.takeTurn(id, repository, now())); await Bun.sleep(TURN_LOOK_MS)) {
-      if (now() >= giveUpAt) throw lost();
+    const giveUpAt = now() + TURN_WAIT_MS;
+    for (let attempt = 0; !(await store.takeTurn(id, repository, now())); attempt++) {
+      const remaining = giveUpAt - now();
+      if (remaining <= 0) throw lost();
+      await Bun.sleep(pollBackoff(attempt, remaining));
     }
     try {
       return await start();

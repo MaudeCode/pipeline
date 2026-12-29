@@ -27,7 +27,7 @@ test("a write made during a transaction that rolls back is kept, and only it is 
   fail.reject(new Error("rolled back"));
   await expect(undone).rejects.toThrow("rolled back");
   await kept;
-  expect(await store.getSession("kept", now)).toBe("new");
+  expect(await store.getSession("kept", now)).toEqual({ identity: "new", expiresAt: now + MINUTE });
   expect(await store.listReleaseRepositories()).toEqual([REPOS[1]]);
   expect(await store.changesBetween(before, await store.revision())).toEqual([{ resource: "releases", repository: REPOS[1] }]);
 });

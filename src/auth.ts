@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { DatabaseUnavailable } from "./database";
+import { DatabaseUnavailable, pollBackoff } from "./database";
 import { DAY_MS, HOUR_MS, MINUTE_MS, type Store, type TokenRow } from "./store";
 
 export const SESSION_COOKIE = "gs_session";
@@ -18,9 +18,8 @@ const RENEW_BEFORE_MS = 30_000;
 export const CHECKED_MS = MINUTE_MS;
 /** How long one process alone may renew a session's tokens. The provider takes each refresh token once. */
 const RENEWAL_CLAIM_MS = 30_000;
-/** How long a request waits for the tokens another process is getting, and how often it looks. */
+/** How long a request waits for the tokens another process is getting. */
 const RENEWAL_WAIT_MS = 5_000;
-const RENEWAL_POLL_MS = 100;
 
 const digest = (v: string) => createHash("sha256").update(v).digest();
 export const digestHex = (v: string) => digest(v).toString("hex");
@@ -34,9 +33,16 @@ export function mintTokenSecret(): { secret: string; hash: string } {
 /** How a UI session was created: the operator token, or an OIDC sign-in. */
 export type Identity = { method: "token" } | { method: "oidc"; subject: string; name: string; email?: string; picture?: string };
 
+type SessionInfo = { identity: Identity; expiresAt: number };
+/** A verified browser session carried on the authenticated principal to avoid re-reading `sessions`. */
+export type VerifiedSession = SessionInfo & { id: string; hash: string };
+
 /** Who is calling: the operator, by bearer token or UI session, or an API token. */
 /** `scheduler` is the scheduler loop acting on the operator's settings, such as an automatic patch release. */
-export type Principal = { kind: "operator"; via: "bearer" | "session" | "scheduler" } | { kind: "token"; token: TokenRow };
+export type Principal =
+  | { kind: "operator"; via: "bearer" | "scheduler" }
+  | { kind: "operator"; via: "session"; session: VerifiedSession }
+  | { kind: "token"; token: TokenRow };
 
 export function readCookie(req: Request, name: string): string | null {
   const cookie = req.headers.get("cookie") ?? "";
@@ -60,7 +66,7 @@ export type RecheckResult = "allowed" | "refused" | "expired";
 type Recheck = (session: ProviderSession, subject: string, renew: boolean, save: (updated: ProviderSession, renewed: boolean) => Promise<boolean>) => Promise<RecheckResult>;
 
 /** A session the provider is to be asked about: as stored, and whether its tokens are to be renewed first. */
-type Due = { stored: string; session: Extract<Identity, { method: "oidc" }>; provider: ProviderSession; recheck: Recheck; renew: boolean };
+type Due = { stored: string; expiresAt: number; session: Extract<Identity, { method: "oidc" }>; provider: ProviderSession; recheck: Recheck; renew: boolean };
 
 /** The provider can't be asked now, so whether the session still stands is not known. */
 export class ProviderUnavailable extends Error {
@@ -131,7 +137,7 @@ export class RateLimiter {
 
 export class Auth {
   private expected: Buffer;
-  private checking = new Map<string, Promise<boolean>>();
+  private checking = new Map<string, Promise<SessionInfo | null>>();
 
   constructor(
     operatorToken: string,
@@ -154,57 +160,46 @@ export class Auth {
     return id ? digestHex(id) : null;
   }
 
-  async identity(req: Request): Promise<Identity | null> {
-    const hash = this.sessionHash(req);
-    const stored = hash && (await this.store.getSession(hash, this.now()));
-    if (!stored) return null;
-    const { provider: _provider, ...identity } = JSON.parse(stored) as Session;
-    return identity;
-  }
-
-  async verifySession(hash: string): Promise<boolean> {
+  async verifySession(hash: string): Promise<SessionInfo | null> {
     const running = this.checking.get(hash);
     if (running) return running;
     const read = await this.read(hash);
-    if (typeof read === "boolean") return read;
+    if (!read || !("recheck" in read)) return read;
     // It reads the session again: a check that ended since may have replaced the tokens in this one.
     const check = this.checking.get(hash) ?? this.check(hash).finally(() => this.checking.delete(hash));
     this.checking.set(hash, check);
     return check;
   }
 
-  private async verifiedSession(req: Request): Promise<boolean> {
-    const hash = this.sessionHash(req);
-    return hash ? this.verifySession(hash) : false;
-  }
-
   /** Whether a session stands, or what to ask the provider with first. */
-  private async read(hash: string): Promise<boolean | Due> {
-    const stored = await this.store.getSession(hash, this.now());
-    if (!stored) return false;
-    const session = JSON.parse(stored) as Session;
-    if (session.method !== "oidc") return true;
-    if (!this.recheck) return false;
-    if (!session.provider) return true;
-    const renew = session.provider.tokenExpires <= this.now() + RENEW_BEFORE_MS;
-    if (!renew && session.provider.checked + CHECKED_MS > this.now()) return true;
-    return { stored, session, provider: session.provider, recheck: this.recheck, renew };
+  private async read(hash: string): Promise<SessionInfo | null | Due> {
+    const row = await this.store.getSession(hash, this.now());
+    if (!row) return null;
+    const { provider, ...identity } = JSON.parse(row.identity) as Session;
+    if (identity.method !== "oidc") return { identity, expiresAt: row.expiresAt };
+    if (!this.recheck) return null;
+    if (!provider) return { identity, expiresAt: row.expiresAt };
+    const renew = provider.tokenExpires <= this.now() + RENEW_BEFORE_MS;
+    if (!renew && provider.checked + CHECKED_MS > this.now()) return { identity, expiresAt: row.expiresAt };
+    return { stored: row.identity, expiresAt: row.expiresAt, session: identity, provider, recheck: this.recheck, renew };
   }
 
   /**
    * Ask the provider whether a session still stands. Other processes may be asking about the same one, so only one at
    * a time renews its tokens, and what another has changed meanwhile is read again rather than overwritten or ended.
    */
-  private async check(hash: string): Promise<boolean> {
+  private async check(hash: string): Promise<SessionInfo | null> {
     let expired: string | null = null;
-    for (let waited = 0; waited <= RENEWAL_WAIT_MS; waited += RENEWAL_POLL_MS) {
+    let waited = 0;
+    let attempt = 0;
+    for (;;) {
       const read = await this.read(hash);
-      if (typeof read === "boolean") return read;
+      if (!read || !("recheck" in read)) return read;
       const renew = read.renew || read.stored === expired;
       const until = this.now() + RENEWAL_CLAIM_MS;
       if (!renew || (await this.store.claimRenewal(hash, read.stored, this.now(), until))) {
         const { outcome, stored } = await this.ask(hash, { ...read, renew }, until);
-        if (outcome === "allowed") return true;
+        if (outcome === "allowed") return { identity: read.session, expiresAt: read.expiresAt };
         if (outcome === "expired" && !renew) {
           expired = stored;
           continue;
@@ -212,10 +207,14 @@ export class Auth {
         // Refused with tokens another process has replaced says nothing about the session, which is then read again.
         if (await this.store.endRefusedSession(hash, stored, this.now())) {
           this.onSessionEnded?.(hash);
-          return false;
+          return null;
         }
       }
-      await Bun.sleep(RENEWAL_POLL_MS);
+      const remaining = RENEWAL_WAIT_MS - waited;
+      if (remaining <= 0) break;
+      const delay = pollBackoff(attempt++, remaining);
+      await Bun.sleep(delay);
+      waited += delay;
     }
     throw new ProviderUnavailable();
   }
@@ -251,7 +250,11 @@ export class Auth {
       await this.store.touchToken(token, this.now(), TOKEN_TOUCH_MS);
       return { kind: "token", token };
     }
-    return await this.verifiedSession(req) ? { kind: "operator", via: "session" } : null;
+    const id = readCookie(req, SESSION_COOKIE);
+    if (!id) return null;
+    const hash = digestHex(id);
+    const session = await this.verifySession(hash);
+    return session ? { kind: "operator", via: "session", session: { ...session, id, hash } } : null;
   }
 
   private cookie(value: string, maxAgeSeconds: number): string {
@@ -286,13 +289,14 @@ export class Auth {
    * A request keeps an operator-token session going: its full length starts again from now. The cookie to send
    * back, or null when there is no such live session or it was renewed lately. Single sign-on sessions have a fixed expiry.
    */
-  async renewSession(req: Request): Promise<string | null> {
-    const id = readCookie(req, SESSION_COOKIE);
-    if ((await this.identity(req))?.method !== "token") return null;
+  async renewSession(session: VerifiedSession): Promise<string | null> {
+    if (session.identity.method !== "token") return null;
     const now = this.now();
     const every = Math.min(RENEW_EVERY_MS, this.sessionMs / 2);
-    if (!id || !(await this.store.renewSession(digestHex(id), now, now + this.sessionMs, now + this.sessionMs - every))) return null;
-    return this.cookie(id, this.sessionMs / 1000);
+    const unless = now + this.sessionMs - every;
+    if (session.expiresAt > unless) return null;
+    if (!(await this.store.renewSession(session.hash, now, now + this.sessionMs, unless))) return null;
+    return this.cookie(session.id, this.sessionMs / 1000);
   }
 
   async endSession(req: Request): Promise<Headers> {
