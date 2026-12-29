@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Logger } from "../src/log";
+import { Logger, registerDatabaseSecret } from "../src/log";
 import { Clock } from "./harness";
 
 test("expired ephemeral secrets are evicted while live, static, and re-registered secrets stay redacted", () => {
@@ -50,4 +50,47 @@ test("unregistered GitHub installation tokens and JWTs are redacted by pattern",
   log.addSecret(ghsToken, clock.now() + 1_000);
   clock.advance(2_000);
   expect(log.redact(`leaked ${ghsToken}`)).toBe("leaked [redacted]");
+});
+
+test("Postgres URL credentials are redacted by pattern without altering passwordless URLs", () => {
+  const log = new Logger(() => {});
+
+  expect(log.redact("failed connecting to postgres://pipeline:s3cr3t@db.internal:5432/app?sslmode=require")).toBe(
+    "failed connecting to postgres://pipeline:[redacted]@db.internal:5432/app?sslmode=require",
+  );
+  expect(log.redact("POSTGRESQL://admin:p%40ss%3Aword@127.0.0.1/pipeline")).toBe(
+    "POSTGRESQL://admin:[redacted]@127.0.0.1/pipeline",
+  );
+  expect(log.redact("decoded postgres://pipeline:p@ssword123@db.internal/app")).toBe(
+    "decoded postgres://pipeline:[redacted]@db.internal/app",
+  );
+  expect(log.redact("postgres://pipeline@127.0.0.1:5432/app")).toBe("postgres://pipeline@127.0.0.1:5432/app");
+  expect(log.redact("postgres://localhost:5432/app?contact=ops@example.com")).toBe(
+    "postgres://localhost:5432/app?contact=ops@example.com",
+  );
+});
+
+test("registerDatabaseSecret registers full URL plus raw and decoded passwords when at least 8 chars", () => {
+  const log = new Logger(() => {});
+  const raw = "p%40ss%20word%21";
+  const decoded = "p@ss word!";
+  const url = `postgres://pipeline:${raw}@db.internal:5432/app?sslmode=require`;
+
+  registerDatabaseSecret(log, url);
+  expect(log.redact(`url=${url} raw=${raw} decoded=${decoded}`)).toBe(
+    "url=postgres://pipeline:[redacted]@db.internal:5432/app?sslmode=require raw=[redacted] decoded=[redacted]",
+  );
+
+  // Short passwords (< 8 chars) are not registered standalone, but URL credentials are still scrubbed.
+  const shortLog = new Logger(() => {});
+  registerDatabaseSecret(shortLog, "postgres://pipeline:short@db.internal/app");
+  expect(shortLog.redact("short postgres://pipeline:short@db.internal/app")).toBe(
+    "short postgres://pipeline:[redacted]@db.internal/app",
+  );
+
+  // Malformed percent-encoding and non-URL values never throw and still register the raw component.
+  const malformedLog = new Logger(() => {});
+  registerDatabaseSecret(malformedLog, "postgres://pipeline:bad%ZZpassword@db.internal/app");
+  registerDatabaseSecret(malformedLog, "not-a-url-secret-value");
+  expect(malformedLog.redact("bad%ZZpassword and not-a-url-secret-value")).toBe("[redacted] and [redacted]");
 });

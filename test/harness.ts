@@ -229,3 +229,26 @@ export function deliverBody(h: Pick<Harness, "app">, secret: string, event: stri
     new Request(`${TEST_ORIGIN}/webhooks/github`, { method: "POST", body, headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), "x-github-delivery": id, "x-github-event": event, "x-hub-signature-256": signature } }),
   );
 }
+
+/** A Postgres listener that declines SSL and answers startup with a fatal 28P01 ErrorResponse carrying `message`. */
+export function postgresErrorServer(message: string) {
+  const fields = Buffer.from(`SFATAL\0C28P01\0M${message}\0\0`);
+  const packet = Buffer.alloc(5 + fields.length);
+  packet[0] = 0x45; // ErrorResponse 'E'
+  packet.writeInt32BE(4 + fields.length, 1);
+  fields.copy(packet, 5);
+  const listener = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket, bytes) {
+        if (bytes.length === 8 && Buffer.from(bytes).readInt32BE(4) === 80877103) socket.write("N");
+        else {
+          socket.write(packet);
+          socket.end();
+        }
+      },
+    },
+  });
+  return { port: listener.port, stop: () => listener.stop(true) };
+}

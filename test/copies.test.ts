@@ -420,4 +420,16 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     await patching;
     expect([(await cutting).status, started()]).toEqual([200, ["v1.0.1"]]);
   });
+
+  test("creating and rotating a webhook secret on one copy redacts it in a sibling copy's logs", async () => {
+    const a = await first();
+    const b = await h!.start();
+    for (let i = 0; i < 2; i++) {
+      const { secret } = await call(a, "POST", "/api/webhook");
+      await tick(b);
+      await b.fetch(new Request(`${TEST_ORIGIN}/probe/${i}/${secret}`));
+      expect(h!.logs.join("\n")).not.toContain(secret);
+      expect(h!.logs.some((line) => line.includes(`/probe/${i}/[redacted]`))).toBe(true);
+    }
+  });
 });

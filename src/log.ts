@@ -8,6 +8,8 @@ const API_TOKEN_SECRET = /gsch_[A-Za-z0-9_-]{43}/g;
 /** Pattern fallback so expired ephemeral GitHub installation tokens and JWTs are still scrubbed if logged later. */
 const GITHUB_TOKEN_SECRET = /\bghs_[A-Za-z0-9_]{20,}\b/g;
 const JWT_SECRET = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g;
+/** Scrub credentials embedded in Postgres URLs even when normalized or lacking registered query parameters. */
+const POSTGRES_URL_SECRET = /(postgres(?:ql)?:\/\/[^:/@?#\s]*:)([^/?#\s]+)@/gi;
 
 /**
  * JSON-lines logger. Every record passes through `redact`, the single chokepoint
@@ -55,7 +57,8 @@ export class Logger {
       let out = value
         .replace(API_TOKEN_SECRET, REDACTED)
         .replace(GITHUB_TOKEN_SECRET, REDACTED)
-        .replace(JWT_SECRET, REDACTED);
+        .replace(JWT_SECRET, REDACTED)
+        .replace(POSTGRES_URL_SECRET, `$1${REDACTED}@`);
       for (const secret of this.secrets.keys()) {
         if (out.includes(secret)) out = out.replaceAll(secret, REDACTED);
       }
@@ -84,5 +87,29 @@ export class Logger {
   }
   error(msg: string, fields?: Record<string, unknown>) {
     this.log("error", msg, fields);
+  }
+}
+
+/**
+ * Register a database URL plus its raw and URL-decoded password components as permanent secrets.
+ * `Logger.addSecret` enforces the 8-character minimum for standalone values; embedded URL credentials
+ * are still scrubbed by `POSTGRES_URL_SECRET`.
+ */
+export function registerDatabaseSecret(log: Logger, databaseUrl: string | null | undefined): void {
+  if (!databaseUrl) return;
+  log.addSecret(databaseUrl);
+  let password: string;
+  try {
+    password = new URL(databaseUrl).password;
+  } catch {
+    return;
+  }
+  if (!password) return;
+  log.addSecret(password);
+  try {
+    const decoded = decodeURIComponent(password);
+    if (decoded !== password) log.addSecret(decoded);
+  } catch {
+    // Malformed percent-encoding; the raw password component is already registered.
   }
 }

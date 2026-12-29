@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { TAG_LAST_RELEASE } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, TEST_ORIGIN, within, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, postgresErrorServer, TEST_ORIGIN, within, type Harness } from "./harness";
 
 let h: Harness | undefined;
 const after: (() => unknown)[] = [];
@@ -27,6 +27,27 @@ test("with Postgres unreachable the process exits and says why, without the pass
   expect(err).toBe("Could not open the Postgres database that DATABASE_URL names: Failed to connect\n");
   expect(code).toBe(1);
   expect(out).not.toContain("hunter2");
+});
+
+test("startup Postgres failure redacts raw password, decoded password, and normalized URL", async () => {
+  const rawPassword = "my%21secret%20pass";
+  const decodedPassword = "my!secret pass";
+  const server = postgresErrorServer(
+    `auth failed for postgres://pipeline:${rawPassword}@127.0.0.1/pipeline (raw=${rawPassword} decoded=${decodedPassword})`,
+  );
+  after.push(server.stop);
+  const started = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts")], {
+    env: { OPERATOR_TOKEN, DATABASE_URL: `postgres://pipeline:${rawPassword}@127.0.0.1:${server.port}/pipeline?sslmode=disable`, FAKE_GITHUB: "1", PORT: "0" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, code] = await Promise.all([new Response(started.stdout).text(), new Response(started.stderr).text(), started.exited]);
+  expect(code).toBe(1);
+  expect(out).not.toContain(rawPassword);
+  expect(out).not.toContain(decodedPassword);
+  expect(err).not.toContain(rawPassword);
+  expect(err).not.toContain(decodedPassword);
+  expect(err).toContain("postgres://pipeline:[redacted]@127.0.0.1/pipeline (raw=[redacted] decoded=[redacted])");
 });
 
 test.each(["mysql://pipeline:hunter2-hunter2@db/pipeline", "hunter2-hunter2", ""])("a DATABASE_URL_FILE that holds no Postgres URL stops the start instead of choosing SQLite: %p", async (content) => {

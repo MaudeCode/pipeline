@@ -15,7 +15,7 @@ import {
   authorize, canRead, conditional, count, createFromGitHub, encoder, HOUR, HttpError, id, inRepositories,
   json, limitParam, MINUTE, operatorOnly, readJson, representation, who, WRITTEN, type Action,
 } from "./http";
-import { Logger } from "./log";
+import { Logger, registerDatabaseSecret } from "./log";
 import { createMcp } from "./mcp";
 import { CowtailNotifier } from "./notify";
 import { CALLBACK_PATH, Oidc, PKCE_TOKEN_PATTERN } from "./oidc";
@@ -135,7 +135,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   log.addSecret(config.github.privateKey);
   log.addSecret(config.relay?.token);
   if (config.databaseUrl) {
-    log.addSecret(config.databaseUrl);
+    registerDatabaseSecret(log, config.databaseUrl);
     log.info("DATABASE_URL is set, so Postgres is used and any SQLite database in DATA_DIR is not");
   }
   const store = await Store.open(config.databaseUrl ? postgres(config.databaseUrl) : sqlite(config.dbPath));
@@ -170,8 +170,11 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     for (const app of config.apple) for (const secret of app.webhookSecrets) log.addSecret(secret);
   }
   await applyConnections();
-  const webhookSecret = (await store.getWebhook())?.secret;
-  if (webhookSecret) log.addSecret(webhookSecret);
+  async function syncWebhookSecret() {
+    const secret = (await store.getWebhook())?.secret;
+    if (secret) log.addSecret(secret);
+  }
+  await syncWebhookSecret();
   /** When each repository was last written to through Pipeline: a tag or a dispatch. */
   const writtenAt = new RecentWrites(now);
 
@@ -411,6 +414,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     writtenAt,
     heedLimits,
     applyConnections,
+    syncWebhookSecret,
     detach: answers.detach,
     webhooksWork,
     reviewBadge,

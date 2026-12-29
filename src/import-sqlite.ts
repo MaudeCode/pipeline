@@ -2,6 +2,7 @@ import type { SQL } from "bun";
 import { Database as SqliteFile } from "bun:sqlite";
 import { loadDatabaseUrl } from "./config";
 import { DatabaseUnavailable, postgres, type Database } from "./database";
+import { Logger, registerDatabaseSecret } from "./log";
 import { SCHEMA_VERSION, migrate } from "./migrations";
 
 /** The tables that are copied. One that refers to another comes after it. */
@@ -104,18 +105,21 @@ async function continueIds(source: SqliteFile, on: Database, sql: SQL): Promise<
 }
 
 if (import.meta.main) {
+  const log = new Logger();
   try {
     const [file, ...rest] = process.argv.slice(2);
     if (!file || rest.length) throw new Refused("Usage: bun src/import-sqlite.ts <file>");
     const errors: string[] = [];
     const url = loadDatabaseUrl(process.env, errors);
+    registerDatabaseSecret(log, url);
     if (errors.length) throw new Refused(errors.join("\n"));
     if (!url) throw new Refused("Set DATABASE_URL (or DATABASE_URL_FILE) to the Postgres database to import into.");
     const copied = await importSqlite(file, url);
     for (const [table, rows] of copied) console.log(`${table.padEnd(22)}${rows}`);
     console.log(`Imported ${file} into Postgres. Every count matches.`);
   } catch (err) {
-    console.error(`${err instanceof DatabaseUnavailable ? `Could not reach the Postgres database: ${err.reason}` : (err as Error).message}\nNothing was imported.`);
+    const message = err instanceof DatabaseUnavailable ? `Could not reach the Postgres database: ${err.reason}` : err instanceof Error ? err.message : String(err);
+    console.error(`${log.redact(message)}\nNothing was imported.`);
     process.exit(1);
   }
 }

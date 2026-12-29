@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { COPIED, LEFT_OUT } from "../src/import-sqlite";
 import { NO_PERMISSIONS, SCHEMA_VERSION } from "../src/store";
-import { OPERATOR_TOKEN, POSTGRES, deliver, emptyDatabase, harness, onServer, TEST_ORIGIN, type Harness } from "./harness";
+import { OPERATOR_TOKEN, POSTGRES, deliver, emptyDatabase, harness, onServer, postgresErrorServer, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 const after: (() => unknown)[] = [];
@@ -54,6 +54,23 @@ test.each([
   const { out, err, code } = await importSqlite(file, "postgres://pipeline@127.0.0.1:1/never-asked");
   expect({ out, code }).toEqual({ out: "", code: 1 });
   expect(err).toContain(todo);
+});
+
+test("Postgres errors on stderr redact DATABASE_URL, its raw password, and its URL-decoded password", async () => {
+  const { file, stop } = await stopped();
+  await stop();
+  const rawPassword = "my%21secret%20pass";
+  const decodedPassword = "my!secret pass";
+  const server = postgresErrorServer(
+    `auth failed for postgres://pipeline:${rawPassword}@127.0.0.1/pipeline (raw=${rawPassword} decoded=${decodedPassword})`,
+  );
+  after.push(server.stop);
+  const url = `postgres://pipeline:${rawPassword}@127.0.0.1:${server.port}/pipeline?sslmode=disable`;
+  const { out, err, code } = await importSqlite(file, url);
+  expect({ out, code }).toEqual({ out: "", code: 1 });
+  expect(err).not.toContain(rawPassword);
+  expect(err).not.toContain(decodedPassword);
+  expect(err).toContain("postgres://pipeline:[redacted]@127.0.0.1/pipeline (raw=[redacted] decoded=[redacted])");
 });
 
 describe.if(Boolean(POSTGRES))("into Postgres", () => {

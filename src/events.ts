@@ -21,12 +21,13 @@ type EventsDeps = {
   writtenAt: RecentWrites;
   heedLimits: () => Promise<void>;
   applyConnections: () => Promise<void>;
+  syncWebhookSecret: () => Promise<void>;
   detach: (kind?: SavedKind, repository?: string) => void;
   webhooksWork: () => Promise<boolean>;
   reviewBadge: () => Promise<{ reviewCount: number; reviewTitle: string }>;
 };
 
-export async function createEvents({ store, github, auth, writtenAt, heedLimits, applyConnections, detach, webhooksWork, reviewBadge }: EventsDeps) {
+export async function createEvents({ store, github, auth, writtenAt, heedLimits, applyConnections, syncWebhookSecret, detach, webhooksWork, reviewBadge }: EventsDeps) {
   const streams = new Set<Stream>();
   // Bounded across all public names. Removing a stream also forgets its peer.
   const publicPeers = new Map<Stream, string>();
@@ -70,6 +71,7 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
     github.invalidateReads();
     github.invalidateInstalled();
     await applyConnections();
+    await syncWebhookSecret();
     detach();
     await heedLimits();
     endTokenStreams();
@@ -91,11 +93,14 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
       if (newest === published) return;
       const logged = await store.changesBetween(published, newest);
       if (!logged) await missedAll();
+      let webhookChanged = false;
       for (const change of logged ?? []) {
         await hear(change);
+        if (change.resource === "webhook") webhookChanged = true;
         if (change.resource === "tokens" && change.id !== undefined) endTokenStreams(change.id);
         if (change.resource === "sessions") endSessionStreams(change.key);
       }
+      if (webhookChanged) await syncWebhookSecret();
       const changes = forPages(logged);
       const review = !changes || changes.some((c) => c.resource === "attempts" || c.resource === "schedules") ? await reviewBadge() : null;
       const webhooks = await webhooksWork();
