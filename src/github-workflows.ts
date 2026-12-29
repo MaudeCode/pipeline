@@ -1,4 +1,4 @@
-import { CONTENTS, GitHubError, LISTING_TTL_MS, repoPath, type GitHubTransport, type Installed } from "./github-transport";
+import { CONTENTS, LISTING_TTL_MS, orNotFound, repoPath, type GitHubTransport, type Installed } from "./github-transport";
 
 /** Contract workflow filenames in `.github/workflows/`, by `RELEASES.md` in `MaudeCode/.github`. */
 export const WORKFLOWS = {
@@ -95,15 +95,12 @@ export class GitHubWorkflows {
 
   /** The files in .github/workflows on the default branch; none without the directory. Needs Contents: read. */
   private workflowDirectory(target: Installed): Promise<{ path: string; sha: string }[]> {
-    return this.transport.listing("workflow-directory", target.fullName, async () => {
-      try {
-        const files = await this.transport.get<{ path: string; sha: string; type: string }[]>(target, "/contents/.github/workflows", "Listing workflow files failed", CONTENTS);
-        return files.filter((f) => f.type === "file");
-      } catch (err) {
-        if (err instanceof GitHubError && err.status === 404) return [];
-        throw err;
-      }
-    });
+    return this.transport.listing("workflow-directory", target.fullName, () =>
+      orNotFound(
+        this.transport.get<{ path: string; sha: string; type: string }[]>(target, "/contents/.github/workflows", "Listing workflow files failed", CONTENTS).then((files) => files.filter((f) => f.type === "file")),
+        [],
+      ),
+    );
   }
 
   private workflowFile(target: Installed, sha: string): Promise<WorkflowFile> {

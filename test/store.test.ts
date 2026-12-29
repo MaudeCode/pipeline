@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { stripNul } from "../src/database";
+import { scheduleViews } from "../src/projection";
 import { CHANGES_KEPT } from "../src/store";
 import { MINUTE, POSTGRES, REPOS, harness, type Harness } from "./harness";
 
@@ -75,4 +77,46 @@ test("a sign-in past the limit is refused instead of evicting pending sign-ins, 
   expect(saved).toEqual([true, true, false]);
   expect(await store.saveSignIn("login", "third", "third", now + 20, now + 10, 2)).toBe(true);
   expect(await h.sql("SELECT key_hash FROM sign_ins ORDER BY expires_at")).toEqual([{ key_hash: "second" }, { key_hash: "third" }]);
+});
+
+test("stripNul replaces NUL bytes with U+FFFD and leaves clean text intact", () => {
+  expect(stripNul("a\0b\0c")).toBe("a\ufffdb\ufffdc");
+  expect(stripNul("\0")).toBe("\ufffd");
+  expect(stripNul("plain text")).toBe("plain text");
+  expect(stripNul("")).toBe("");
+});
+
+test("listOccurrences, attemptsFor, and scheduleViews handle more than 500 IDs through entries()", async () => {
+  h = await harness();
+  const { store } = h.app;
+  const now = h.clock.now();
+  const total = 550;
+  await h.sql(
+    `INSERT INTO schedules (name, repository, workflow, ref, inputs, cron, timezone, enabled, cursor_at, next_run_at, created_at, updated_at)
+     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${total})
+     SELECT 'bulk-' || i, '${REPOS[0]}', 'nightly.yml', 'main', '{}', '0 3 * * *', 'UTC', 1, ${now}, ${now}, ${now}, ${now} FROM n`,
+  );
+  await h.sql(
+    `INSERT INTO occurrences (schedule_id, kind, scheduled_at, status, created_at)
+     SELECT id, 'scheduled', ${now}, 'attempted', ${now} FROM schedules`,
+  );
+  const request = JSON.stringify({ repository: REPOS[0], workflow: "nightly.yml", ref: "main", inputs: {} });
+  await h.sql(
+    `INSERT INTO attempts (occurrence_id, state, request, created_at)
+     SELECT id, 'accepted', '${request}', ${now} FROM occurrences`,
+  );
+
+  const schedules = await store.listSchedules();
+  expect(schedules).toHaveLength(total);
+  const scheduleIds = schedules.map((s) => s.id);
+  const occurrences = await store.listOccurrences({ scheduleIds, limit: total + 10 });
+  expect(occurrences).toHaveLength(total);
+
+  const occurrenceIds = occurrences.map((o) => o.id);
+  const attempts = await store.attemptsFor(occurrenceIds);
+  expect(attempts).toHaveLength(total);
+
+  const views = await scheduleViews(store, schedules);
+  expect(views).toHaveLength(total);
+  expect(views.every((v) => v.lastOccurrence?.latestAttempt?.dispatch.state === "accepted")).toBe(true);
 });

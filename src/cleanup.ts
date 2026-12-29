@@ -2,8 +2,8 @@ import { archiveProblem, type Archive } from "./builds";
 import type { Observation } from "./apple";
 import { UUID, type AppleApp, type Config } from "./config";
 import { enabledForDistribution, type Flag } from "./feature-flags";
-import type { Store } from "./store";
-import { TICKET_KEY } from "./validation";
+import { MINUTE_MS, type Store } from "./store";
+import { sameRepository, TICKET_KEY } from "./validation";
 
 type Evidence = Pick<AppleApp, "repository" | "appId" | "bundleId" | "platform" | "storefront"> &
   Pick<Archive["snapshot"], "repositoryId" | "version" | "number" | "revision" | "sha" | "runId"> & {
@@ -60,7 +60,7 @@ export async function captureShipments(store: Store, config: Config, app: AppleA
     if (!archive || archive.snapshot.variant !== "distribution") continue;
     const { snapshot, receipt } = archive;
     const { repositoryId, revision, sha, runId } = snapshot;
-    if (snapshot.repository.toLowerCase() !== repository.toLowerCase() || snapshot.bundleId !== bundleId ||
+    if (!sameRepository(snapshot.repository, repository) || snapshot.bundleId !== bundleId ||
         !trustedBuild(config, { appId, platform, repositoryId })) continue;
     const item = current.history.find(b => b.id === live.id);
     if (!item || (item.publicAt ?? item.storeAt) === undefined) continue;
@@ -161,7 +161,7 @@ export async function deliverCleanups(store: Store, config: Config, send: typeof
       } catch (error) {
         if (!sent) problem = (error as Error).message;
       }
-      await store.finishCleanup(repository, attempt, ticket, problem, now() + 60_000);
+      await store.finishCleanup(repository, attempt, ticket, problem, now() + MINUTE_MS);
     }
   }
 }

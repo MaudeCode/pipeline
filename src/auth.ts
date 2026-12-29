@@ -1,21 +1,21 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { DatabaseUnavailable } from "./database";
-import type { Store, TokenRow } from "./store";
+import { DAY_MS, HOUR_MS, MINUTE_MS, type Store, type TokenRow } from "./store";
 
 export const SESSION_COOKIE = "gs_session";
 // Legacy sessions without a provider refresh token retain their original expiry.
-const SSO_SESSION_MS = 12 * 60 * 60_000;
+const SSO_SESSION_MS = 12 * HOUR_MS;
 /** A session is renewed at most this often, so a request is rarely a database write; a short session renews by its half-life. */
-const RENEW_EVERY_MS = 24 * 60 * 60_000;
+const RENEW_EVERY_MS = DAY_MS;
 const SSO_COOKIE = "gs_sso";
 // This remembers a sign-in method, never an authorization or provider-session lifetime.
 const SSO_HINT_SECONDS = 365 * 24 * 60 * 60;
 
-const TOKEN_TOUCH_MS = 60_000;
+const TOKEN_TOUCH_MS = MINUTE_MS;
 
 /** How long before the provider's tokens expire they are renewed, and how long its last word on an account stands. */
 const RENEW_BEFORE_MS = 30_000;
-export const CHECKED_MS = 60_000;
+export const CHECKED_MS = MINUTE_MS;
 /** How long one process alone may renew a session's tokens. The provider takes each refresh token once. */
 const RENEWAL_CLAIM_MS = 30_000;
 /** How long a request waits for the tokens another process is getting, and how often it looks. */

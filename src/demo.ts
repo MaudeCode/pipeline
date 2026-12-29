@@ -6,12 +6,8 @@ import { blobSha, DEMO_REPOSITORIES, type FakeGitHub } from "./fake-github";
 import { WORKFLOWS } from "./github";
 import { randomBytes } from "node:crypto";
 import { RUN_TITLES, buildReleaseView, buildView, flagView } from "./projection";
-import { NO_PERMISSIONS, type Permissions, type TokenLimits } from "./store";
-import { nextReleases, suggestRelease } from "./validation";
-
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
+import { DAY_MS, HOUR_MS, MINUTE_MS, NO_PERMISSIONS, type Permissions, type TokenLimits } from "./store";
+import { nextReleases, repositoryKey, suggestRelease } from "./validation";
 
 // A display identity only. Demo mode never starts an Apple client.
 export const demoObserver = { repository: DEMO_REPOSITORIES[2]!, appId: "100", platform: "IOS" as const,
@@ -69,7 +65,7 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
   catalog.flags[4]!.shipped = true; // A shipment remains visible after a rollback.
   catalog.flags.push({ ...catalog.flags[0]!, id: "legacy", name: "Classic layout", rationale: "Keep the previous layout during migration", activationTicket: "APP-8", retired: true });
   await store.appendFlags(mobile, catalog, { action: "import", sha, expectedRevision: 0, requestId: "demo", reason: "Enroll mobile",
-    actor: "demo", authority: "operator", at: new Date(now - 26 * HOUR).toISOString(), before: null, after: sha });
+    actor: "demo", authority: "operator", at: new Date(now - 26 * HOUR_MS).toISOString(), before: null, after: sha });
 
   // A second app, whose declarations have changed in Git since the import.
   const docsSha = fake.head(docs).sha;
@@ -80,12 +76,12 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
   if (!pages) throw new Error("Invalid demo feature flags");
   pages.flags[0]!.availability = "distribution";
   await store.appendFlags(docs, pages, { action: "import", sha: docsSha, expectedRevision: 0, requestId: "demo-docs", reason: "Enroll docs",
-    actor: "demo", authority: "operator", at: new Date(now - 50 * HOUR).toISOString(), before: null, after: docsSha });
+    actor: "demo", authority: "operator", at: new Date(now - 50 * HOUR_MS).toISOString(), before: null, after: docsSha });
 
   // The newest internal archive has a matching source record. The public and Store build was manual.
   const { appId, platform, bundleId } = demoObserver;
-  const verifiedAt = now - 5 * MINUTE;
-  const reservedAt = new Date(now - HOUR).toISOString();
+  const verifiedAt = now - 5 * MINUTE_MS;
+  const reservedAt = new Date(now - HOUR_MS).toISOString();
   // One verified internal product and one distribution reservation awaiting its receipt.
   const samples = [
     { number: "43", workflow: "nightly.yml", variant: "internalOnly", note: {
@@ -115,10 +111,10 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
   }
   const old = { version: "0.8.0", number: "41", id: "mobile-41" };
   const current = { version: "0.8.1", number: "43", id: "mobile-43" };
-  const valid = { processing: "VALID", expired: false, expiresAt: now + 80 * DAY, internal: "IN_BETA_TESTING", internalActive: true };
+  const valid = { processing: "VALID", expired: false, expiresAt: now + 80 * DAY_MS, internal: "IN_BETA_TESTING", internalActive: true };
   const state = "READY_FOR_DISTRIBUTION";
   await store.beginApple(demoObserver, "demo", "demo", now);
-  await store.finishApple(demoObserver, "demo", now + DAY, () => ({
+  await store.finishApple(demoObserver, "demo", now + DAY_MS, () => ({
     verifiedAt, groupEnabled: true,
     builds: [
       { ...old, ...valid, external: "IN_BETA_TESTING", inGroup: true, publicActive: true, storeActive: true, storeState: state },
@@ -126,19 +122,19 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
     ],
     selections: [{ ...old, state, live: true, uncertainty: null }],
     history: [
-      { ...old, valid: true, internalAt: now - 5 * DAY, publicAt: now - 4 * DAY, storeAt: now - 2 * DAY },
+      { ...old, valid: true, internalAt: now - 5 * DAY_MS, publicAt: now - 4 * DAY_MS, storeAt: now - 2 * DAY_MS },
       { ...current, valid: true, internalAt: verifiedAt, mapping: { ...current, sha, source: "Mobile archive log" } },
     ],
   }));
 
   // Tokens with different reach. Their secrets are random and kept nowhere, so they show on the Tokens page but sign nothing in.
   const token = async (name: string, permissions: Partial<Permissions>, repositories: string[] | null, limits: TokenLimits, usedAgo: number | null) => {
-    const token = await store.insertToken({ name, permissions: { ...NO_PERMISSIONS, ...permissions }, repositories, limits }, randomBytes(32).toString("hex"), now - 9 * DAY);
+    const token = await store.insertToken({ name, permissions: { ...NO_PERMISSIONS, ...permissions }, repositories, limits }, randomBytes(32).toString("hex"), now - 9 * DAY_MS);
     if (usedAgo !== null) await store.touchToken(token, now - usedAgo, 0);
     return token.id;
   };
-  const bot = await token("nightly-bot", { read: "own", create: true, edit: "own", pause: "own", trigger: "own" }, [api, web], { minIntervalMinutes: 30, maxSchedules: 5 }, 12 * MINUTE);
-  await token("release-agent", { runs: true, release: true }, [api, web, mobile], {}, 2 * DAY);
+  const bot = await token("nightly-bot", { read: "own", create: true, edit: "own", pause: "own", trigger: "own" }, [api, web], { minIntervalMinutes: 30, maxSchedules: 5 }, 12 * MINUTE_MS);
+  await token("release-agent", { runs: true, release: true }, [api, web, mobile], {}, 2 * DAY_MS);
   await token("dashboard", { read: "all", runs: true }, null, {}, null);
 
   const schedule = (name: string, repository: string, workflow: string, cron: string, inputs: Record<string, string> = {}, createdBy: number | null = null) =>
@@ -160,35 +156,35 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
 
   await connect(() => ({
     apple: { issuerId: "demo", keyId: "DEMO123456", privateKey: "demo" }, kanvil: { url: "https://" + DEMO_KANVIL, token: "demo-kanvil-token" },
-    tickets: { [mobile.toLowerCase()]: DEMO_PROJECTS[0]! },
+    tickets: { [repositoryKey(mobile)]: DEMO_PROJECTS[0]! },
   }));
   const secret = randomBytes(32).toString("base64url");
-  await store.setWebhookSecret(secret, now - 9 * DAY);
+  await store.setWebhookSecret(secret, now - 9 * DAY_MS);
   await store.recordDelivery("workflow_job", web, now - 20_000);
   const seen = fake.deliveries.findLast((d) => d.status === 204 && d.event === "workflow_run")!;
-  await store.recordCatchUp(secret, { at: now - 15 * MINUTE, error: null, failed: 0, everything: null, seen: `${new Date(seen.at).toISOString()} ${seen.guid}`, reachedAt: now - 15 * MINUTE });
+  await store.recordCatchUp(secret, { at: now - 15 * MINUTE_MS, error: null, failed: 0, everything: null, seen: `${new Date(seen.at).toISOString()} ${seen.guid}`, reachedAt: now - 15 * MINUTE_MS });
 
   const nightly = await schedule("API nightly", api, "nightly.yml", "0 3 * * *", { suite: "full" });
-  for (const [days, outcome] of [[1, "success"], [2, "failure"], [3, "success"], [4, "skipped"], [5, "success"]] as const) await dispatch(nightly, days * DAY - 9 * HOUR, outcome);
+  for (const [days, outcome] of [[1, "success"], [2, "failure"], [3, "success"], [4, "skipped"], [5, "success"]] as const) await dispatch(nightly, days * DAY_MS - 9 * HOUR_MS, outcome);
 
   const smoke = await schedule("Web smoke test", web, "nightly.yml", "15 * * * *", {}, bot);
   await dispatch(smoke, 20_000, null, "manual");
-  for (const [hours, outcome] of [[1, "success"], [2, "unknown"], [3, "success"], [4, "success"]] as const) await dispatch(smoke, hours * HOUR, outcome);
+  for (const [hours, outcome] of [[1, "success"], [2, "unknown"], [3, "success"], [4, "success"]] as const) await dispatch(smoke, hours * HOUR_MS, outcome);
 
-  await dispatch(await schedule("Mobile weekly build", mobile, WORKFLOWS.ci, "0 9 * * 1"), 6 * DAY, "rejected");
+  await dispatch(await schedule("Mobile weekly build", mobile, WORKFLOWS.ci, "0 9 * * 1"), 6 * DAY_MS, "rejected");
 
   const paused = await schedule("Site link check", site, "nightly.yml", "30 6 * * *");
-  await dispatch(paused, 10 * DAY, "success");
+  await dispatch(paused, 10 * DAY_MS, "success");
   await store.setEnabled(paused, false, now, null, now);
   await saveStale();
 
   /** The release view of the repository GitHub no longer answers for, from when it still did. */
   async function saveStale() {
-    const [checkedAt, releasedAt, tag] = [now - 3 * HOUR, now - 6 * DAY, "v2.3.0"];
+    const [checkedAt, releasedAt, tag] = [now - 3 * HOUR_MS, now - 6 * DAY_MS, "v2.3.0"];
     const htmlUrl = `${fake.htmlBase ?? fake.url}/${worker}`;
     const { sha, message } = fake.head(worker);
     const id = fake.runs.find((r) => r.repository === worker && r.ref === tag)?.id ?? 0;
-    const run = { id, name: RUN_TITLES.release, title: `${RUN_TITLES.release} on ${tag}`, event: "push", url: "", htmlUrl: `${htmlUrl}/actions/runs/${id}`, status: "completed", conclusion: "success", createdAt: releasedAt, updatedAt: releasedAt + 3 * MINUTE, headBranch: tag, headSha: sha, attempt: 1 };
+    const run = { id, name: RUN_TITLES.release, title: `${RUN_TITLES.release} on ${tag}`, event: "push", url: "", htmlUrl: `${htmlUrl}/actions/runs/${id}`, status: "completed", conclusion: "success", createdAt: releasedAt, updatedAt: releasedAt + 3 * MINUTE_MS, headBranch: tag, headSha: sha, attempt: 1 };
     const view = buildReleaseView({
       repository: worker,
       checkedAt: new Date(checkedAt).toISOString(),

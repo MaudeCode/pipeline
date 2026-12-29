@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import { DEMO_REPOSITORIES, REBUILD_RELEASE, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC } from "../src/fake-github";
 import type { WorkflowRun } from "../src/github";
-import { isFailureConclusion, promotionRunTag, promotionView, releaseRunTag, workflowBadge } from "../src/projection";
+import { isFailureConclusion, pluralize, promotionRunTag, promotionView, releaseRunTag, workflowBadge } from "../src/projection";
 import { tagPayload } from "../src/signing";
-import { compareVersions, latestRelease, nextReleases, parseVersion, suggestRelease } from "../src/validation";
+import { compareVersions, latestRelease, nextReleases, parseVersion, repositoryKey, sameRepository, suggestRelease } from "../src/validation";
 import { madeStale, type SavedRelease } from "../src/webhook";
 import { REPOS, firstView, harness, type Harness } from "./harness";
 
@@ -701,4 +701,19 @@ test("isFailureConclusion classifies only non-quiet non-null conclusions as fail
   expect(workflowBadge("completed", null)).toEqual({ label: "Unknown", tone: "error" });
   const promo = (conclusion: string | null) => promotionView([{ id: 1, name: "TestFlight Public", title: "TestFlight Public v1.0.0", event: "workflow_dispatch", url: "", htmlUrl: "", status: "completed", conclusion, createdAt: 0, updatedAt: 0, headBranch: "main", headSha: "a".repeat(40), attempt: 1 }], "v1.0.0", repository)?.state;
   expect([promo("success"), promo("failure"), promo("cancelled"), promo("skipped"), promo(null)]).toEqual(["succeeded", "failed", "failed", "failed", "failed"]);
+});
+
+test("sameRepository and repositoryKey normalize repository names case-insensitively", () => {
+  expect(repositoryKey("MaudeCode/Pipeline")).toBe("maudecode/pipeline");
+  expect(sameRepository("MaudeCode/Pipeline", "maudecode/pipeline")).toBe(true);
+  expect(sameRepository("MaudeCode/Pipeline", "MAUDECODE/PIPELINE")).toBe(true);
+  expect(sameRepository("MaudeCode/Pipeline", "MaudeCode/Other")).toBe(false);
+});
+
+test("pluralize formats singular, plural, and irregular counts", () => {
+  expect(pluralize(1, "minute")).toBe("1 minute");
+  expect(pluralize(0, "minute")).toBe("0 minutes");
+  expect(pluralize(5, "schedule")).toBe("5 schedules");
+  expect(pluralize(1, "failed delivery", "failed deliveries")).toBe("1 failed delivery");
+  expect(pluralize(3, "failed delivery", "failed deliveries")).toBe("3 failed deliveries");
 });

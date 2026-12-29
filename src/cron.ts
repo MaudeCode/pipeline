@@ -1,6 +1,5 @@
 import { Cron } from "croner";
-
-const HOUR = 3_600_000;
+import { HOUR_MS } from "./store-core";
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 function formatter(timeZone: string): Intl.DateTimeFormat {
@@ -39,7 +38,7 @@ export const TIME_ZONES = ["UTC", ...Intl.supportedValuesOf("timeZone")];
 function wallToInstant(wall: number, timeZone: string): number | null {
   let best: number | null = null;
   // Offsets in force a day and a half either side cover any single DST transition.
-  for (const probe of [wall - 36 * HOUR, wall, wall + 36 * HOUR]) {
+  for (const probe of [wall - 36 * HOUR_MS, wall, wall + 36 * HOUR_MS]) {
     const offset = wallClock(probe, timeZone) - probe;
     const candidate = wall - offset;
     if (wallClock(candidate, timeZone) === wall && (best === null || candidate < best)) best = candidate;
@@ -62,7 +61,7 @@ export function parseCron(expression: string): Cron {
  */
 export function* occurrences(cron: Cron, timeZone: string, after: number, until: number): Generator<number> {
   // Start a few hours early: the wall clock can jump back by up to the DST shift.
-  let wall = wallClock(after, timeZone) - 3 * HOUR;
+  let wall = wallClock(after, timeZone) - 3 * HOUR_MS;
   for (;;) {
     const next = cron.nextRun(new Date(wall));
     if (!next) return;

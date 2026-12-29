@@ -1,10 +1,10 @@
 import type { AttemptOutcome, DispatchRequest, UsageRow } from "./store";
 import { GitHubActions, LOG_LIMIT_BYTES, type RunFilter, type WorkflowJob, type WorkflowRun } from "./github-actions";
 import { GitHubReleases, type ReleaseState, type TagRef, type UnreleasedCommit } from "./github-releases";
-import { GitHubError, GitHubTransport, type Answer, type Cause, type GitHubOptions } from "./github-transport";
+import { GitHubError, GitHubTransport, orNotFound, type Answer, type Cause, type GitHubOptions } from "./github-transport";
 import { GitHubWorkflows, readWorkflow, WORKFLOWS, type Workflow } from "./github-workflows";
 
-export { GitHubError, LOG_LIMIT_BYTES, readWorkflow, WORKFLOWS };
+export { GitHubError, LOG_LIMIT_BYTES, orNotFound, readWorkflow, WORKFLOWS };
 export type { Answer, Cause, ReleaseState, TagRef, UnreleasedCommit, Workflow, WorkflowJob, WorkflowRun };
 
 /**

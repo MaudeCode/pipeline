@@ -44,6 +44,11 @@ export interface Database {
   close(): Promise<void>;
 }
 
+/** Postgres stores no NUL in a text; replace any NUL byte with U+FFFD. */
+export function stripNul(value: string): string {
+  return value.replaceAll("\0", "\ufffd");
+}
+
 /** The database can't be reached, or did not answer in time. Its message is fit for anyone to read. */
 export class DatabaseUnavailable extends Error {
   constructor(readonly reason: string) {
@@ -181,7 +186,7 @@ export function postgres(url: string): Database {
   async function send(sql: SQL, text: string, values: unknown[] = []): Promise<Rows> {
     let n = 0;
     // Postgres stores no NUL in a text.
-    const rows: Rows = await sql.unsafe(text.replace(/\?(\d*)/g, (_, given) => `$${given || ++n}`), values.map((v) => (typeof v === "string" ? v.replaceAll("\0", "\ufffd") : v)));
+    const rows: Rows = await sql.unsafe(text.replace(/\?(\d*)/g, (_, given) => `$${given || ++n}`), values.map((v) => (typeof v === "string" ? stripNul(v) : v)));
     for (const row of rows) for (const key in row) if (typeof row[key] === "bigint") row[key] = Number(row[key]);
     return rows;
   }

@@ -7,7 +7,13 @@ import { buildFlags, enabledForDistribution, type Flag } from "./feature-flags";
 import { formatLocal } from "./cron";
 import type { ReleaseState, UnreleasedCommit, WorkflowJob, WorkflowRun } from "./github";
 import type { AttemptRow, AttemptState, CatchUp, OccurrenceRow, ScheduleRow, Store, TokenRow, WebhookRow } from "./store";
+import { DAY_MS, MINUTE_MS } from "./store-core";
 import { FULL_SHA, compareVersions, parseVersion, type nextReleases, type suggestRelease } from "./validation";
+
+/** Format a count with its singular or plural noun (defaults to appending `"s"`). */
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
 
 /** Server-owned presentation state. The UI renders these fields and makes no status decisions. */
 type Tone = "ok" | "pending" | "warn" | "error" | "neutral";
@@ -142,7 +148,7 @@ export function environmentView(workflow: string | null, deployedSha: string | n
 }
 
 /** How long a release run that succeeded is given for its tag to show in GitHub's tag list. */
-const RELEASE_SETTLE_MS = 2 * 60_000;
+const RELEASE_SETTLE_MS = 2 * MINUTE_MS;
 
 /**
  * A tag-last release under way: the newest release run for a version after `latest`, running or failed. One that
@@ -303,12 +309,8 @@ export async function occurrenceViews(store: Store, rows: OccurrenceRow[], allow
 }
 
 export async function scheduleViews(store: Store, rows: ScheduleRow[], allowedRepository?: (repository: string) => boolean) {
-  const latest = new Map<number, OccurrenceView>();
-  // Bound the parameters in attemptsFor, using the same maximum as a history page.
-  for (let i = 0; i < rows.length; i += 500) {
-    const occurrences = await store.latestOccurrences(rows.slice(i, i + 500).map((s) => s.id));
-    for (const view of await occurrenceViews(store, occurrences, allowedRepository)) latest.set(view.scheduleId, view);
-  }
+  const occurrences = rows.length ? await store.latestOccurrences(rows.map((s) => s.id)) : [];
+  const latest = new Map((await occurrenceViews(store, occurrences, allowedRepository)).map((view) => [view.scheduleId, view]));
   return rows.map((s) => projectSchedule(s, latest.get(s.id) ?? null));
 }
 
@@ -393,7 +395,7 @@ function catchUpFound({ error, failed, everything }: CatchUp): string {
   if (everything === "first") return "First catch-up. Every repository was read again.";
   if (everything === "gap") return "GitHub's list did not reach back far enough. Every repository was read again.";
   if (!failed) return "Nothing missed";
-  const missed = `${failed} failed ${failed === 1 ? "delivery" : "deliveries"}.`;
+  const missed = `${pluralize(failed, "failed delivery", "failed deliveries")}.`;
   return everything ? `${missed} Every repository was read again.` : `${missed} What ${failed === 1 ? "it was" : "they were"} about was read again.`;
 }
 
@@ -556,7 +558,7 @@ export function buildView(rows: ReturnType<typeof flagView>[], variant: Paramete
     const reason = hold ?? (availability === "internal" ? "Internal builds only" : label);
     const decision = flagDecision(compiled, hold);
     const since = activity.get(id) ?? activity.get("");
-    const unchangedSince = !compiled && since && Date.parse(since) <= now - 86_400_000 ? since : null;
+    const unchangedSince = !compiled && since && Date.parse(since) <= now - DAY_MS ? since : null;
     return { id, availability, hold, state, label, tone, decision, unchangedSince, included: compiled, reason };
   });
   return { variant, declared: flags.map(f => f.id).sort(), included, flags };

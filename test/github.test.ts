@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { ConfigError, loadConfig } from "../src/config";
+import { ConfigError, loadConfig, normalizeBaseUrl } from "../src/config";
 import { FakeGitHub } from "../src/fake-github";
-import { GitHubClient } from "../src/github";
+import { GitHubClient, orNotFound } from "../src/github";
 import { GitHubError, GitHubTransport } from "../src/github-transport";
 import { Logger } from "../src/log";
 import { Clock, MINUTE, REPOS, deliver, harness, requestsDuring, tickAndDrain, type Harness } from "./harness";
@@ -453,4 +453,42 @@ test("jobLog validates redirect targets against scheme, private networks, and gi
     if (!out.ok) expect(out.err).toBeInstanceOf(GitHubError);
     expect(out.externalCalls, blocked).toEqual([]);
   }
+});
+
+test("orNotFound returns the fallback on a 404 GitHubError and rethrows every other error", async () => {
+  expect(await orNotFound(Promise.resolve("ok"), "fallback")).toBe("ok");
+  expect(await orNotFound(Promise.reject(new GitHubError("missing", 404)), "fallback")).toBe("fallback");
+  await expect(orNotFound(Promise.reject(new GitHubError("server error", 500)), "fallback")).rejects.toMatchObject({ status: 500 });
+  await expect(orNotFound(Promise.reject(new GitHubError("forbidden", 403)), "fallback")).rejects.toMatchObject({ status: 403 });
+  await expect(orNotFound(Promise.reject(new Error("network down")), "fallback")).rejects.toThrow("network down");
+});
+
+test("normalizeBaseUrl validates HTTPS or loopback URLs, strips trailing slashes, and records named errors", () => {
+  expect(normalizeBaseUrl("https://example.com/")).toBe("https://example.com");
+  expect(normalizeBaseUrl("https://example.com/sub///")).toBe("https://example.com/sub");
+  expect(normalizeBaseUrl("http://localhost:8080/")).toBe("http://localhost:8080");
+  expect(normalizeBaseUrl("http://127.0.0.1:8080/base/")).toBe("http://127.0.0.1:8080/base");
+
+  const errors: string[] = [];
+  expect(normalizeBaseUrl("http://example.com", "PUBLIC_URL", errors)).toBeNull();
+  expect(normalizeBaseUrl("not-a-url", "OIDC_ISSUER_URL", errors)).toBeNull();
+  expect(normalizeBaseUrl(undefined, "COWTAIL_URL", errors)).toBeNull();
+  expect(errors).toEqual([
+    "PUBLIC_URL must be an https URL",
+    "OIDC_ISSUER_URL must be an https URL",
+    "COWTAIL_URL must be an https URL",
+  ]);
+
+  // OIDC issuer identifiers keep their configured trailing slash while PUBLIC_URL strips it.
+  const oidcConfig = loadConfig({
+    FAKE_GITHUB: "1",
+    OPERATOR_TOKEN: "x".repeat(16),
+    OIDC_ISSUER_URL: "https://sso.example.com/realm/",
+    OIDC_CLIENT_ID: "pipeline",
+    OIDC_CLIENT_SECRET: "secret",
+    PUBLIC_URL: "https://pipeline.example.com/app/",
+    OIDC_ALLOWED_GROUPS: "ops",
+  });
+  expect(oidcConfig.oidc?.issuer.href).toBe("https://sso.example.com/realm/");
+  expect(oidcConfig.oidc?.publicUrl).toBe("https://pipeline.example.com/app");
 });

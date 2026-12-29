@@ -1,7 +1,7 @@
 import type { SQL } from "bun";
 import { Database as SqliteFile } from "bun:sqlite";
 import { loadDatabaseUrl } from "./config";
-import { DatabaseUnavailable, postgres, type Database } from "./database";
+import { DatabaseUnavailable, postgres, stripNul, type Database } from "./database";
 import { Logger, registerDatabaseSecret } from "./log";
 import { SCHEMA_VERSION, migrate } from "./migrations";
 
@@ -74,7 +74,7 @@ async function refuseData(on: Database, sql: SQL): Promise<void> {
 async function copy(source: SqliteFile, on: Database, sql: SQL, table: string): Promise<number> {
   const columns = (source.query(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map(({ name }) => `"${name}"`).join(", ");
   // Postgres stores no NUL in a text, and refuses one that is escaped in JSON.
-  const json = (rows: unknown[]) => JSON.stringify(rows, (_, value) => (typeof value === "string" ? value.replaceAll("\0", "\ufffd") : value));
+  const json = (rows: unknown[]) => JSON.stringify(rows, (_, value) => (typeof value === "string" ? stripNul(value) : value));
   const insert = (rows: unknown[]) => on.send(sql, `INSERT INTO "${table}" (${columns}) SELECT ${columns} FROM json_populate_recordset(NULL::"${table}", (?)::text::json)`, [json(rows)]);
   try {
     let batch: unknown[] = [];

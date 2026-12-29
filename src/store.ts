@@ -18,7 +18,7 @@ import {
 import type { BuildMapping } from "./validation";
 
 export { SCHEMA_VERSION } from "./migrations";
-export { CHANGES_KEPT, type Change, type Outcome } from "./store-core";
+export { CHANGES_KEPT, DAY_MS, DELIVERIES_KEPT_MS, HOUR_MS, MINUTE_MS, type Change, type Outcome } from "./store-core";
 export { LIMIT_KEYS, NO_PERMISSIONS, type Permissions, type TokenFields, type TokenLimits, type TokenRow } from "./store-auth";
 export { IDLE_ANSWER_MS, SAVED_KINDS, WEBHOOK_ANSWER_MS, type FixedKind, type ReleaseRun, type SavedKind } from "./store-releases";
 export { type CatchUp, type UsageRow, type WebhookRow } from "./store-cluster";

@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, verify, type KeyObject } from "node:crypto";
 import { readWorkflow, WORKFLOWS } from "./github";
 import { RUN_TITLES } from "./projection";
+import { DELIVERIES_KEPT_MS, HOUR_MS, MINUTE_MS } from "./store";
 
 export const blobSha = (content: string) => createHash("sha1").update(content).digest("hex");
 
@@ -55,8 +56,6 @@ export type FakeRun = {
 
 /** One delivery of the App's webhook, answered with `status`. */
 type FakeDelivery = { guid: string; event: string; repository: string | null; status: number; at: number };
-/** How long GitHub's list of deliveries holds one. */
-const DELIVERIES_KEPT_MS = 3 * 24 * 60 * 60_000;
 
 /** `repositories` is absent for a token covering every repository of its installation. */
 type IssuedToken = { installation: number; repositories?: string[]; permissions: Record<string, string>; expiresAt: number };
@@ -132,7 +131,7 @@ export class FakeGitHub {
     const page = ids.filter(value => !command.after || command.after < value);
     return { v: 1, type: "health", peers: ["peer-a", "peer-b"], depth: failed ? ids.length + 2 : 0, failed: ids.length,
       oldest: failed ? this.now() - 600_000 : null, retrying: failed ? 1 : 0,
-      lastSuccess: state === "empty" || (command.scope && command.scope.repository !== source) ? null : this.now() - 60_000,
+      lastSuccess: state === "empty" || (command.scope && command.scope.repository !== source) ? null : this.now() - MINUTE_MS,
       pressure: failed && !command.scope, more: page.length > 50,
       failures: page.slice(0, 50).map(id => ({ id, generation: 0, source, reason: "refused" })) };
   };
@@ -227,7 +226,7 @@ export class FakeGitHub {
   allEventsAt = Infinity;
   /** What the App's webhook sent, oldest first. Nothing is sent by this: `addDelivery` only lists it. */
   readonly deliveries: FakeDelivery[] = [];
-  tokenTtlMs = 60 * 60_000;
+  tokenTtlMs = HOUR_MS;
 
   constructor(
     repositories: string[],
@@ -247,7 +246,7 @@ export class FakeGitHub {
    * start move to in progress after five seconds and succeed after a minute.
    */
   static demo(now: () => number = Date.now): FakeGitHub {
-    const fake = FakeGitHub.start(DEMO_REPOSITORIES, now, 60_000);
+    const fake = FakeGitHub.start(DEMO_REPOSITORIES, now, MINUTE_MS);
     // Reachable from any machine looking at the demo, unlike this process's own port. The pages there do not exist.
     fake.htmlBase = "https://github.com";
     // A tag just cut is missing from the tag list for a moment, as it can be on GitHub, so every page that follows
@@ -258,7 +257,7 @@ export class FakeGitHub {
     // The App was set up before Pipeline acted on pushes and tags, so the Webhook page has events to ask for.
     fake.appEvents = ["workflow_run", "workflow_job"];
     // Turned on in the App's settings five minutes in, which has webhooks working.
-    fake.allEventsAt = now() + 5 * 60_000;
+    fake.allEventsAt = now() + 5 * MINUTE_MS;
     return fake;
   }
 
@@ -287,7 +286,7 @@ export class FakeGitHub {
    */
   private seedDemo(): void {
     const [api, web, mobile, site, docs, cli, worker] = DEMO_REPOSITORIES as [string, string, string, string, string, string, string];
-    const ago = (minutes: number) => this.now() - minutes * 60_000;
+    const ago = (minutes: number) => this.now() - minutes * MINUTE_MS;
     const done = (repository: string, workflow: string, event: string, ref: string, conclusion: string, minutes: number) =>
       this.addRun({ repository, workflow, event, ref, status: "completed", conclusion, createdAt: ago(minutes) });
     const madePublic = (repository: string, tag: string, conclusion: string, minutes: number) =>
@@ -608,7 +607,7 @@ export class FakeGitHub {
       head_sha: run.sha ?? createHash("sha1").update(`${run.repository}#${run.id}`).digest("hex"),
       run_attempt: run.attempt ?? 1,
       created_at: new Date(run.createdAt).toISOString(),
-      updated_at: new Date(run.createdAt + (run.status === "completed" ? 60_000 : 0)).toISOString(),
+      updated_at: new Date(run.createdAt + (run.status === "completed" ? MINUTE_MS : 0)).toISOString(),
     };
   }
 
@@ -638,7 +637,7 @@ export class FakeGitHub {
             step(3, "Complete job", done ? "completed" : "queued", done ? "success" : null),
           ];
     const id = run.id * 10 + 1;
-    return { id, run_id: run.id, name: "build", status, conclusion, started_at: status === "queued" ? null : at(0), completed_at: done ? at(60_000) : null, html_url: `${this.web}/${run.repository}/actions/runs/${run.id}/job/${id}`, steps };
+    return { id, run_id: run.id, name: "build", status, conclusion, started_at: status === "queued" ? null : at(0), completed_at: done ? at(MINUTE_MS) : null, html_url: `${this.web}/${run.repository}/actions/runs/${run.id}/job/${id}`, steps };
   }
 
   /**
@@ -711,7 +710,7 @@ export class FakeGitHub {
     const installation = this.token(req)?.installation;
     if (installation === undefined || response.headers.has("x-ratelimit-remaining")) return response;
     let quota = this.quotas.get(installation);
-    if (!quota || quota.resetAt <= this.now()) this.quotas.set(installation, (quota = { used: 0, resetAt: this.now() + 60 * 60_000 }));
+    if (!quota || quota.resetAt <= this.now()) this.quotas.set(installation, (quota = { used: 0, resetAt: this.now() + HOUR_MS }));
     if (response.status !== 304) quota.used++;
     response.headers.set("x-ratelimit-remaining", String(Math.max(5000 - quota.used, 1)));
     response.headers.set("x-ratelimit-reset", String(Math.ceil(quota.resetAt / 1000)));

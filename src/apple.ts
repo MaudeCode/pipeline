@@ -3,11 +3,11 @@ import { captureShipments } from "./cleanup";
 import type { AppleApp, Config } from "./config";
 import { ConnectionError } from "./connections";
 import { signedJwt } from "./signing";
-import type { Store } from "./store";
+import { MINUTE_MS, type Store } from "./store";
 import type { BuildMapping } from "./validation";
 
 const ASC = "https://api.appstoreconnect.apple.com";
-const INTERVAL = 15 * 60_000;
+const INTERVAL = 15 * MINUTE_MS;
 type Resource = {
   type: string; id: string;
   attributes: Record<string, unknown>;
@@ -75,7 +75,7 @@ async function snapshot(app: AppleApp, send: typeof fetch, now: () => number, de
     if (response.status === 429) {
       const after = response.headers.get("retry-after");
       const until = after && /^\d+$/.test(after) ? now() + Number(after) * 1000 : Date.parse(after ?? "");
-      throw new RateLimited(Number.isSafeInteger(until) && until > now() ? until : now() + 60_000);
+      throw new RateLimited(Number.isSafeInteger(until) && until > now() ? until : now() + MINUTE_MS);
     }
     if (!response.ok) throw new Error("Apple unavailable");
     return response.json();
@@ -222,7 +222,7 @@ export async function observeApple(store: Store, config: Config, send: typeof fe
       });
     } catch (error) {
       const limited = error instanceof RateLimited;
-      await store.failApple(app, ticket, limited ? error.until : now() + 60_000, limited ? "rate_limited" : "unavailable");
+      await store.failApple(app, ticket, limited ? error.until : now() + MINUTE_MS, limited ? "rate_limited" : "unavailable");
     }
   }
 }

@@ -3,16 +3,16 @@ import type { Answer } from "./answers";
 import type { Principal } from "./auth";
 import type { BuildRun } from "./builds";
 import type { AppleObserver } from "./config";
-import { GitHubError, WORKFLOWS, type GitHubClient, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
-import { createFromGitHub, DAY, HttpError, json, SCHEDULER, who, type Action } from "./http";
+import { GitHubError, orNotFound, WORKFLOWS, type GitHubClient, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
+import { createFromGitHub, HttpError, json, SCHEDULER, who, type Action } from "./http";
 import type { Logger } from "./log";
 import {
   announced, buildHistoryView, buildReleaseView, buildView, DEPLOY_JOBS, deployedRunSha, distributionView,
   environmentView, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, RUN_TITLES, runView,
   type Environment,
 } from "./projection";
-import type { FixedKind, ReleaseRun, SavedKind, Store } from "./store";
-import { compareVersions, FULL_SHA, latestRelease, nextReleases, parseVersion, suggestRelease, type DeploymentFields, type ReleaseFields } from "./validation";
+import { DAY_MS, type FixedKind, type ReleaseRun, type SavedKind, type Store } from "./store";
+import { compareVersions, FULL_SHA, latestRelease, nextReleases, parseVersion, sameRepository, suggestRelease, type DeploymentFields, type ReleaseFields } from "./validation";
 
 /** How long a start stands for a run GitHub has not listed yet. */
 const RELEASE_START_MS = 30_000;
@@ -20,7 +20,7 @@ const RELEASE_START_MS = 30_000;
 const TURN_WAIT_MS = 30_000;
 const TURN_LOOK_MS = 100;
 /** How often a repository with an automatic patch release is checked, and so how soon a failed one is tried again. */
-const PATCH_CHECK_MS = DAY;
+const PATCH_CHECK_MS = DAY_MS;
 /** How many unreleased commits a release view lists; its count and its suggested version cover them all. */
 const UNRELEASED_SHOWN = 20;
 /** How many of an environment's newest successful runs are asked whether they deployed. One is, unless they skipped for want of credentials. */
@@ -140,10 +140,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
   /** Why CI keeps a commit from production: it needs a successful run on the default branch, as the promotion workflow checks too. Null when it has one. */
   async function ciBlock(repository: string, sha: string, branch: string) {
     // Only explicit default-branch triggers count: fork pull requests, pull_request_target and merge_group can also report "main".
-    const runs = (await fromGitHub("the commit's CI", () => github.listRuns(repository, { workflow: WORKFLOWS.ci, branch, sha, limit: 100 }).catch((err) => {
-      if (err instanceof GitHubError && err.status === 404) return []; // no such workflow
-      throw err;
-    }))).filter((r) => CI_EVENTS.has(r.event));
+    const runs = (await fromGitHub("the commit's CI", () => orNotFound(github.listRuns(repository, { workflow: WORKFLOWS.ci, branch, sha, limit: 100 }), []))).filter((r) => CI_EVENTS.has(r.event));
     if (runs.some((r) => r.conclusion === "success")) return null;
     const [ci, why] = runs.some((r) => r.status !== "completed") ? (["running", "its CI is still running"] as const) : runs.length ? (["failed", "its CI did not pass"] as const) : (["missing", "CI has not run on it"] as const);
     return { ci, reason: `${sha.slice(0, 7)} can't be promoted: ${why}` };
@@ -278,7 +275,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
     const { repository, latest } = view as { repository: string; latest: { releasedAt: string | null } | null };
     const days = await store.patchAfterDays(repository);
     const released = latest?.releasedAt ?? null;
-    return { ...(view as object), patch: days && { afterDays: days, dueAt: released === null ? null : new Date(Date.parse(released) + days * DAY).toISOString() } };
+    return { ...(view as object), patch: days && { afterDays: days, dueAt: released === null ? null : new Date(Date.parse(released) + days * DAY_MS).toISOString() } };
   }
 
   /**
@@ -366,7 +363,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
         const latest = latestRelease(state.tags);
         if (!latest) continue;
         const made = await madeAt(repository, latest, (await taggedAs(repository, state.refs.get(latest)!)).at);
-        if (made !== null && now() - made < days * DAY) continue;
+        if (made !== null && now() - made < days * DAY_MS) continue;
         // ponytail: a tag-last release of another version still running is not waited for; its tag makes this patch's preflight refuse it, and the next check cuts after it.
         const tag = nextReleases(latest).patch;
         // Lost meanwhile, it is left for the next day's check, as after a stop.
@@ -433,7 +430,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
    * While a run for that tag is queued or running, it is returned and nothing starts; after one finished, it starts again.
    */
   async function makePublic(principal: Principal, { repository, tag }: { repository: string; tag: string }): Promise<Response> {
-    if (!(await store.listReleaseRepositories()).some((r) => r.toLowerCase() === repository.toLowerCase())) throw new HttpError(404, { error: `${repository} is not on the Releases page` });
+    if (!(await store.listReleaseRepositories()).some((r) => sameRepository(r, repository))) throw new HttpError(404, { error: `${repository} is not on the Releases page` });
     github.invalidateReads(repository);
     const state = await fromGitHub("the repository's releases", () => github.releaseState(repository));
     const workflow = state.publicWorkflow;

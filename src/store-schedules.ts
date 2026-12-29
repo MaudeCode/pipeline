@@ -1,6 +1,7 @@
 import type { Raw } from "./database";
 import { isFailureConclusion } from "./projection";
 import type { OutcomeSubject, StoreCore, StoreOutcome } from "./store-core";
+import { sameRepository } from "./validation";
 
 export type ScheduleFields = {
   name: string;
@@ -326,9 +327,16 @@ export class SchedulesStore {
 
   async listOccurrences(opts: { scheduleIds?: number[]; limit: number }): Promise<OccurrenceRow[]> {
     if (opts.scheduleIds?.length === 0) return [];
-    const where = opts.scheduleIds ? `WHERE o.schedule_id IN (${opts.scheduleIds.map(() => "?").join(",")})` : "";
+    // A single schedule uses `=` so SQLite and Postgres read `occurrences_schedule_recent` in order without sorting.
+    const single = opts.scheduleIds?.length === 1;
+    const where = !opts.scheduleIds
+      ? ""
+      : single
+        ? "WHERE o.schedule_id = ?"
+        : `WHERE o.schedule_id IN (SELECT CAST(value AS BIGINT) FROM ${this.core.on.entries("?")})`;
+    const params = !opts.scheduleIds ? [opts.limit] : [single ? opts.scheduleIds[0]! : JSON.stringify(opts.scheduleIds), opts.limit];
     return await this.core.all(`SELECT ${OCCURRENCE_COLUMNS} FROM occurrences o JOIN schedules s ON s.id = o.schedule_id ${where}
-         ORDER BY o.scheduled_at DESC, o.id DESC LIMIT ?`, ...(opts.scheduleIds ?? []), opts.limit) as OccurrenceRow[];
+         ORDER BY o.scheduled_at DESC, o.id DESC LIMIT ?`, ...params) as OccurrenceRow[];
   }
 
   async getOccurrence(id: number): Promise<OccurrenceRow | null> {
@@ -339,7 +347,8 @@ export class SchedulesStore {
 
   async attemptsFor(occurrenceIds: number[]): Promise<AttemptRow[]> {
     if (occurrenceIds.length === 0) return [];
-    return (await this.core.all(`SELECT ${ATTEMPT_COLUMNS} FROM attempts a WHERE a.occurrence_id IN (${occurrenceIds.map(() => "?").join(",")}) ORDER BY a.id`, ...occurrenceIds))
+    return (await this.core.all(`SELECT ${ATTEMPT_COLUMNS} FROM attempts a
+         WHERE a.occurrence_id IN (SELECT CAST(value AS BIGINT) FROM ${this.core.on.entries("?")}) ORDER BY a.id`, JSON.stringify(occurrenceIds)))
       .map((r) => attempt(r));
   }
 
@@ -440,7 +449,7 @@ export class SchedulesStore {
     const row = await this.core.get(`SELECT ${ATTEMPT_COLUMNS} FROM attempts a WHERE a.run_id = ? AND a.workflow_status IS DISTINCT FROM 'completed'`, runId);
     if (!row) return null;
     const linked = attempt(row);
-    return linked.request.repository.toLowerCase() === repository.toLowerCase() ? linked : null;
+    return sameRepository(linked.request.repository, repository) ? linked : null;
   }
 
   /** Runs whose workflow status is still open and recent enough to poll. */
