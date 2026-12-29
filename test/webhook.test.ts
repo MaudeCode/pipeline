@@ -352,7 +352,7 @@ test("POST /webhooks/github rate-limits invalid signatures per client key withou
   const { secret } = (await h.call("POST", "/api/webhook")).body;
   const body = JSON.stringify({ repository: { full_name: repository } });
   const validSig = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
-  const send = (ip: string, signature: string, id = crypto.randomUUID()) =>
+  const send = (ip: string, signature: string, extra: Record<string, string> = {}, id = crypto.randomUUID()) =>
     h.app.fetch(new Request(`${TEST_ORIGIN}/webhooks/github`, {
       method: "POST",
       body,
@@ -361,13 +361,14 @@ test("POST /webhooks/github rate-limits invalid signatures per client key withou
         "x-github-event": "ping",
         "x-github-delivery": id,
         "x-hub-signature-256": signature,
-        "x-forwarded-for": ip,
+        ...extra,
       },
-    }));
+    }), { requestIP: () => ({ address: ip, family: "IPv4" as const, port: 12345 }) });
 
-  for (let i = 0; i < 30; i++) expect((await send("192.0.2.20, 10.0.0.1", "sha256=bad")).status).toBe(401);
+  for (let i = 0; i < 30; i++) expect((await send("192.0.2.20", "sha256=bad")).status).toBe(401);
   const logsBefore = h.logs.length;
-  const limited = await send("192.0.2.20", "sha256=bad");
+  // Spoofed X-Forwarded-For cannot bypass the peer bucket.
+  const limited = await send("192.0.2.20", "sha256=bad", { "x-forwarded-for": "192.0.2.99" });
   expect(limited.status).toBe(429);
   expect(limited.headers.get("retry-after")).toBe("60");
   expect(h.logs.slice(logsBefore).some((l) => l.includes("Webhook delivery rejected"))).toBe(false);

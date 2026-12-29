@@ -56,10 +56,8 @@ const fieldsOf = ({ name, repository, workflow, ref, inputs, cron, timezone }: S
 
 type PeerServer = Pick<Bun.Server<unknown>, "requestIP">;
 
-/** Per-client rate-limit key: leftmost X-Forwarded-For entry, else Bun's peer IP, else "direct". */
+/** Per-client rate-limit key from the socket peer, ignoring caller-controlled forwarding headers. */
 function clientKey(req: Request, server?: PeerServer): string {
-  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim().slice(0, 128);
-  if (forwarded) return forwarded;
   return server?.requestIP(req)?.address || "direct";
 }
 
@@ -1542,7 +1540,16 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     throw new HttpError(404, { error: "Not found" });
   }
 
-  async function beginOidc(options: Parameters<Oidc["begin"]>[0] = {}): Promise<Response> {
+  async function beginOidc(req: Request, server: PeerServer | undefined, options: Parameters<Oidc["begin"]>[0] = {}): Promise<Response> {
+    const retry = oidcLoginLimiter.take(clientKey(req, server));
+    if (retry !== null) {
+      if (options.silent) {
+        const res = await pages.page("login", 429, "Too many sign-in attempts. Try again in a moment.");
+        res.headers.set("Retry-After", String(retry));
+        return res;
+      }
+      return json({ error: "Too many requests" }, 429, { "Retry-After": String(retry) });
+    }
     try {
       const { location, cookie } = await oidc!.begin(options);
       return new Response(null, { status: 302, headers: { Location: location, "Set-Cookie": cookie, "Cache-Control": "no-store" } });
@@ -1659,11 +1666,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       return pages.page("login", 401, "Invalid token");
     }
     if (method === "GET" && path === "/auth/oidc/login" && oidc) {
-      const retry = oidcLoginLimiter.take(clientKey(req, server));
-      if (retry !== null) return json({ error: "Too many requests" }, 429, { "Retry-After": String(retry) });
       const challenge = url.searchParams.get("native_challenge");
       if (challenge !== null && !PKCE_TOKEN_PATTERN.test(challenge)) return json({ error: "Invalid sign-in challenge" }, 400);
-      return beginOidc({ nativeChallenge: challenge ?? undefined });
+      return beginOidc(req, server, { nativeChallenge: challenge ?? undefined });
     }
     if (method === "POST" && path === "/auth/native/exchange" && oidc) {
       const retry = nativeExchangeLimiter.take(clientKey(req, server));
@@ -1680,7 +1685,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const result = await oidc.complete(req);
       if (!result.ok) {
         // A silent attempt gets one interactive sign-in; that attempt is never silent, so it cannot lead to another.
-        if (result.interactive !== undefined) return beginOidc({ returnTo: result.interactive });
+        if (result.interactive !== undefined) return beginOidc(req, server, { returnTo: result.interactive });
         const res = await pages.page("login", result.status, result.message);
         res.headers.append("Set-Cookie", oidc.clearLoginCookie());
         res.headers.append("Set-Cookie", auth.ssoCookie(false));
@@ -1715,7 +1720,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       // An API token can't load a page, only the operator can.
       if ((await auth.authenticate(req))?.kind !== "operator") {
         // Single sign-on starts by itself unless this browser chose manual login; the phone app signs in natively.
-        if (oidc && auth.signInChoice(req) !== "manual" && !req.headers.get("user-agent")?.includes(DUO_USER_AGENT_PREFIX)) return beginOidc({ silent: true, returnTo: url.pathname + url.search });
+        if (oidc && auth.signInChoice(req) !== "manual" && !req.headers.get("user-agent")?.includes(DUO_USER_AGENT_PREFIX)) return beginOidc(req, server, { silent: true, returnTo: url.pathname + url.search });
         return pages.page("login");
       }
       const identity = (await auth.identity(req)) ?? { method: "token" };

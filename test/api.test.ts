@@ -106,35 +106,32 @@ describe("authentication", () => {
 
   test("POST /login rate-limits per client key with a 429 login page and Retry-After and resets after the window", async () => {
     h = await harness();
-    const postLogin = (token: string, headers: Record<string, string> = {}, server?: { requestIP: () => { address: string; family: "IPv4" | "IPv6"; port: number } | null }) =>
-      h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", headers, body: new URLSearchParams({ token }) }), server);
+    const peer = (address?: string) => (address ? { requestIP: () => ({ address, family: "IPv4" as const, port: 12345 }) } : undefined);
+    const postLogin = (token: string, address?: string, headers: Record<string, string> = {}) =>
+      h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", headers, body: new URLSearchParams({ token }) }), peer(address));
 
     for (let i = 0; i < 10; i++) {
-      expect((await postLogin("wrong-token-0123456789", { "x-forwarded-for": "198.51.100.5, 10.0.0.2" })).status).toBe(401);
+      expect((await postLogin("wrong-token-0123456789", "198.51.100.5")).status).toBe(401);
     }
-    const limited = await postLogin(OPERATOR_TOKEN, { "x-forwarded-for": "198.51.100.5" });
+    // Caller-controlled forwarding headers cannot bypass the peer bucket.
+    const limited = await postLogin(OPERATOR_TOKEN, "198.51.100.5", { "x-forwarded-for": "198.51.100.99", forwarded: "for=198.51.100.99" });
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBe("60");
     expect(limited.headers.get("content-type")).toContain("text/html");
     expect(await limited.text()).toContain('action="/login"');
 
-    // A different client key is unaffected.
-    expect((await postLogin(OPERATOR_TOKEN, { "x-forwarded-for": "198.51.100.6" })).status).toBe(303);
+    // A different peer IP and unknown-peer ("direct") callers have independent buckets.
+    expect((await postLogin(OPERATOR_TOKEN, "198.51.100.6")).status).toBe(303);
+    expect((await postLogin(OPERATOR_TOKEN)).status).toBe(303);
 
     // Retry-After tracks remaining window and resets once the 60s window elapses.
     h.clock.advance(20_000);
-    const stillLimited = await postLogin(OPERATOR_TOKEN, { "x-forwarded-for": "198.51.100.5" });
+    const stillLimited = await postLogin(OPERATOR_TOKEN, "198.51.100.5");
     expect(stillLimited.status).toBe(429);
     expect(stillLimited.headers.get("retry-after")).toBe("40");
 
     h.clock.advance(40_000);
-    expect((await postLogin(OPERATOR_TOKEN, { "x-forwarded-for": "198.51.100.5" })).status).toBe(303);
-
-    // Without X-Forwarded-For, server.requestIP is used before falling back to "direct".
-    const peerServer = { requestIP: () => ({ address: "198.51.100.7", family: "IPv4" as const, port: 12345 }) };
-    for (let i = 0; i < 10; i++) expect((await postLogin("wrong-token-0123456789", {}, peerServer)).status).toBe(401);
-    expect((await postLogin(OPERATOR_TOKEN, {}, peerServer)).status).toBe(429);
-    expect((await postLogin(OPERATOR_TOKEN)).status).toBe(303);
+    expect((await postLogin(OPERATOR_TOKEN, "198.51.100.5")).status).toBe(303);
   });
 
   test("RateLimiter caps tracked keys at 4,096 via expiry sweep and LRU eviction", () => {
