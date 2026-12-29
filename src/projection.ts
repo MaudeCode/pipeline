@@ -5,9 +5,9 @@ import { archiveProblem, type Archive } from "./builds";
 import type { AppleApp, AppleObserver } from "./config";
 import { buildFlags, enabledForDistribution, type Flag } from "./feature-flags";
 import { formatLocal } from "./cron";
-import type { WorkflowJob, WorkflowRun } from "./github";
+import type { ReleaseState, UnreleasedCommit, WorkflowJob, WorkflowRun } from "./github";
 import type { AttemptRow, AttemptState, CatchUp, OccurrenceRow, ScheduleRow, Store, TokenRow, WebhookRow } from "./store";
-import { FULL_SHA, compareVersions, parseVersion } from "./validation";
+import { FULL_SHA, compareVersions, parseVersion, type nextReleases, type suggestRelease } from "./validation";
 
 /** Server-owned presentation state. The UI renders these fields and makes no status decisions. */
 export type Tone = "ok" | "pending" | "warn" | "error" | "neutral";
@@ -37,10 +37,18 @@ function attemptView(a: AttemptRow) {
   };
 }
 
+/** Conclusions of a completed run that are not failures. */
+const QUIET_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
+
+/** Whether a completed run's conclusion represents a failure (non-null and not success, skipped or neutral). */
+export function isFailureConclusion(conclusion: string | null): boolean {
+  return conclusion !== null && !QUIET_CONCLUSIONS.has(conclusion);
+}
+
 /** The one status table for GitHub runs, jobs and steps. */
 export function workflowBadge(status: string, conclusion: string | null): { label: string; tone: Tone } {
   const done = status === "completed";
-  const tone: Tone = !done ? "pending" : conclusion === "success" ? "ok" : conclusion === "skipped" || conclusion === "neutral" ? "neutral" : "error";
+  const tone: Tone = !done ? "pending" : conclusion === "success" ? "ok" : isFailureConclusion(conclusion) || conclusion === null ? "error" : "neutral";
   // A finished run is named by how it ended ("Success", "Timed out"); one still going by where it is ("In progress").
   const words = (done ? (conclusion ?? "unknown") : status).replace(/_/g, " ");
   return { label: words.charAt(0).toUpperCase() + words.slice(1), tone };
@@ -81,12 +89,21 @@ function titledVersion(r: WorkflowRun, name: string): string | null {
   return tag && parseVersion(tag) ? tag : null;
 }
 
+/** Contract run-title prefixes (and deployment job names) from `RELEASES.md` in `MaudeCode/.github`. */
+export const RUN_TITLES = {
+  release: "Release",
+  rebuild: "Rebuild",
+  testflightPublic: "TestFlight Public",
+  deployStaging: "Deploy Staging",
+  promoteProduction: "Promote Production",
+} as const;
+
 /** The version a tag-last release run is for, from its title `Release <tag>`; null for any other run. */
-export const releaseRunTag = (r: WorkflowRun) => titledVersion(r, "Release");
-export const rebuildRunTag = (r: WorkflowRun) => titledVersion(r, "Rebuild");
+export const releaseRunTag = (r: WorkflowRun) => titledVersion(r, RUN_TITLES.release);
+export const rebuildRunTag = (r: WorkflowRun) => titledVersion(r, RUN_TITLES.rebuild);
 
 /** The version a TestFlight Public run makes public, from its title `TestFlight Public <tag>`; null for any other run. */
-export const promotionRunTag = (r: WorkflowRun) => titledVersion(r, "TestFlight Public");
+export const promotionRunTag = (r: WorkflowRun) => titledVersion(r, RUN_TITLES.testflightPublic);
 
 /**
  * How making `tag` public went: its newest TestFlight Public run, queued, running, succeeded or failed (a cancelled
@@ -95,12 +112,12 @@ export const promotionRunTag = (r: WorkflowRun) => titledVersion(r, "TestFlight 
 export function promotionView(runs: WorkflowRun[], tag: string, repository: string) {
   const run = runs.find((r) => promotionRunTag(r) === tag);
   if (!run) return null;
-  const state = run.status === "completed" ? (run.conclusion === "success" ? "succeeded" : "failed") : run.status === "in_progress" ? "running" : "queued";
+  const state = run.status !== "completed" ? (run.status === "in_progress" ? "running" : "queued") : isFailureConclusion(run.conclusion) || run.conclusion !== "success" ? "failed" : "succeeded";
   return { tag, state: state as "queued" | "running" | "succeeded" | "failed", run: runView(run, repository) };
 }
 
 /** What a deployment's run title starts with, which is also the name of the job that deploys. */
-export const DEPLOY_JOBS = { staging: "Deploy Staging", production: "Promote Production" } as const;
+export const DEPLOY_JOBS = { staging: RUN_TITLES.deployStaging, production: RUN_TITLES.promoteProduction } as const;
 export type Environment = keyof typeof DEPLOY_JOBS;
 
 /** The commit a run deploys to `environment`, from its title `Deploy Staging <sha>` or `Promote Production <sha>`; null for any other run. */
@@ -148,6 +165,79 @@ export function releaseAttempt(runs: WorkflowRun[], latest: string | null, repos
     run: runView(run, repository),
   };
 }
+
+export type ReleaseRebuild = {
+  tag: string | null;
+  publicTag: string | null;
+  available: boolean;
+  run: ReturnType<typeof runView> | null;
+};
+
+export type ReleaseComparison = {
+  unreleased: number | null;
+  commits: Omit<UnreleasedCommit, "body">[];
+  compareUrl: string | null;
+  next: ReturnType<typeof nextReleases>;
+  suggested: ReturnType<typeof suggestRelease>;
+};
+
+export type ReleasePublic = {
+  workflow: string;
+  runs: NonNullable<ReturnType<typeof promotionView>>[];
+};
+
+export type ReleaseDeployment = {
+  staging: ReturnType<typeof environmentView>;
+  production: ReturnType<typeof environmentView>;
+  aheadOfProduction: boolean;
+  canPromote: boolean;
+  promoteBlocked: { ci: "running" | "failed" | "missing"; reason: string } | null;
+};
+
+export type ReleaseViewInput = {
+  repository: string;
+  checkedAt: string;
+  workflow?: string | null;
+  buildIntent?: boolean;
+  rebuild?: ReleaseRebuild | null;
+  attempt?: ReturnType<typeof releaseAttempt>;
+  htmlUrl: string;
+  defaultBranch: string;
+  head: ReleaseState["head"];
+  latest: { tag: string; releasedAt: number | null } | null;
+  comparison: ReleaseComparison;
+  runs: WorkflowRun[];
+  public?: ReleasePublic | null;
+  deployment?: ReleaseDeployment | null;
+};
+
+/** Assemble a repository's release view with one canonical shape across live reads and demo snapshots. */
+export function buildReleaseView(input: ReleaseViewInput) {
+  const workflow = input.workflow ?? null;
+  return {
+    rebuild: input.rebuild ?? null,
+    repository: input.repository,
+    checkedAt: input.checkedAt,
+    mode: workflow ? ("dispatch" as const) : ("tag" as const),
+    workflow,
+    ...(input.buildIntent && { buildIntent: true }),
+    attempt: input.attempt ?? null,
+    htmlUrl: input.htmlUrl,
+    defaultBranch: input.defaultBranch,
+    head: input.head,
+    latest: input.latest && {
+      tag: input.latest.tag,
+      url: `${input.htmlUrl}/releases/tag/${encodeURIComponent(input.latest.tag)}`,
+      releasedAt: iso(input.latest.releasedAt),
+    },
+    ...input.comparison,
+    runs: input.runs.map((r) => runView(r, input.repository)),
+    public: input.public ?? null,
+    deployment: input.deployment ?? null,
+  };
+}
+
+export type ReleaseView = ReturnType<typeof buildReleaseView>;
 
 export function jobView(j: WorkflowJob) {
   return { ...j, badge: workflowBadge(j.status, j.conclusion), steps: j.steps.map((s) => ({ ...s, badge: workflowBadge(s.status, s.conclusion) })) };

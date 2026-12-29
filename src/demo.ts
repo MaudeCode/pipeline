@@ -3,8 +3,9 @@ import { importFlags } from "./feature-flags";
 import type { App } from "./app";
 import { nextOccurrence, parseCron } from "./cron";
 import { blobSha, DEMO_REPOSITORIES, type FakeGitHub } from "./fake-github";
+import { WORKFLOWS } from "./github";
 import { randomBytes } from "node:crypto";
-import { buildView, flagView, runView } from "./projection";
+import { RUN_TITLES, buildReleaseView, buildView, flagView } from "./projection";
 import { NO_PERMISSIONS, type Permissions, type TokenLimits } from "./store";
 import { nextReleases, suggestRelease } from "./validation";
 
@@ -91,7 +92,7 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
       sourceId: "offline-launch", featureId: "offline", testing: "Open a saved article in airplane mode.",
       summary: "Keep reading without a connection.", approved: false,
     } },
-    { number: "44", workflow: "ci.yml", variant: "distribution", note: {
+    { number: "44", workflow: WORKFLOWS.ci, variant: "distribution", note: {
       sourceId: "links", summary: "Open saved links faster.", approved: true,
     } },
   ] as const;
@@ -174,7 +175,7 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
   await dispatch(smoke, 20_000, null, "manual");
   for (const [hours, outcome] of [[1, "success"], [2, "unknown"], [3, "success"], [4, "success"]] as const) await dispatch(smoke, hours * HOUR, outcome);
 
-  await dispatch(await schedule("Mobile weekly build", mobile, "ci.yml", "0 9 * * 1"), 6 * DAY, "rejected");
+  await dispatch(await schedule("Mobile weekly build", mobile, WORKFLOWS.ci, "0 9 * * 1"), 6 * DAY, "rejected");
 
   const paused = await schedule("Site link check", site, "nightly.yml", "30 6 * * *");
   await dispatch(paused, 10 * DAY, "success");
@@ -187,14 +188,17 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
     const htmlUrl = `${fake.htmlBase ?? fake.url}/${worker}`;
     const { sha, message } = fake.head(worker);
     const id = fake.runs.find((r) => r.repository === worker && r.ref === tag)?.id ?? 0;
-    const run = { id, name: "Release", title: `Release on ${tag}`, event: "push", url: "", htmlUrl: `${htmlUrl}/actions/runs/${id}`, status: "completed", conclusion: "success", createdAt: releasedAt, updatedAt: releasedAt + 3 * MINUTE, headBranch: tag, headSha: sha, attempt: 1 };
-    const view = {
-      repository: worker, checkedAt: new Date(checkedAt).toISOString(), mode: "tag", rebuild: null, attempt: null, htmlUrl, defaultBranch: "main",
+    const run = { id, name: RUN_TITLES.release, title: `${RUN_TITLES.release} on ${tag}`, event: "push", url: "", htmlUrl: `${htmlUrl}/actions/runs/${id}`, status: "completed", conclusion: "success", createdAt: releasedAt, updatedAt: releasedAt + 3 * MINUTE, headBranch: tag, headSha: sha, attempt: 1 };
+    const view = buildReleaseView({
+      repository: worker,
+      checkedAt: new Date(checkedAt).toISOString(),
+      htmlUrl,
+      defaultBranch: "main",
       head: { sha, message, committedAt: new Date(releasedAt).toISOString(), url: `${htmlUrl}/commit/${sha}` },
-      latest: { tag, url: `${htmlUrl}/releases/tag/${tag}`, releasedAt: new Date(releasedAt).toISOString() },
-      unreleased: 0, commits: [], compareUrl: `${htmlUrl}/compare/${tag}...${sha}`, next: nextReleases(tag), suggested: suggestRelease(tag, []),
-      runs: [runView(run, worker)], public: null, deployment: null,
-    };
+      latest: { tag, releasedAt },
+      comparison: { unreleased: 0, commits: [], compareUrl: `${htmlUrl}/compare/${tag}...${sha}`, next: nextReleases(tag), suggested: suggestRelease(tag, []) },
+      runs: [run],
+    });
     await store.remember(source, "release", worker, view, { active: false, outdated: false });
   }
 }

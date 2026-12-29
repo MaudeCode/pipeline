@@ -1,5 +1,6 @@
 import { createHash, generateKeyPairSync, randomBytes, verify, type KeyObject } from "node:crypto";
-import { readWorkflow } from "./github";
+import { readWorkflow, WORKFLOWS } from "./github";
+import { RUN_TITLES } from "./projection";
 
 export const blobSha = (content: string) => createHash("sha1").update(content).digest("hex");
 
@@ -56,25 +57,25 @@ export type FakeRefs = { defaultBranch: string; branches: string[]; tags: string
 const NIGHTLY: FakeWorkflow = { name: "Nightly", path: ".github/workflows/nightly.yml", content: "on:\n  workflow_dispatch:\n  schedule:\n    - cron: '0 3 * * *'\n" };
 const DEMO_WORKFLOWS: FakeWorkflow[] = [
   NIGHTLY,
-  { name: "Release", path: ".github/workflows/release.yml", content: "on: [push, workflow_dispatch]\n" },
-  { name: "CI", path: ".github/workflows/ci.yml", content: "on: push\n" },
+  { name: RUN_TITLES.release, path: `.github/workflows/${WORKFLOWS.release}`, content: "on: [push, workflow_dispatch]\n" },
+  { name: "CI", path: `.github/workflows/${WORKFLOWS.ci}`, content: "on: push\n" },
 ];
 /** A release workflow by the tag-last contract (RELEASES.md in MaudeCode/.github): dispatched with the version and commit, it tags last. */
 export const TAG_LAST_RELEASE: FakeWorkflow = {
-  name: "Release",
-  path: ".github/workflows/release.yml",
-  content: "name: Release\nrun-name: Release ${{ inputs.tag }}\non:\n  workflow_dispatch:\n    inputs:\n      tag: { required: true, type: string }\n      sha: { required: true, type: string }\n",
+  name: RUN_TITLES.release,
+  path: `.github/workflows/${WORKFLOWS.release}`,
+  content: `name: ${RUN_TITLES.release}\nrun-name: ${RUN_TITLES.release} \${{ inputs.tag }}\non:\n  workflow_dispatch:\n    inputs:\n      tag: { required: true, type: string }\n      sha: { required: true, type: string }\n`,
 };
 export const REBUILD_RELEASE: FakeWorkflow = {
   ...TAG_LAST_RELEASE,
-  content: TAG_LAST_RELEASE.content!.replace("run-name: Release", "run-name: ${{ inputs.rebuild && 'Rebuild' || 'Release' }}") +
+  content: TAG_LAST_RELEASE.content!.replace(`run-name: ${RUN_TITLES.release}`, `run-name: \${{ inputs.rebuild && '${RUN_TITLES.rebuild}' || '${RUN_TITLES.release}' }}`) +
     "      rebuild: { type: boolean, default: false }\n",
 };
 /** The workflow that makes a shipped TestFlight build public, by the same contract: dispatched with the version's tag. */
 export const TESTFLIGHT_PUBLIC: FakeWorkflow = {
-  name: "TestFlight Public",
-  path: ".github/workflows/testflight-public.yml",
-  content: "name: TestFlight Public\nrun-name: TestFlight Public ${{ inputs.tag }}\non:\n  workflow_dispatch:\n    inputs:\n      tag: { required: true, type: string }\n",
+  name: RUN_TITLES.testflightPublic,
+  path: `.github/workflows/${WORKFLOWS.testflightPublic}`,
+  content: `name: ${RUN_TITLES.testflightPublic}\nrun-name: ${RUN_TITLES.testflightPublic} \${{ inputs.tag }}\non:\n  workflow_dispatch:\n    inputs:\n      tag: { required: true, type: string }\n`,
 };
 
 const deploys = (name: string, file: string, runName: string, automatic: string): FakeWorkflow => ({
@@ -83,10 +84,10 @@ const deploys = (name: string, file: string, runName: string, automatic: string)
   content: `name: ${name}\nrun-name: ${name} \${{ ${runName} }}\non:\n${automatic}  workflow_dispatch:\n    inputs:\n      sha: { required: true, type: string }\n`,
 });
 /** The hosted deployment workflows, by the same contract: staging deploys each commit CI passes on, production only when dispatched. */
-export const DEPLOY_STAGING = deploys("Deploy Staging", "deploy-staging.yml", "inputs.sha || github.event.workflow_run.head_sha", "  workflow_run: { workflows: [CI], types: [completed], branches: [main] }\n");
+export const DEPLOY_STAGING = deploys(RUN_TITLES.deployStaging, WORKFLOWS.deployStaging, "inputs.sha || github.event.workflow_run.head_sha", "  workflow_run: { workflows: [CI], types: [completed], branches: [main] }\n");
 /** The staging workflow of a site Vercel deploys from Git: Vercel announces each deployment, and the run records it. */
-export const RECORD_STAGING = deploys("Deploy Staging", "deploy-staging.yml", "inputs.sha || github.event.client_payload.git.sha", "  repository_dispatch: { types: [vercel.deployment.success] }\n");
-export const PROMOTE_PRODUCTION = deploys("Promote Production", "promote-production.yml", "inputs.sha", "");
+export const RECORD_STAGING = deploys(RUN_TITLES.deployStaging, WORKFLOWS.deployStaging, "inputs.sha || github.event.client_payload.git.sha", "  repository_dispatch: { types: [vercel.deployment.success] }\n");
+export const PROMOTE_PRODUCTION = deploys(RUN_TITLES.promoteProduction, WORKFLOWS.promoteProduction, "inputs.sha", "");
 
 /**
  * Local stand-in for the GitHub REST endpoints the scheduler uses: App installation tokens,
@@ -270,9 +271,9 @@ export class FakeGitHub {
     const done = (repository: string, workflow: string, event: string, ref: string, conclusion: string, minutes: number) =>
       this.addRun({ repository, workflow, event, ref, status: "completed", conclusion, createdAt: ago(minutes) });
     const madePublic = (repository: string, tag: string, conclusion: string, minutes: number) =>
-      this.addRun({ repository, workflow: "testflight-public.yml", ref: "main", inputs: { tag }, status: "completed", conclusion, createdAt: ago(minutes) });
+      this.addRun({ repository, workflow: WORKFLOWS.testflightPublic, ref: "main", inputs: { tag }, status: "completed", conclusion, createdAt: ago(minutes) });
     const deployed = (repository: string, workflow: string, sha: string, conclusion: string, minutes: number) =>
-      this.addRun({ repository, workflow, event: workflow === "deploy-staging.yml" ? "workflow_run" : "workflow_dispatch", ref: "main", inputs: { sha }, status: "completed", conclusion, createdAt: ago(minutes) });
+      this.addRun({ repository, workflow, event: workflow === WORKFLOWS.deployStaging ? "workflow_run" : "workflow_dispatch", ref: "main", inputs: { sha }, status: "completed", conclusion, createdAt: ago(minutes) });
     for (const r of DEMO_REPOSITORIES) {
       this.setWorkflows(r, DEMO_WORKFLOWS);
       this.setRefs(r, { defaultBranch: "main", branches: ["main", "develop"], tags: [] });
@@ -285,53 +286,53 @@ export class FakeGitHub {
 
     headAt(api, 2 * 24 * 60);
     this.setRefs(api, { defaultBranch: "main", branches: ["main", "develop"], tags: ["v1.3.0", "v1.4.0"] });
-    done(api, "release.yml", "push", "v1.4.0", "success", 2 * 24 * 60);
+    done(api, WORKFLOWS.release, "push", "v1.4.0", "success", 2 * 24 * 60);
     this.setWorkflows(api, [...DEMO_WORKFLOWS, TESTFLIGHT_PUBLIC]);
     madePublic(api, "v1.4.0", "success", 24 * 60);
     this.commit(api, "feat: show the next run in the schedule list", ago(20 * 60));
     this.commit(api, "fix: keep the history filter on narrow screens", ago(3 * 60));
     done(api, "nightly.yml", "schedule", "main", "success", 20 * 60);
-    const failed = done(api, "ci.yml", "push", "main", "failure", 60);
+    const failed = done(api, WORKFLOWS.ci, "push", "main", "failure", 60);
     const line = (i: number) => `2026-01-01T12:00:${String(i % 60).padStart(2, "0")}.0000000Z line ${i} of a build log that is wider than any phone screen`;
     this.jobLogs.set(failed.id * 10 + 1, `${Array.from({ length: 200 }, (_, i) => line(i)).join("\n")}\nError: tests failed\n`);
 
     this.setRefs(web, { defaultBranch: "main", branches: ["main"], tags: ["v1.9.0", "v2.0.0"] });
-    this.addRun({ repository: web, workflow: "release.yml", event: "push", ref: "v2.0.0", status: "in_progress", conclusion: null, createdAt: this.now() - 20_000 });
-    done(web, "ci.yml", "push", "main", "success", 30);
+    this.addRun({ repository: web, workflow: WORKFLOWS.release, event: "push", ref: "v2.0.0", status: "in_progress", conclusion: null, createdAt: this.now() - 20_000 });
+    done(web, WORKFLOWS.ci, "push", "main", "success", 30);
     this.setWorkflows(web, [...DEMO_WORKFLOWS, DEPLOY_STAGING, PROMOTE_PRODUCTION]);
     const live = this.head(web).sha;
-    deployed(web, "deploy-staging.yml", live, "success", 6 * 60);
-    deployed(web, "promote-production.yml", live, "success", 5 * 60);
-    deployed(web, "deploy-staging.yml", this.commit(web, "fix: load the dashboard fonts once", ago(28)), "failure", 26);
+    deployed(web, WORKFLOWS.deployStaging, live, "success", 6 * 60);
+    deployed(web, WORKFLOWS.promoteProduction, live, "success", 5 * 60);
+    deployed(web, WORKFLOWS.deployStaging, this.commit(web, "fix: load the dashboard fonts once", ago(28)), "failure", 26);
 
     headAt(mobile, 5 * 24 * 60);
     this.setRefs(mobile, { defaultBranch: "main", branches: ["main"], tags: ["v0.8.0"] });
-    done(mobile, "release.yml", "push", "v0.8.0", "failure", 5 * 24 * 60);
+    done(mobile, WORKFLOWS.release, "push", "v0.8.0", "failure", 5 * 24 * 60);
     this.setWorkflows(mobile, [...DEMO_WORKFLOWS, TESTFLIGHT_PUBLIC]);
     madePublic(mobile, "v0.8.0", "failure", 4 * 24 * 60);
     this.commit(mobile, "chore: bump the base image", ago(26 * 60));
     done(mobile, "nightly.yml", "schedule", "main", "success", 60);
-    done(mobile, "ci.yml", "push", "main", "success", 50);
+    done(mobile, WORKFLOWS.ci, "push", "main", "success", 50);
 
     const pricing = this.commit(site, "feat: add the pricing page", ago(4 * 60));
     const hero = this.commit(site, "fix: tighten the hero copy", ago(3 * 60));
     this.setWorkflows(site, [...DEMO_WORKFLOWS, DEPLOY_STAGING, PROMOTE_PRODUCTION]);
-    deployed(site, "deploy-staging.yml", pricing, "success", 3 * 60 + 50);
-    deployed(site, "promote-production.yml", pricing, "success", 3 * 60 + 30);
-    deployed(site, "deploy-staging.yml", hero, "success", 2 * 60 + 50);
+    deployed(site, WORKFLOWS.deployStaging, pricing, "success", 3 * 60 + 50);
+    deployed(site, WORKFLOWS.promoteProduction, pricing, "success", 3 * 60 + 30);
+    deployed(site, WORKFLOWS.deployStaging, hero, "success", 2 * 60 + 50);
     this.ranCi(site, hero, "success", ago(2 * 60 + 55));
     // Open retry-demo, refresh and retry to see a temporary read failure without dispatching.
-    const retry = done(site, "ci.yml", "push", "retry-demo", "failure", 24 * 60);
+    const retry = done(site, WORKFLOWS.ci, "push", "retry-demo", "failure", 24 * 60);
     retry.reads = [null, this.runUnavailable()];
-    done(site, "ci.yml", "push", "main", "success", 3 * 60);
+    done(site, WORKFLOWS.ci, "push", "main", "success", 3 * 60);
     // A branch name longer than a list row, as dependency bots make them.
-    done(site, "ci.yml", "pull_request", "fast-update/ghcr.io-example-org-pipeline-1.x", "success", 25);
+    done(site, WORKFLOWS.ci, "pull_request", "fast-update/ghcr.io-example-org-pipeline-1.x", "success", 25);
 
     this.setWorkflows(cli, [NIGHTLY, REBUILD_RELEASE, DEMO_WORKFLOWS[2]!, TESTFLIGHT_PUBLIC, RECORD_STAGING, PROMOTE_PRODUCTION]);
     headAt(cli, 3 * 24 * 60);
     this.setRefs(cli, { defaultBranch: "main", branches: ["main"], tags: ["v0.4.0"] });
     const release = (tag: string, conclusion: string, minutes: number) =>
-      this.addRun({ repository: cli, workflow: "release.yml", ref: "main", inputs: { tag, sha: this.head(cli).sha }, status: "completed", conclusion, createdAt: ago(minutes) });
+      this.addRun({ repository: cli, workflow: WORKFLOWS.release, ref: "main", inputs: { tag, sha: this.head(cli).sha }, status: "completed", conclusion, createdAt: ago(minutes) });
     release("v0.4.0", "success", 3 * 24 * 60);
     this.commit(cli, "feat: add the --json flag", ago(2 * 60));
     release("v0.5.0", "failure", 90);
@@ -339,11 +340,11 @@ export class FakeGitHub {
     const broken = this.commit(cli, "fix: print the version with --version", ago(45));
     this.ranCi(cli, broken, "failure", ago(42));
     const announced = (sha: string, conclusion: string, minutes: number) =>
-      this.addRun({ repository: cli, workflow: "deploy-staging.yml", event: "repository_dispatch", ref: "main", inputs: { sha }, status: "completed", conclusion, createdAt: ago(minutes) });
+      this.addRun({ repository: cli, workflow: WORKFLOWS.deployStaging, event: "repository_dispatch", ref: "main", inputs: { sha }, status: "completed", conclusion, createdAt: ago(minutes) });
     announced(broken, "success", 43);
     // Vercel announces the repository's other deployments too, and their runs skip every job.
     announced(broken, "skipped", 41);
-    done(cli, "ci.yml", "push", "main", "success", 100);
+    done(cli, WORKFLOWS.ci, "push", "main", "success", 100);
 
     this.flagManifests.set(this.head(mobile).sha, JSON.stringify({ version: 1, features: [
       { id: "offline", name: "Offline reading", rationale: "Read on flights", owner: "Mobile", activationTicket: "APP-1", prerequisites: ["APP-2"] },
@@ -364,8 +365,8 @@ export class FakeGitHub {
     ] }));
     headAt(worker, 60);
     this.setRefs(worker, { defaultBranch: "main", branches: ["main"], tags: ["v2.3.0", "v2.3.1"] });
-    done(worker, "release.yml", "push", "v2.3.0", "success", 6 * 24 * 60);
-    done(worker, "release.yml", "push", "v2.3.1", "success", 60);
+    done(worker, WORKFLOWS.release, "push", "v2.3.0", "success", 6 * 24 * 60);
+    done(worker, WORKFLOWS.release, "push", "v2.3.1", "success", 60);
     this.refusedReads.add(tagList(worker));
 
     for (let i = 144; i > 0; i--) this.addDelivery("workflow_run", DEMO_REPOSITORIES[i % 3]!, 204, ago(i * 20));
@@ -506,7 +507,7 @@ export class FakeGitHub {
 
   /** A finished CI run for a commit pushed to the default branch. */
   ranCi(repository: string, sha: string, conclusion = "success", createdAt = this.now()): FakeRun {
-    return this.addRun({ repository, workflow: "ci.yml", event: "push", ref: "main", sha, status: "completed", conclusion, createdAt });
+    return this.addRun({ repository, workflow: WORKFLOWS.ci, event: "push", ref: "main", sha, status: "completed", conclusion, createdAt });
   }
 
   /** Put back a run this fake created in an earlier life, under its old ID, so what recorded that ID still finds it. */
@@ -525,7 +526,7 @@ export class FakeGitHub {
   private finish(run: FakeRun, conclusion: string): void {
     Object.assign(run, { status: "completed", conclusion });
     const { tag, sha } = run.inputs;
-    if (conclusion !== "success" || typeof tag !== "string" || typeof sha !== "string" || this.runName(run) !== `Release ${tag}`) return;
+    if (conclusion !== "success" || typeof tag !== "string" || typeof sha !== "string" || this.runName(run) !== `${RUN_TITLES.release} ${tag}`) return;
     const tags = this.tagRefs.get(run.repository) ?? new Map();
     if (!tags.has(tag)) {
       tags.set(tag, { sha: this.annotate(tag, sha, tag), type: "tag" });
@@ -542,7 +543,7 @@ export class FakeGitHub {
   private runName(run: FakeRun): string | null {
     const content = this.workflowOf(run)?.content;
     const name = content ? (Bun.YAML.parse(content) as { "run-name"?: unknown } | null)?.["run-name"] : undefined;
-    return typeof name === "string" ? name.replace("${{ inputs.rebuild && 'Rebuild' || 'Release' }}", String(run.inputs.rebuild) === "true" ? "Rebuild" : "Release")
+    return typeof name === "string" ? name.replace(`\${{ inputs.rebuild && '${RUN_TITLES.rebuild}' || '${RUN_TITLES.release}' }}`, String(run.inputs.rebuild) === "true" ? RUN_TITLES.rebuild : RUN_TITLES.release)
       // A staging run CI started carries its commit in the same input, in place of the event that started it.
       .replace(/\$\{\{\s*inputs\.(\w+)(?: \|\| [\w.]+)?\s*\}\}/g, (_, key: string) => String(run.inputs[key] ?? "")) : null;
   }
@@ -887,7 +888,7 @@ export class FakeGitHub {
         tags.set(name, { sha: body.sha, type: "tag" });
         if (this.tagListLagMs) this.tagListedAt.set(`${repository}/${name}`, this.now() + this.tagListLagMs);
         // Like a pushed tag, a v* tag starts the repository's tag-triggered release workflow.
-        if (name.startsWith("v")) this.addRun({ repository, workflow: "release.yml", event: "push", ref: name, status: "queued", conclusion: null, createdAt: this.now() });
+        if (name.startsWith("v")) this.addRun({ repository, workflow: WORKFLOWS.release, event: "push", ref: name, status: "queued", conclusion: null, createdAt: this.now() });
         return Response.json({ ref: body.ref, object: { sha: body.sha, type: "tag" } }, { status: 201 });
       }
       return notFound();

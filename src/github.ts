@@ -14,13 +14,14 @@ const INSTALLED_TTL_MS = HOUR_MS;
 const MAX_CONCURRENT_REQUESTS = 8;
 /** How long a repository's workflow and ref lists are reused before GitHub is asked again. */
 const LISTING_TTL_MS = 60_000;
-/** The file of the workflow that makes a shipped TestFlight build public, by the contract in MaudeCode/.github. */
-const PUBLIC_WORKFLOW = "testflight-public.yml";
-/** The files of the workflows that deploy a commit to staging and promote it to production, by the same contract. */
-export const STAGING_WORKFLOW = "deploy-staging.yml";
-export const PROMOTE_WORKFLOW = "promote-production.yml";
-/** The file of the workflow a commit must have passed before it is promoted, by the same contract. */
-export const CI_WORKFLOW = "ci.yml";
+/** Contract workflow filenames in `.github/workflows/`, by `RELEASES.md` in `MaudeCode/.github`. */
+export const WORKFLOWS = {
+  release: "release.yml",
+  testflightPublic: "testflight-public.yml",
+  deployStaging: "deploy-staging.yml",
+  promoteProduction: "promote-production.yml",
+  ci: "ci.yml",
+} as const;
 /** Branch and tag lists stop after this many pages of 100. */
 const REF_PAGE_LIMIT = 10;
 /** A tag may be of another tag. Anyone who can push tags decides how deep that goes, and each level is a request. */
@@ -733,7 +734,7 @@ export class GitHubClient {
       // One file is read: release.yml, or the workflow GitHub itself lists as active under the name Release. The
       // directory can hold anything a collaborator pushed, so it is never read through to find one.
       const named = () => this.listWorkflows(target.fullName).then((list) => list.workflows.find((w) => w.name === "Release")?.file);
-      const file = files.some((f) => f.path === ".github/workflows/release.yml") ? "release.yml" : await named();
+      const file = files.some((f) => f.path === `.github/workflows/${WORKFLOWS.release}`) ? WORKFLOWS.release : await named();
       const candidate = file && files.find((f) => f.path === `.github/workflows/${file}`);
       if (!candidate || !file) return null;
       const definition = await this.workflowFile(target, candidate.sha);
@@ -821,9 +822,9 @@ export class GitHubClient {
       this.defaultHead(target, repo.default_branch),
       this.paginate(`${repoPath(target)}/git/matching-refs/tags/v?per_page=100`, token, (b) => b as { ref: string; object: TagRef }[], "Listing tags failed"),
       this.releaseWorkflow(target),
-      this.contractWorkflow(target, PUBLIC_WORKFLOW, "takesTag"),
-      this.contractWorkflow(target, STAGING_WORKFLOW, "takesSha"),
-      this.contractWorkflow(target, PROMOTE_WORKFLOW, "takesSha"),
+      this.contractWorkflow(target, WORKFLOWS.testflightPublic, "takesTag"),
+      this.contractWorkflow(target, WORKFLOWS.deployStaging, "takesSha"),
+      this.contractWorkflow(target, WORKFLOWS.promoteProduction, "takesSha"),
     ]);
     const tags = new Map(refs.items.map((r) => [r.ref.replace(/^refs\/tags\//, ""), r.object]));
     return {

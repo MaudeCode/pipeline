@@ -10,16 +10,16 @@ import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Identi
 import { appleKey, type AppleApp, type AppleObserver, type Config } from "./config";
 import { ConnectionError, connectedApps, kanvilProjects, seal, unseal, type Connections } from "./connections";
 import { DatabaseUnavailable, postgres, sqlite } from "./database";
-import { CI_WORKFLOW, GitHubClient, GitHubError, LOG_LIMIT_BYTES, PROMOTE_WORKFLOW, STAGING_WORKFLOW, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
+import { GitHubClient, GitHubError, LOG_LIMIT_BYTES, WORKFLOWS, type ReleaseState, type TagRef, type WorkflowRun } from "./github";
 import { Logger } from "./log";
 import { createMcp } from "./mcp";
 import { CALLBACK_PATH, Oidc } from "./oidc";
-import { relayView, DEPLOY_JOBS, FLAG_STATES, OUTCOMES, announced, buildHistoryView, buildView, catalogView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome, trackingView } from "./projection";
+import { relayView, DEPLOY_JOBS, FLAG_STATES, OUTCOMES, RUN_TITLES, announced, buildHistoryView, buildReleaseView, buildView, catalogView, changelogView, cleanupView, deployedRunSha, distributionView, environmentView, flagView, jobView, occurrenceViews, promotionRunTag, promotionView, rebuildRunTag, releaseAttempt, releaseRunTag, runView, scheduleView, scheduleViews, tokenView, webhookEventsView, webhookView, webhookWorks, type Environment, type Outcome, trackingView } from "./projection";
 import { TIME_ZONES, occurrences, parseCron, runsCloserThan } from "./cron";
 import { CowtailNotifier } from "./notify";
 import { CATCH_UP_MS, Scheduler } from "./scheduler";
 import { IDLE_ANSWER_MS, SAVED_KINDS, Store, WEBHOOK_ANSWER_MS, type CatchUp, type Change, type FixedKind, type Permissions, type ReleaseRun, type SavedKind, type ScheduleFields, type ScheduleRow, type TokenRow, type WebhookRow } from "./store";
-import { relayId, relayReplay, FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateAppleWebhook, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type ReleaseFields, type Validation } from "./validation";
+import { relayId, relayReplay, FULL_SHA, buildInput, noteWrite, productReceipt, compareVersions, flagWrite, latestRelease, nextReleases, parseVersion, suggestRelease, validateAppleKey, validateAppleWebhook, validateDeployment, validateHistory, validateKanvil, validatePatchAfterDays, validatePromotion, validateRelease, validateSchedule, validateTicketProject, validateTiming, validateToken, workflowReference, type DeploymentFields, type FieldErrors, type ReleaseFields, type Validation } from "./validation";
 import { connectRelay, relayApp, RELAY_BODY_LIMIT, type CachePeer, diagnostics, relayHealth, replay, type RelayQuery } from "./relay";
 import { APPLE_PATH, WEBHOOK_PATH, webhookLimit, madeStale, type Delivery, type SavedRelease } from "./webhook";
 
@@ -337,14 +337,26 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   const CONTENT_SECURITY_POLICY = `default-src 'self'; img-src 'self'${oidc ? ` ${oidc.origin}` : ""}; frame-ancestors 'none'; form-action 'self'; base-uri 'none'`;
   const REPOSITORIES_UNAVAILABLE = "Could not load repositories from GitHub";
 
-  /** GitHub's spelling of an installed repository, or null. 503 when the installed list can't be loaded. */
-  async function installedRepository(name: string): Promise<string | null> {
+  /** Narrow a repository list to what this caller may reach. */
+  const filterReachable = (principal: Principal, repositories: string[]) =>
+    principal.kind === "token" ? repositories.filter((r) => inRepositories(principal.token, r)) : repositories;
+
+  /** Run a read against the installed-repository list, turning failures into the standard 503. */
+  async function withInstalled<T>(read: () => Promise<T>): Promise<T> {
     try {
-      return await github.canonicalRepository(name);
+      return await read();
     } catch (err) {
       log.warn(REPOSITORIES_UNAVAILABLE, { error: err });
       throw new HttpError(503, { error: REPOSITORIES_UNAVAILABLE });
     }
+  }
+
+  /** GitHub's spelling of an installed repository, or null. 503 when the installed list can't be loaded. */
+  const installedRepository = (name: string) => withInstalled(() => github.canonicalRepository(name));
+
+  /** Every installed repository this caller can reach. 503 when the installed list can't be loaded. */
+  async function reachableRepositories(principal: Principal): Promise<string[]> {
+    return filterReachable(principal, await withInstalled(() => github.installedRepositories()));
   }
 
   /** The same, as this caller sees it: to a token, a repository outside its list is not installed. */
@@ -468,14 +480,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
 
   /** The newest runs across every repository this caller can reach. A repository GitHub would not answer for is named, not fatal. */
   async function allRuns(principal: Principal, limit: number, fresh: boolean) {
-    let repositories: string[];
-    try {
-      repositories = await github.installedRepositories();
-    } catch (err) {
-      log.warn(REPOSITORIES_UNAVAILABLE, { error: err });
-      throw new HttpError(503, { error: REPOSITORIES_UNAVAILABLE });
-    }
-    if (principal.kind === "token") repositories = repositories.filter((r) => inRepositories(principal.token, r));
+    const repositories = await reachableRepositories(principal);
     const lists = await Promise.all(repositories.map((r) => answerAbout("runs", r, fresh).catch((err) => {
       if (err instanceof DatabaseUnavailable) throw err;
       return null;
@@ -569,7 +574,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   /** Why CI keeps a commit from production: it needs a successful run on the default branch, as the promotion workflow checks too. Null when it has one. */
   async function ciBlock(repository: string, sha: string, branch: string) {
     // A pull request from a fork's own "main" runs on "main" as well.
-    const runs = (await fromGitHub("the commit's CI", () => github.listRuns(repository, { workflow: CI_WORKFLOW, branch, sha, limit: 100 }).catch((err) => {
+    const runs = (await fromGitHub("the commit's CI", () => github.listRuns(repository, { workflow: WORKFLOWS.ci, branch, sha, limit: 100 }).catch((err) => {
       if (err instanceof GitHubError && err.status === 404) return []; // no such workflow
       throw err;
     }))).filter((r) => r.event !== "pull_request");
@@ -628,7 +633,11 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     // Public review belongs to a specific build. An older promotion cannot cover a replacement.
     const currentPromotions = processed ? promotions.filter((r) => promotionRunTag(r) !== stable || r.id > processed.id) : promotions;
     const publicTag = processed ? stable : latest;
-    const view = {
+    const view = buildReleaseView({
+      repository,
+      checkedAt,
+      workflow: state.workflow,
+      buildIntent: state.buildIntent,
       rebuild: builds && {
         tag: stable,
         publicTag,
@@ -636,27 +645,22 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
           !runs.some((r) => r.status !== "completed") && !promotions.some((r) => r.status !== "completed"),
         run: builds[0] ? runView(builds[0], repository) : null,
       },
-      repository,
-      checkedAt,
-      mode: state.workflow ? ("dispatch" as const) : ("tag" as const),
-      workflow: state.workflow,
-      ...(state.buildIntent && { buildIntent: true }),
       attempt,
       htmlUrl: state.htmlUrl,
       defaultBranch: state.defaultBranch,
       head: state.head,
-      latest: latest && { tag: latest, url: `${state.htmlUrl}/releases/tag/${encodeURIComponent(latest)}`, releasedAt: released === null ? null : new Date(released).toISOString() },
-      ...comparison,
-      runs: (state.workflow ? runs.filter((r) => latest !== null && (releaseRunTag(r) === latest || rebuildRunTag(r) === latest)) : runs).map((r) => runView(r, repository)),
+      latest: latest ? { tag: latest, releasedAt: released } : null,
+      comparison,
+      runs: state.workflow ? runs.filter((r) => latest !== null && (releaseRunTag(r) === latest || rebuildRunTag(r) === latest)) : runs,
       // Making the shipped version's TestFlight build public, when the repository has the workflow for it: the newest
       // run for the version the page shows.
-      public: state.publicWorkflow && {
+      public: state.publicWorkflow ? {
         workflow: state.publicWorkflow,
-        runs: [publicTag && promotionView(currentPromotions, publicTag, repository)].filter((p) => p !== null),
-      },
+        runs: [publicTag ? promotionView(currentPromotions, publicTag, repository) : null].filter((p) => p !== null),
+      } : null,
       // What staging and production run, when the repository has a workflow for either.
       deployment: state.stagingWorkflow || state.promoteWorkflow ? await deploymentView(repository, state, { staging, production }) : null,
-    };
+    });
     const active = [...runs, ...promotions, ...staging, ...production].some((r) => r.status !== "completed") || view.deployment?.promoteBlocked?.ci === "running";
     // A successful tag-last run can precede its tag in GitHub's list, and no delivery says when the tag appears.
     return { ...view, active, settling: attempt?.run.conclusion === "success" };
@@ -859,7 +863,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     github.invalidateReads(repository);
     const state = await fromGitHub("the repository's releases", () => github.releaseState(repository));
     const workflow = state.publicWorkflow;
-    if (!workflow) throw new HttpError(422, { error: `${repository} has no TestFlight Public workflow (.github/workflows/testflight-public.yml taking a tag)` });
+    if (!workflow) throw new HttpError(422, { error: `${repository} has no ${RUN_TITLES.testflightPublic} workflow (.github/workflows/${WORKFLOWS.testflightPublic} taking a tag)` });
     const unreleased = `${tag} is not a released version of ${repository}`;
     if (!parseVersion(tag) || !state.tags.includes(tag)) throw new HttpError(422, { error: unreleased, fields: { tag: unreleased } });
     const started = await dispatchOnce({
@@ -871,12 +875,12 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       sha: state.head.sha,
       runTag: promotionRunTag,
       standing: (runs) => runs.find((r) => r.status !== "completed"),
-      what: "the TestFlight Public workflow",
+      what: `the ${RUN_TITLES.testflightPublic} workflow`,
       again: "Making it public again",
     });
     const promotion = { repository, tag, run: started.run };
     if (!started.created) return json({ promotion });
-    log.info("TestFlight Public workflow started", { repository, tag, workflow, by: who(principal) });
+    log.info(`${RUN_TITLES.testflightPublic} workflow started`, { repository, tag, workflow, by: who(principal) });
     return json({ promotion }, 202);
   }
 
@@ -890,7 +894,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     const state = await fromGitHub("the repository's workflows", () => github.releaseState(repository));
     const workflow = environment === "staging" ? state.stagingWorkflow : state.promoteWorkflow;
     const name = DEPLOY_JOBS[environment];
-    if (!workflow) throw new HttpError(422, { error: `${repository} has no ${name} workflow (.github/workflows/${environment === "staging" ? STAGING_WORKFLOW : PROMOTE_WORKFLOW} taking a sha)` });
+    if (!workflow) throw new HttpError(422, { error: `${repository} has no ${name} workflow (.github/workflows/${environment === "staging" ? WORKFLOWS.deployStaging : WORKFLOWS.promoteProduction} taking a sha)` });
     const staged = environment === "production" && state.stagingWorkflow ? await deploymentRuns(repository, state.stagingWorkflow, state.defaultBranch, "staging") : [];
     const sha = asked ?? (environment === "staging" ? state.head.sha : await deployedCommit(repository, staged, "staging"));
     if (!sha) throw new HttpError(409, { error: `Staging has not deployed any commit of ${repository}` });
@@ -1018,16 +1022,32 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     }
   }
 
-  /** Validate a schedule body against the repositories and shortest run interval this caller can use. */
-  async function validateBody(req: Request, principal: Principal): Promise<Validation> {
+  /** Authorize when requested, parse JSON, resolve its target repository for this caller, and run `validate`. */
+  async function validateForRepository<T>(
+    req: Request,
+    principal: Principal,
+    validate: (body: Record<string, unknown>, repository: () => string | null) => Validation<T>,
+    opts: { action?: Action; error: string; status?: (errors: FieldErrors<T>) => number },
+  ): Promise<{ value: T; body: Record<string, unknown> }> {
+    if (opts.action) authorize(principal, opts.action);
     const body = await readJson(req);
     const repository = await bodyRepository(principal, body);
-    const v = validateSchedule(body, () => repository);
-    const interval = principal.kind === "token" ? principal.token.limits.minIntervalMinutes : undefined;
-    if (v.ok && interval && runsCloserThan(parseCron(v.value.cron), v.value.timezone, now(), interval * MINUTE)) {
-      return { ok: false, errors: { cron: `This token's schedules must run at least ${count(interval, "minute")} apart` } };
-    }
-    return v;
+    const v = validate(body, () => repository);
+    if (!v.ok) throw new HttpError(opts.status ? opts.status(v.errors) : 400, { error: opts.error, fields: v.errors });
+    return { value: v.value, body };
+  }
+
+  /** Validate a schedule body against the repositories and shortest run interval this caller can use. */
+  async function validateBody(req: Request, principal: Principal, action?: Action): Promise<ScheduleFields> {
+    const { value } = await validateForRepository(req, principal, (body, repository) => {
+      const v = validateSchedule(body, repository);
+      const interval = principal.kind === "token" ? principal.token.limits.minIntervalMinutes : undefined;
+      if (v.ok && interval && runsCloserThan(parseCron(v.value.cron), v.value.timezone, now(), interval * MINUTE)) {
+        return { ok: false, errors: { cron: `This token's schedules must run at least ${count(interval, "minute")} apart` } };
+      }
+      return v;
+    }, { action, error: "Invalid schedule" });
+    return value;
   }
 
   /** A token's create: its name finds a schedule from an earlier try, so a retry can't leave a duplicate. */
@@ -2274,10 +2294,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       let repositories: string[] = [];
       let repositoriesError: string | undefined;
       try {
-        repositories = await github.installedRepositories();
-        if (principal.kind === "token") repositories = repositories.filter((r) => inRepositories(principal.token, r));
+        repositories = await reachableRepositories(principal);
       } catch (err) {
-        log.warn(REPOSITORIES_UNAVAILABLE, { error: err });
+        if (!(err instanceof HttpError) || err.status !== 503) throw err;
         repositoriesError = REPOSITORIES_UNAVAILABLE;
       }
       return json({
@@ -2365,8 +2384,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (resource === "feature-flags") {
       if (method === "GET" && parts.length === 2 && rawId === "repositories") {
         authorize(principal, ["release", "flagOwner"]);
-        const repositories = await flagRepositories();
-        return json({ repositories: principal.kind === "token" ? repositories.filter(r => inRepositories(principal.token, r)) : repositories });
+        return json({ repositories: filterReachable(principal, await flagRepositories()) });
       }
       if (method === "GET" && parts.length === 2 && rawId === "import") return previewImport(await repositoryFor(principal, "flagOwner", url));
       if (method === "GET" && parts.length === 1) return flagsFor(await repositoryFor(principal, ["release", "flagOwner"], url), url.searchParams);
@@ -2378,7 +2396,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (resource === "release-repositories" && parts.length === 1) {
       if (method === "GET" || method === "POST") authorize(principal, "release");
       else operatorOnly(principal);
-      const listed = async () => (await store.listReleaseRepositories()).filter((r) => principal.kind === "operator" || inRepositories(principal.token, r));
+      const listed = async () => filterReachable(principal, await store.listReleaseRepositories());
       if (method === "GET") return json({ repositories: await listed() });
       if (method === "POST") {
         const body = await readJson(req);
@@ -2433,31 +2451,23 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (resource === "releases" && (rebuild || (parts.length === 1 && (method === "GET" || method === "POST")))) {
       // `progress` once asked for part of the view. Pages opened before that ended still send it, and get all of it.
       if (method === "GET") return json(await releaseAnswer(principal, url));
-      authorize(principal, "release");
-      const body = await readJson(req);
-      const repository = await bodyRepository(principal, body);
-      const v = validateRelease(body, () => repository);
-      if (!v.ok) return json({ error: "Invalid release", fields: v.errors }, 400);
-      return cutRelease(principal, v.value, rebuild, body.expectedRevision);
+      const { value, body } = await validateForRepository(req, principal, validateRelease, { action: "release", error: "Invalid release" });
+      return cutRelease(principal, value, rebuild, body.expectedRevision);
     }
 
     if (resource === "releases" && rawId === "public" && parts.length === 2 && method === "POST") {
-      authorize(principal, "release");
-      const body = await readJson(req);
-      const repository = await bodyRepository(principal, body);
-      const v = validatePromotion(body, () => repository);
-      // A tag that is no version, like one that names no release, is 422; a repository out of reach is 400 as for a cut.
-      if (!v.ok) return json({ error: "Invalid release", fields: v.errors }, v.errors.repository ? 400 : 422);
-      return makePublic(principal, v.value);
+      const { value } = await validateForRepository(req, principal, validatePromotion, {
+        action: "release",
+        error: "Invalid release",
+        // A tag that is no version, like one that names no release, is 422; a repository out of reach is 400 as for a cut.
+        status: (errors) => (errors.repository ? 400 : 422),
+      });
+      return makePublic(principal, value);
     }
 
     if (resource === "releases" && (rawId === "staging" || rawId === "promote") && parts.length === 2 && method === "POST") {
-      authorize(principal, "release");
-      const body = await readJson(req);
-      const repository = await bodyRepository(principal, body);
-      const v = validateDeployment(body, () => repository);
-      if (!v.ok) return json({ error: "Invalid deployment", fields: v.errors }, 400);
-      return deploy(principal, rawId === "staging" ? "staging" : "production", v.value);
+      const { value } = await validateForRepository(req, principal, validateDeployment, { action: "release", error: "Invalid deployment" });
+      return deploy(principal, rawId === "staging" ? "staging" : "production", value);
     }
 
     if (resource === "schedules" && parts.length === 1) {
@@ -2466,11 +2476,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         return json({ schedules: await schedulesView(await readableSchedules(principal)) });
       }
       if (method === "POST") {
-        authorize(principal, "create");
-        const v = await validateBody(req, principal);
-        if (!v.ok) return json({ error: "Invalid schedule", fields: v.errors }, 400);
-        if (principal.kind === "token") return createForToken(principal.token, v.value);
-        return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(v.value, null))) }, 201);
+        const fields = await validateBody(req, principal, "create");
+        if (principal.kind === "token") return createForToken(principal.token, fields);
+        return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(fields, null))) }, 201);
       }
     }
 
@@ -2483,16 +2491,15 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       }
       if (method === "PUT") {
         const { createdByTokenId } = await scheduleFor(principal, "edit", scheduleId);
-        const v = await validateBody(req, principal);
-        if (!v.ok) return json({ error: "Invalid schedule", fields: v.errors }, 400);
-        const { name } = v.value;
+        const fields = await validateBody(req, principal);
+        const { name } = fields;
         await store.locked(async () => {
           const other = createdByTokenId === null ? null : await store.tokenScheduleNamed(createdByTokenId, name);
           if (other && other.id !== scheduleId) {
             const error = `The token that created this schedule already has one named ${name}`;
             throw new HttpError(409, { error, fields: { name: error } });
           }
-          await scheduler.update(scheduleId, v.value);
+          await scheduler.update(scheduleId, fields);
         });
         return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId)) });
       }

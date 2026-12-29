@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
-import { REBUILD_RELEASE, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC } from "../src/fake-github";
+import { DEMO_REPOSITORIES, REBUILD_RELEASE, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC } from "../src/fake-github";
 import type { WorkflowRun } from "../src/github";
-import { promotionRunTag, releaseRunTag } from "../src/projection";
+import { isFailureConclusion, promotionRunTag, promotionView, releaseRunTag, workflowBadge } from "../src/projection";
 import { tagPayload } from "../src/signing";
 import { compareVersions, latestRelease, nextReleases, parseVersion, suggestRelease } from "../src/validation";
+import { madeStale, type SavedRelease } from "../src/webhook";
 import { REPOS, harness, type Harness } from "./harness";
 
 let h: Harness;
@@ -674,4 +675,29 @@ test("versions order by Semantic Versioning precedence, ignoring tags that are n
   expect(nextReleases(null)).toEqual({ patch: "v0.0.1", minor: "v0.1.0", major: "v1.0.0" });
   expect(parseVersion("v01.0.0")).toBeNull();
   expect(parseVersion("v1.0.0-01")).toBeNull();
+});
+
+test("the demo stale release snapshot includes workflow: null and does not invalidate on unrelated workflow runs", async () => {
+  h = await harness({ demo: true });
+  const worker = DEMO_REPOSITORIES[6]!;
+  const saved = (await h.app.store.savedRelease(h.app.source, worker)) as SavedRelease;
+  expect(saved.workflow).toBeNull();
+  const unrelated = { workflow_run: { id: 999, path: ".github/workflows/ci.yml", event: "push", head_branch: "develop", head_sha: "a".repeat(40) } };
+  expect(madeStale("workflow_run", worker, unrelated, saved)).toEqual([{ resource: "runs", repository: worker, id: 999 }]);
+});
+
+test("isFailureConclusion classifies only non-quiet non-null conclusions as failures", () => {
+  const quiet = [null, "success", "skipped", "neutral"] as const;
+  const failures = ["failure", "cancelled", "timed_out", "action_required", "stale", "startup_failure"] as const;
+  for (const conclusion of quiet) expect([conclusion, isFailureConclusion(conclusion)]).toEqual([conclusion, false]);
+  for (const conclusion of failures) {
+    expect([conclusion, isFailureConclusion(conclusion)]).toEqual([conclusion, true]);
+    expect(workflowBadge("completed", conclusion).tone).toBe("error");
+  }
+  expect(workflowBadge("completed", "success").tone).toBe("ok");
+  expect(workflowBadge("completed", "skipped").tone).toBe("neutral");
+  expect(workflowBadge("completed", "neutral").tone).toBe("neutral");
+  expect(workflowBadge("completed", null)).toEqual({ label: "Unknown", tone: "error" });
+  const promo = (conclusion: string | null) => promotionView([{ id: 1, name: "TestFlight Public", title: "TestFlight Public v1.0.0", event: "workflow_dispatch", url: "", htmlUrl: "", status: "completed", conclusion, createdAt: 0, updatedAt: 0, headBranch: "main", headSha: "a".repeat(40), attempt: 1 }], "v1.0.0", repository)?.state;
+  expect([promo("success"), promo("failure"), promo("cancelled"), promo("skipped"), promo(null)]).toEqual(["succeeded", "failed", "failed", "failed", "failed"]);
 });
