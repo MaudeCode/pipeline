@@ -200,7 +200,7 @@ export class FakeGitHub {
   private runListedAt = new Map<number, number>();
   private tagListedAt = new Map<string, number>();
   /** Default-branch commits per repository, oldest first. */
-  private history = new Map<string, { sha: string; message: string; date: number }[]>();
+  private history = new Map<string, { sha: string; message: string; date: number | null }[]>();
   /** The build manifest at each commit. A later commit inherits it until replaced or removed. */
   readonly flagManifests = new Map<string, string>();
   /** Tag refs per repository: tag name to the object it points at, a commit or an annotated tag. */
@@ -420,8 +420,8 @@ export class FakeGitHub {
     this.tagRefs.set(repository, new Map(refs.tags.map((t) => [t, { sha: head, type: "commit" as const }])));
   }
 
-  /** Add a commit to the default branch, made now or at `date`, and return its SHA. */
-  commit(repository: string, message: string, date = this.now()): string {
+  /** Add a commit to the default branch, made now or at `date` (null for an undated commit), and return its SHA. */
+  commit(repository: string, message: string, date: number | null = this.now()): string {
     const commits = this.history.get(repository) ?? [];
     const sha = createHash("sha1").update(`${repository}\n${commits.length}\n${message}`).digest("hex");
     const manifest = this.flagManifests.get(commits.at(-1)?.sha ?? "");
@@ -870,7 +870,7 @@ export class FakeGitHub {
         const wanted = decodeURIComponent(m[1]!);
         const c = wanted === refs.defaultBranch ? head : commits.find((x) => x.sha === wanted);
         if (!c) return notFound();
-        return Response.json({ sha: c.sha, html_url: `${this.web}/${repository}/commit/${c.sha}`, commit: { message: c.message, committer: { date: new Date(c.date).toISOString() } } });
+        return Response.json({ sha: c.sha, html_url: `${this.web}/${repository}/commit/${c.sha}`, commit: { message: c.message, committer: c.date === null ? {} : { date: new Date(c.date).toISOString() } } });
       }
       if ((m = rest.match(/^compare\/(.+)\.\.\.(.+)$/)) && req.method === "GET") {
         const all = this.history.get(repository)!;
@@ -878,7 +878,7 @@ export class FakeGitHub {
         const resolve = (x: string) => commits.indexOf(this.taggedCommit(repository, decodeURIComponent(x)) ?? decodeURIComponent(x));
         const [base, tip] = [resolve(m[1]!), resolve(m[2]!)];
         if (base < 0 || tip < 0) return notFound();
-        const ahead = all.slice(base + 1, tip + 1).map((c) => ({ sha: c.sha, html_url: `${this.web}/${repository}/commit/${c.sha}`, commit: { message: c.message, author: { name: "Ada", date: new Date(c.date).toISOString() } } }));
+        const ahead = all.slice(base + 1, tip + 1).map((c) => ({ sha: c.sha, html_url: `${this.web}/${repository}/commit/${c.sha}`, commit: { message: c.message, author: { name: "Ada", ...(c.date !== null && { date: new Date(c.date).toISOString() }) } } }));
         return Response.json({ ahead_by: Math.max(tip - base, 0), behind_by: Math.max(base - tip, 0), commits: ahead.slice(-250) });
       }
       if ((m = rest.match(/^git\/matching-refs\/tags\/(.*)$/)) && req.method === "GET") {

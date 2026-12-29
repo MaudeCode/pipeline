@@ -178,6 +178,31 @@ test("a tag-last repository releases by dispatching its release workflow, which 
   expect([(await cut("v1.1.0", head)).status, dispatches()]).toEqual([200, 2]);
 });
 
+test.each(["failure", "cancelled"])("a newer shipped tag-last release supersedes an older %s higher-version attempt", async (conclusion) => {
+  h = await harness();
+  h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.2.0"] });
+  h.fake.setWorkflows(repository, [TAG_LAST_RELEASE]);
+  const head = h.fake.commit(repository, "fix: ship a patch first");
+
+  const abandoned = await cut("v2.0.0", head);
+  expect(abandoned.status).toBe(202);
+  h.fake.completeRun(abandoned.body.release.run.id, conclusion);
+  expect((await state()).body.attempt).toMatchObject({ tag: "v2.0.0", state: "failed" });
+
+  h.clock.advance(1_000);
+  const patch = await cut("v1.2.1", head);
+  expect(patch.status).toBe(202);
+  h.fake.completeRun(patch.body.release.run.id, "success");
+  expect((await state()).body).toMatchObject({ latest: { tag: "v1.2.1" }, attempt: null });
+
+  // A later attempt after the shipped release still surfaces as the active/failed attempt.
+  h.clock.advance(1_000);
+  const later = await cut("v1.3.0", head);
+  expect(later.status).toBe(202);
+  h.fake.completeRun(later.body.release.run.id, "failure");
+  expect((await state()).body.attempt).toMatchObject({ tag: "v1.3.0", state: "failed" });
+});
+
 test("a tag-last repository releases a commit its default branch has moved past", async () => {
   const picked = await released();
   h.fake.setWorkflows(repository, [TAG_LAST_RELEASE]);
@@ -402,6 +427,27 @@ test.each([
   const result = await h.call("POST", "/api/releases/rebuild", { repository, tag, sha });
   expect(result.status).toBe(status);
   expect(h.fake.dispatchRequests).toHaveLength(0);
+});
+
+test("rebuild availability compares the stable tag commit with head even when latest is a prerelease", async () => {
+  h = await harness();
+  h.fake.setWorkflows(repository, [REBUILD_RELEASE]);
+  h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.1.0", "v1.2.0-rc.1"] });
+  const sameHead = h.fake.head(repository).sha;
+
+  // Stable and prerelease share head: rebuild is not available and posting it is rejected with 409.
+  expect((await state()).body.rebuild).toMatchObject({ tag: "v1.1.0", available: false });
+  expect((await h.call("POST", "/api/releases/rebuild", { repository, tag: "v1.1.0", sha: sameHead })).status).toBe(409);
+
+  // A newer commit tagged with a new prerelease has zero unreleased commits against latest, but differs from stable.
+  const newerHead = h.fake.commit(repository, "fix: crash on startup");
+  const pre = await cut("v1.2.0-rc.2", newerHead);
+  expect(pre.status).toBe(202);
+  h.fake.completeRun(pre.body.release.run.id, "success");
+
+  const view = (await state()).body;
+  expect(view).toMatchObject({ latest: { tag: "v1.2.0-rc.2" }, unreleased: 0, rebuild: { tag: "v1.1.0", available: true } });
+  expect((await h.call("POST", "/api/releases/rebuild", { repository, tag: "v1.1.0", sha: newerHead })).status).toBe(202);
 });
 
 test("a rebuild requires release permission and an opted-in workflow", async () => {
@@ -641,6 +687,31 @@ test("an automatic patch that failed left no release, and is started again at th
   h.clock.advance(1 * DAY);
   await h.tick();
   expect(patchesStarted()).toEqual(["v1.0.1", "v1.0.1"]);
+});
+
+const warnLogs = () =>
+  h.logs.map((l) => JSON.parse(l) as { level: string; msg: string; repository?: string; latest?: string }).filter((l) => l.level === "warn");
+
+test("an automatic patch skips with a warning when the latest release has no date", async () => {
+  h = await harness();
+  h.fake.commit(repository, "Undated commit", null);
+  h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.0.0"] });
+  await h.call("POST", "/api/release-repositories", { repository });
+  await setPatchDays(90);
+  await h.tick();
+  expect(h.fake.taggedCommit(repository, "v1.0.1")).toBeNull();
+  expect(warnLogs()).toContainEqual(expect.objectContaining({ level: "warn", repository, latest: "v1.0.0" }));
+});
+
+test("an automatic patch skips with a warning when the latest release is a prerelease", async () => {
+  h = await harness();
+  h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.1.0", "v1.2.0-rc.1"] });
+  await h.call("POST", "/api/release-repositories", { repository });
+  await setPatchDays(90);
+  h.clock.advance(90 * DAY);
+  await h.tick();
+  expect(h.fake.taggedCommit(repository, "v1.2.0")).toBeNull();
+  expect(warnLogs()).toContainEqual(expect.objectContaining({ level: "warn", repository, latest: "v1.2.0-rc.1" }));
 });
 
 test("the release view suggests the bump the unreleased commits call for, and says when the latest release was tagged", async () => {
