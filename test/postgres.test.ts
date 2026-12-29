@@ -425,4 +425,23 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
     h!.clock.advance(2 * MINUTE);
     expect(await refs(repository)).toBe(200);
   });
+
+  test("a GET on a copy whose LISTEN notification has not landed yet stamps X-Scheduler-Revision with the post-publish revision", async () => {
+    const [a, b, server] = await copiesWithBetween();
+    const before = (await b.call("GET", "/api/schedules")).headers.get("x-scheduler-revision")!;
+    const dropped = server.deafen();
+    const { id } = await h!.createSchedule({ name: "CrossCopyRevision" });
+    await within(dropped, "the LISTEN notification to be withheld from copy B");
+    const after = (await a.call("GET", "/api/schedules")).headers.get("x-scheduler-revision")!;
+    expect(after).not.toBe(before);
+
+    const res = await b.call("GET", "/api/schedules");
+    expect(res.status).toBe(200);
+    expect(res.body.schedules.map((s: { id: number }) => s.id)).toContain(id);
+    expect(res.headers.get("x-scheduler-revision")).toBe(after);
+
+    const unauth = await b.app.fetch(new Request(`${TEST_ORIGIN}/api/schedules`));
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("x-scheduler-revision")).toBeNull();
+  });
 });

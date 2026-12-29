@@ -117,7 +117,7 @@ export class ReleasesStore {
    * after the mark it answers. Usually it is just `now`.
    */
   async readStart(kind: SavedKind, repository: string, now: number): Promise<number> {
-    const row = await this.core.get(`SELECT ${this.core.on.greatest}(checked_at, marked_at + 1) AS after FROM page_snapshots WHERE kind = ? AND repository = ?`, kind, repository) as { after: number } | null;
+    const row = await this.core.get(`SELECT ${this.core.on.greatest}(checked_at + 1, marked_at + 1) AS after FROM page_snapshots WHERE kind = ? AND repository = ?`, kind, repository) as { after: number } | null;
     return Math.max(now, row?.after ?? 0);
   }
 
@@ -133,7 +133,7 @@ export class ReleasesStore {
       SELECT ?, ?, ?, ?, CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS BIGINT) WHERE ? = 'runs' OR EXISTS (SELECT 1 FROM release_repositories WHERE repository = ?)
       ON CONFLICT (kind, repository) DO UPDATE SET source = excluded.source, answer = excluded.answer, checked_at = excluded.checked_at,
         active = excluded.active, marked_at = ${this.core.on.greatest}(page_snapshots.marked_at, excluded.marked_at)
-      WHERE page_snapshots.checked_at <= excluded.checked_at`, kind, repository, source, JSON.stringify(answer), checkedAt, active ? 1 : 0, outdated ? checkedAt : 0, kind, repository));
+      WHERE page_snapshots.checked_at < excluded.checked_at`, kind, repository, source, JSON.stringify(answer), checkedAt, active ? 1 : 0, outdated ? checkedAt : 0, kind, repository));
   }
 
   /**

@@ -162,6 +162,23 @@ test("an unreadable Retry-After waits the default minute, and the rate-limit blo
   expect((await list()).status).toBe(200);
 });
 
+test("an HTTP-date Retry-After blocks requests until the stated timestamp instead of the default minute", async () => {
+  h = await harness();
+  const list = () => h.call("GET", `/api/workflows?repository=${REPOS[0]}`);
+  expect((await list()).status).toBe(200);
+  h.clock.advance(61 * MINUTE); // past every cache and token
+  const retryAt = h.clock.now() + 3 * MINUTE;
+  h.fake.faults.token.push({ kind: "status", status: 429, headers: { "retry-after": new Date(retryAt).toUTCString() }, body: { message: "API rate limit exceeded" } });
+  expect((await list()).status).not.toBe(200);
+  // Past the 60s default wait, the HTTP-date block must still hold without asking GitHub.
+  h.clock.advance(2 * MINUTE);
+  expect(await requestsDuring(h.fake, async () => expect((await list()).status).not.toBe(200))).toEqual([]);
+  h.clock.advance(MINUTE - 1);
+  expect(await requestsDuring(h.fake, async () => expect((await list()).status).not.toBe(200))).toEqual([]);
+  h.clock.advance(1);
+  expect((await list()).status).toBe(200);
+});
+
 test.each(["actions/runs", "actions/workflows/nightly.yml/runs"])("%s links to the remaining filtered runs in order", async (path) => {
   h = await harness();
   const repository = REPOS[0];
@@ -302,6 +319,34 @@ test("expired listings are swept on insert", async () => {
   await transport.listing("refs", "example-org/fresh", async () => []);
   expect(transport.listingLoadedAt("workflow-directory", REPOS[0])).toBeUndefined();
   expect(transport.listingLoadedAt("workflow-directory", REPOS[1])).toBe(t1);
+});
+
+test("invalidateReads evicts repository listings while retaining immutable workflow blobs", async () => {
+  const { server, github } = standaloneClient(REPOS);
+  const wf = { name: "CI", path: ".github/workflows/ci.yml", content: "name: CI\non: workflow_dispatch\njobs: {}\n" };
+  server.setWorkflows(REPOS[0], [wf]);
+  server.setWorkflows(REPOS[1], [wf]);
+
+  await github.listWorkflows(REPOS[0]);
+  await github.listWorkflows(REPOS[1]);
+  expect(server.blobRequests).toHaveLength(1); // same immutable blob SHA reused across both repositories
+
+  // Scoped invalidation evicts only REPOS[0]'s listings and keeps REPOS[1] and cached workflow blobs.
+  server.requests.length = 0;
+  github.invalidateReads(REPOS[0].toUpperCase());
+  await github.listWorkflows(REPOS[0]);
+  expect(server.requests).toContain(`GET /repos/${REPOS[0]}/contents/.github/workflows`);
+  expect(server.blobRequests).toHaveLength(0);
+
+  server.requests.length = 0;
+  await github.listWorkflows(REPOS[1]);
+  expect(server.requests).toEqual([]);
+
+  // Unscoped invalidation evicts remaining repository listings while still retaining immutable workflow blobs.
+  github.invalidateReads();
+  await github.listWorkflows(REPOS[1]);
+  expect(server.requests).toContain(`GET /repos/${REPOS[1]}/contents/.github/workflows`);
+  expect(server.blobRequests).toHaveLength(0);
 });
 
 test("a late 401 from an already-replaced token does not evict its replacement", async () => {

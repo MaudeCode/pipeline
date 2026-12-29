@@ -355,7 +355,11 @@ export class GitHubTransport {
     const reset = res.headers.get("x-ratelimit-reset");
     const now = this.opts.now();
     // Retry-After may also be a date, and a header can be malformed: an unreadable one falls back to the default wait.
-    const stated = retryAfter ? now + Number(retryAfter) * 1000 : reset && remaining === "0" ? Number(reset) * 1000 : NaN;
+    const trimmed = retryAfter?.trim();
+    const seconds = trimmed ? Number(trimmed) : NaN;
+    const stated = trimmed
+      ? (Number.isFinite(seconds) ? now + seconds * 1000 : Date.parse(trimmed))
+      : reset && remaining === "0" ? Number(reset) * 1000 : NaN;
     return Number.isFinite(new Date(stated).getTime()) ? Math.ceil(stated) : now + DEFAULT_RETRY_MS;
   }
 
@@ -441,10 +445,14 @@ export class GitHubTransport {
     while (this.kept.size > KEPT_ANSWERS || this.keptBytes > KEPT_BYTES) drop(this.kept.keys().next().value!);
   }
 
-  /** Detach the reads in flight about a repository, or all of them, whose answers can predate a change, so the next caller asks GitHub again. */
+  /** Detach the reads in flight and cached listings about a repository, or all of them, whose answers can predate a change, so the next caller asks GitHub again. */
   invalidateReads(repository?: string): void {
     const prefix = repository === undefined ? "" : repositoryKey(repository) + "\n";
     for (const key of this.pendingReads.keys()) if (key.startsWith(prefix)) this.pendingReads.delete(key);
+    const suffix = repository === undefined ? null : `:${repositoryKey(repository)}`;
+    for (const key of this.listings.keys()) {
+      if (!key.startsWith("workflow-blob:") && (suffix === null || key.endsWith(suffix))) this.listings.delete(key);
+    }
   }
 
   private async received(res: Response, what: string): Promise<KeptAnswer> {
