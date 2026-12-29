@@ -187,3 +187,125 @@ test("externalLink() assigns href only for http and https URLs", async () => {
     expect(a.rel).toBe("noopener noreferrer");
   }
 });
+
+test("copyField({ masked: true }) masks by default, toggles visibility, and copies in both modes", async () => {
+  class FakeElement extends EventTarget {
+    tagName: string;
+    className = "";
+    textContent = "";
+    type = "";
+    title = "";
+    value = "";
+    readOnly = false;
+    autocomplete = "";
+    spellcheck = true;
+    disabled = false;
+    selected = false;
+    attrs = new Map<string, string>();
+    children: FakeElement[] = [];
+    constructor(tag: string) {
+      super();
+      this.tagName = tag;
+    }
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, value);
+    }
+    getAttribute(name: string) {
+      return this.attrs.get(name) ?? null;
+    }
+    removeAttribute(name: string) {
+      this.attrs.delete(name);
+    }
+    append(...nodes: unknown[]) {
+      this.children.push(...(nodes as FakeElement[]));
+    }
+    replaceChildren(...nodes: unknown[]) {
+      this.children = [...(nodes as FakeElement[])];
+    }
+    select() {
+      this.selected = true;
+    }
+  }
+
+  let execCommandType = "";
+  let execShouldThrow = false;
+  const fakeDocument = Object.assign(new EventTarget(), {
+    createElement: (tag: string) => new FakeElement(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
+    execCommand(command: string) {
+      if (command !== "copy") return false;
+      execCommandType = input.type;
+      if (execShouldThrow) throw new Error("execCommand failed");
+      return true;
+    },
+  });
+
+  const written: string[] = [];
+  let clipboard: { writeText: (text: string) => Promise<void> } | undefined = {
+    async writeText(text: string) {
+      written.push(text);
+    },
+  };
+  const fakeNavigator = {
+    get clipboard() {
+      return clipboard;
+    },
+  };
+
+  using _globals = browserGlobals(fakeDocument, { navigator: fakeNavigator });
+  const { copyField, copyValue } = await import("../public/ui/elements.js");
+
+  const status = new FakeElement("span");
+  const field = copyField("Secret", "whsec_live_123", {
+    status: status as unknown as HTMLElement,
+    masked: true,
+  } as Parameters<typeof copyField>[2]) as unknown as FakeElement;
+
+  const input = field.children[0]!;
+  expect(input.tagName).toBe("input");
+  expect(input.type).toBe("password");
+  expect(input.readOnly).toBe(true);
+  expect(input.value).toBe("whsec_live_123");
+
+  const toggle = field.children[1]!;
+  const copyBtn = field.children[2]!;
+  expect(toggle.tagName).toBe("button");
+  expect(toggle.className).toContain("quiet");
+  expect(toggle.getAttribute("aria-label")).toBe("Show secret");
+  expect(toggle.title).toBe("Show secret");
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye");
+  expect(copyBtn.getAttribute("aria-label")).toBe("Copy secret");
+
+  // Async clipboard copies the full secret while keeping the field masked.
+  expect(await copyValue(input as unknown as HTMLInputElement)).toBe(true);
+  expect(written).toEqual(["whsec_live_123"]);
+  expect(input.type).toBe("password");
+
+  // Legacy execCommand fallback temporarily reveals only for the copy call and restores masking even on error.
+  clipboard = undefined;
+  expect(await copyValue(input as unknown as HTMLInputElement)).toBe(true);
+  expect(execCommandType).toBe("text");
+  expect(input.type).toBe("password");
+
+  execCommandType = "";
+  execShouldThrow = true;
+  expect(await copyValue(input as unknown as HTMLInputElement)).toBe(false);
+  expect(execCommandType).toBe("text");
+  expect(input.type).toBe("password");
+
+  // Toggling reveals and hides the value and switches the sprite icon and accessible label.
+  toggle.dispatchEvent(new Event("click"));
+  expect(input.type).toBe("text");
+  expect(toggle.getAttribute("aria-label")).toBe("Hide secret");
+  expect(toggle.title).toBe("Hide secret");
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye-off");
+
+  toggle.dispatchEvent(new Event("click"));
+  expect(input.type).toBe("password");
+  expect(toggle.getAttribute("aria-label")).toBe("Show secret");
+  expect(toggle.title).toBe("Show secret");
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye");
+});

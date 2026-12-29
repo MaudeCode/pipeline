@@ -184,14 +184,21 @@ export function tick() {
  * @param {HTMLInputElement} input
  */
 export async function copyValue(input) {
-  input.select();
   try {
     // The async clipboard exists only on HTTPS and localhost; plain HTTP has the selection command.
     if (navigator.clipboard) {
+      input.select();
       await navigator.clipboard.writeText(input.value);
       return true;
     }
-    return document.execCommand("copy");
+    const masked = input.type === "password";
+    if (masked) input.type = "text";
+    try {
+      input.select();
+      return document.execCommand("copy");
+    } finally {
+      if (masked) input.type = "password";
+    }
   } catch {
     return false;
   }
@@ -199,12 +206,13 @@ export async function copyValue(input) {
 
 /**
  * A read-only mono value with a button that copies it. Pass `status` to report the result inline
- * instead of through `notify()`.
- * @param {string} label @param {string} value @param {{ id?: string, status?: HTMLElement }} [options]
+ * instead of through `notify()`, and `masked: true` to hide the value behind a quiet reveal toggle.
+ * @param {string} label @param {string} value @param {{ id?: string, status?: HTMLElement, masked?: boolean }} [options]
  */
-export function copyField(label, value, { id, status } = {}) {
+export function copyField(label, value, { id, status, masked = false } = {}) {
   const input = el("input", undefined, "mono");
   if (id) input.id = id;
+  if (masked) input.type = "password";
   input.readOnly = true;
   input.value = value;
   input.autocomplete = "off";
@@ -213,12 +221,33 @@ export function copyField(label, value, { id, status } = {}) {
   input.setAttribute("data-1p-ignore", "");
   const wrap = el("div", undefined, "copy-field");
   const copyError = "Could not copy. Select it and copy it by hand.";
-  wrap.append(input, button(`Copy ${label.toLowerCase()}`, "copy", async () => {
-    const copied = await copyValue(input);
-    if (status) status.textContent = copied ? "Copied" : copyError;
-    else if (copied) notify(`Copied the ${label.toLowerCase()}`);
-    else notify(copyError, true);
-  }));
+  const controls = [
+    button(`Copy ${label.toLowerCase()}`, "copy", async () => {
+      const copied = await copyValue(input);
+      if (status) status.textContent = copied ? "Copied" : copyError;
+      else if (copied) notify(`Copied the ${label.toLowerCase()}`);
+      else notify(copyError, true);
+    }),
+  ];
+  if (masked) {
+    const toggle = el("button", undefined, "icon quiet");
+    toggle.type = "button";
+    const update = () => {
+      const revealed = input.type !== "password";
+      const name = `${revealed ? "Hide" : "Show"} ${label.toLowerCase()}`;
+      toggle.title = name;
+      toggle.setAttribute("aria-label", name);
+      toggle.setAttribute("aria-pressed", String(revealed));
+      toggle.replaceChildren(svgIcon(revealed ? "eye-off" : "eye"));
+    };
+    update();
+    toggle.addEventListener("click", () => {
+      input.type = input.type === "password" ? "text" : "password";
+      update();
+    });
+    controls.unshift(toggle);
+  }
+  wrap.append(input, ...controls);
   return wrap;
 }
 
