@@ -228,6 +228,15 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
   `CREATE TABLE IF NOT EXISTS website_refreshes (
      app TEXT PRIMARY KEY, etag TEXT, occurrence_id BIGINT NOT NULL
    );`,
+  // Secondary indexes for polling, reconciliation lookups, start history, manual cooldowns, and expiry cleanup.
+  `CREATE INDEX IF NOT EXISTS attempts_open_runs ON attempts (created_at, workflow_checked_at, id) WHERE run_id IS NOT NULL AND (workflow_status IS NULL OR workflow_status <> 'completed');
+   CREATE INDEX IF NOT EXISTS deployments_run ON deployments (run_id, repository);
+   CREATE INDEX IF NOT EXISTS deployments_poll ON deployments (created_at, checked_at, id);
+   CREATE INDEX IF NOT EXISTS starts_lookup ON starts (repository, workflow, tag, number DESC);
+   CREATE INDEX IF NOT EXISTS starts_expiry ON starts (started_at) WHERE copy_id IS NULL;
+   CREATE INDEX IF NOT EXISTS occurrences_manual ON occurrences (schedule_id, scheduled_at DESC) WHERE kind = 'manual';
+   CREATE INDEX IF NOT EXISTS sessions_expires ON sessions (expires_at);
+   CREATE INDEX IF NOT EXISTS sign_ins_kind_expires ON sign_ins (kind, expires_at DESC);`,
 ];
 
 /** The number of migrations a database this release has opened has had. */

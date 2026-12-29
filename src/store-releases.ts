@@ -141,17 +141,45 @@ export class ReleasesStore {
    * it is on the Releases page and has none yet. The mark is later than any read that has started, so only one after it clears it.
    */
   async markSaved(source: string, kinds: SavedKind[], repository: string, now: number): Promise<void> {
+    await this.markSavedMany(source, kinds, [repository], now);
+  }
+
+  /** Batched variant of `markSaved` for marking many repositories inside one write-lock transaction. */
+  async markSavedMany(source: string, kinds: SavedKind[], repositories: string[], now: number): Promise<void> {
+    if (!repositories.length || !kinds.length) return;
     await this.core.locked(async () => {
-      this.core.changed(...kinds.map((resource) => ({ resource, repository, by: this.core.copy })));
-      if (kinds.includes("release")) await this.core.run(`INSERT INTO page_snapshots (kind, repository, source, answer)
-        SELECT 'release', repository, ?, ? FROM release_repositories WHERE repository = ? ON CONFLICT DO NOTHING`, source, UNREAD, repository);
-      await this.core.run(`UPDATE page_snapshots SET marked_at = ${this.core.on.greatest}(?, checked_at, marked_at + 1) WHERE repository = ? AND kind IN (SELECT value FROM ${this.core.on.entries("?")})`, now, repository, JSON.stringify(kinds));
+      for (const repository of repositories) {
+        this.core.changed(...kinds.map((resource) => ({ resource, repository, by: this.core.copy })));
+      }
+      const single = repositories.length === 1;
+      const matchRepo = single ? "repository = ?" : `repository IN (SELECT value FROM ${this.core.on.entries("?")})`;
+      const repoParam = single ? repositories[0]! : JSON.stringify(repositories);
+      if (kinds.includes("release")) {
+        await this.core.run(
+          `INSERT INTO page_snapshots (kind, repository, source, answer)
+           SELECT 'release', repository, ?, ? FROM release_repositories WHERE ${matchRepo} ON CONFLICT DO NOTHING`,
+          source, UNREAD, repoParam,
+        );
+      }
+      await this.core.run(
+        `UPDATE page_snapshots SET marked_at = ${this.core.on.greatest}(?, checked_at, marked_at + 1)
+         WHERE ${matchRepo} AND kind IN (SELECT value FROM ${this.core.on.entries("?")})`,
+        now, repoParam, JSON.stringify(kinds),
+      );
     });
   }
 
   /** The saved answers marked since their read started. */
   async markedAnswers(source: string): Promise<{ kind: SavedKind; repository: string }[]> {
     return await this.core.all("SELECT kind, repository FROM page_snapshots WHERE source = ? AND marked_at > 0 AND marked_at >= checked_at", source) as { kind: SavedKind; repository: string }[];
+  }
+
+  /** One repository's saved answers marked since their read started. */
+  async markedAnswersFor(source: string, repository: string): Promise<{ kind: SavedKind; repository: string }[]> {
+    return await this.core.all(
+      "SELECT kind, repository FROM page_snapshots WHERE kind IN ('runs', 'release') AND repository = ? AND source = ? AND marked_at > 0 AND marked_at >= checked_at",
+      repository, source,
+    ) as { kind: SavedKind; repository: string }[];
   }
 
   /** The repositories something is saved of, and those on the Releases page. */
@@ -200,14 +228,15 @@ export class ReleasesStore {
     return row && JSON.parse(row.answer);
   }
 
-  /** The Releases page's repositories and the saved view of each that has one, however old. */
-  async releasePage(source: string): Promise<{ repositories: string[]; known: Record<string, unknown> }> {
-    const rows = await this.core.all(`SELECT r.repository, s.answer FROM release_repositories r
+  /** The Releases page's repositories, their automatic patch windows, and the saved view of each that has one, however old. */
+  async releasePage(source: string): Promise<{ repositories: string[]; known: Record<string, unknown>; patchAfterDays: Record<string, number | null> }> {
+    const rows = await this.core.all(`SELECT r.repository, r.patch_after_days AS "patchAfterDays", s.answer FROM release_repositories r
       LEFT JOIN page_snapshots s ON s.kind = 'release' AND s.repository = r.repository AND s.source = ? AND s.answer <> ?
-      ORDER BY r.repository`, source, UNREAD) as { repository: string; answer: string | null }[];
+      ORDER BY r.repository`, source, UNREAD) as { repository: string; patchAfterDays: number | null; answer: string | null }[];
     return {
       repositories: rows.map((r) => r.repository),
       known: Object.fromEntries(rows.flatMap((r) => r.answer ? [[r.repository, JSON.parse(r.answer)]] : [])),
+      patchAfterDays: Object.fromEntries(rows.map((r) => [r.repository, r.patchAfterDays])),
     };
   }
 

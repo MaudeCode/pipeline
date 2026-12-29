@@ -261,11 +261,15 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
   }
 
   async function releasesView(url: URL) {
-    const { repositories, known } = await store.releasePage(source);
+    const { repositories, known, patchAfterDays } = await store.releasePage(source);
     // A flag link may name a repository that was never pinned on Releases. Do not add it as a side effect.
     const target = url.searchParams.get("repository");
     const linked = target && !repositories.includes(target) && await store.flagRevision(target) ? target : null;
-    return { repositories, linked, known: Object.fromEntries(await Promise.all(Object.entries(known).map(async ([r, view]) => [r, await withPatch(view)]))) };
+    return {
+      repositories,
+      linked,
+      known: Object.fromEntries(Object.entries(known).map(([r, view]) => [r, attachPatch(view, patchAfterDays[r] ?? null)])),
+    };
   }
 
   /**
@@ -273,11 +277,15 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
    * added here and never out of date: the days allowed without a release, and when the next is due. A repository with
    * no release yet has nothing to patch, so none is due.
    */
-  async function withPatch(view: unknown) {
-    const { repository, latest } = view as { repository: string; latest: { releasedAt: string | null } | null };
-    const days = await store.patchAfterDays(repository);
+  function attachPatch(view: unknown, days: number | null) {
+    const { latest } = view as { latest: { releasedAt: string | null } | null };
     const released = latest?.releasedAt ?? null;
     return { ...(view as object), patch: days && { afterDays: days, dueAt: released === null ? null : new Date(Date.parse(released) + days * DAY_MS).toISOString() } };
+  }
+
+  async function withPatch(view: unknown) {
+    const { repository } = view as { repository: string };
+    return attachPatch(view, await store.patchAfterDays(repository));
   }
 
   /**

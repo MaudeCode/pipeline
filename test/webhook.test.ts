@@ -524,9 +524,9 @@ test("a transient failure in reread logs and preserves remaining due repository 
   const entered = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<never>();
   gate.promise.catch(() => {});
-  const originalMarked = h.app.store.markedAnswers.bind(h.app.store);
+  const originalMarked = h.app.store.markedAnswersFor.bind(h.app.store);
   let faulted = 0;
-  const markedSpy = spyOn(h.app.store, "markedAnswers").mockImplementation(async (...args) => {
+  const markedSpy = spyOn(h.app.store, "markedAnswersFor").mockImplementation(async (...args) => {
     if (faulted === 0) {
       faulted++;
       entered.resolve();

@@ -100,9 +100,24 @@ export class ClusterStore {
 
   /** Add counts to their hours' totals, and drop the hours before `keepSince`. */
   async addUsage(rows: Iterable<UsageRow>, keepSince: number): Promise<void> {
+    // Combine duplicate keys before batching: Postgres forbids ON CONFLICT DO UPDATE touching the same row twice in one statement.
+    const grouped = new Map<string, UsageRow>();
+    for (const row of rows) {
+      const key = `${row.hour}\0${row.cause}\0${row.answer}`;
+      const existing = grouped.get(key);
+      if (existing) existing.n += row.n;
+      else grouped.set(key, { ...row });
+    }
+    const list = [...grouped.values()];
     await this.core.locked(async () => {
-      for (const { hour, cause, answer, n } of rows) {
-        await this.core.run("INSERT INTO github_usage (hour, cause, answer, n) VALUES (?, ?, ?, ?) ON CONFLICT (hour, cause, answer) DO UPDATE SET n = github_usage.n + excluded.n", hour, cause, answer, n);
+      const batchSize = 200;
+      for (let offset = 0; offset < list.length; offset += batchSize) {
+        const batch = list.slice(offset, offset + batchSize);
+        await this.core.run(
+          `INSERT INTO github_usage (hour, cause, answer, n) VALUES ${batch.map(() => "(?, ?, ?, ?)").join(", ")}
+           ON CONFLICT (hour, cause, answer) DO UPDATE SET n = github_usage.n + excluded.n`,
+          ...batch.flatMap(({ hour, cause, answer, n }) => [hour, cause, answer, n]),
+        );
       }
       await this.core.run("DELETE FROM github_usage WHERE hour < ?", keepSince);
     });

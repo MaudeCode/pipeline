@@ -442,8 +442,16 @@ export class Store {
     return this.releases.markSaved(source, kinds, repository, now);
   }
 
+  markSavedMany(source: string, kinds: SavedKind[], repositories: string[], now: number): Promise<void> {
+    return this.releases.markSavedMany(source, kinds, repositories, now);
+  }
+
   markedAnswers(source: string): Promise<{ kind: SavedKind; repository: string }[]> {
     return this.releases.markedAnswers(source);
+  }
+
+  markedAnswersFor(source: string, repository: string): Promise<{ kind: SavedKind; repository: string }[]> {
+    return this.releases.markedAnswersFor(source, repository);
   }
 
   knownRepositories(source: string): Promise<string[]> {
@@ -474,7 +482,7 @@ export class Store {
     return this.releases.savedRelease(source, repository);
   }
 
-  releasePage(source: string): Promise<{ repositories: string[]; known: Record<string, unknown> }> {
+  releasePage(source: string): Promise<{ repositories: string[]; known: Record<string, unknown>; patchAfterDays: Record<string, number | null> }> {
     return this.releases.releasePage(source);
   }
 
@@ -624,8 +632,12 @@ export class Store {
     return this.schedules.attemptsWithRuns();
   }
 
-  linkedRunIds(): Promise<Set<number>> {
-    return this.schedules.linkedRunIds();
+  linkedRunIds(candidates: number[]): Promise<Set<number>> {
+    return this.schedules.linkedRunIds(candidates);
+  }
+
+  isRunLinked(runId: number): Promise<boolean> {
+    return this.schedules.isRunLinked(runId);
   }
 
   recordReconcile(attemptId: number, now: number, run?: { id: number; url: string; htmlUrl: string }): Promise<boolean> {
