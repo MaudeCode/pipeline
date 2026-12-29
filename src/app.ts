@@ -1615,7 +1615,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     await refresh();
   }
 
-  async function route(req: Request, server?: PeerServer): Promise<Response> {
+  async function route(req: Request, server?: PeerServer, onRevision?: (revision: string) => void): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
     const method = req.method;
@@ -1755,6 +1755,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (path.startsWith("/api/")) {
       // What another copy heard of before this request holds for its answer, however late the news of it is.
       if (method === "GET" && !store.alone) await events.publish();
+      if (method === "GET") onRevision?.(events.revision());
       const principal = await auth.authenticate(req);
       if (!principal) return json({ error: "Authentication required" }, 401, { "WWW-Authenticate": "Bearer" });
       // Browsers cannot send a cross-site JSON request without a CORS preflight, which this server never grants.
@@ -1771,10 +1772,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
    * here but not `fetch`, so they log no request line of their own. They need the `publish` here: a legacy
    * MCP client's response is a stream that `fetch` gets back before the tool has run.
    */
-  async function respond(req: Request, server?: PeerServer): Promise<Response> {
+  async function respond(req: Request, server?: PeerServer, onRevision?: (revision: string) => void): Promise<Response> {
     let res: Response;
     try {
-      res = await route(req, server);
+      res = await route(req, server, onRevision);
     } catch (err) {
       const signedInPage = req.method === "GET" && pages.PAGES[new URL(req.url).pathname];
       if (err instanceof ProviderUnavailable) err = new HttpError(503, { error: err.message });
@@ -1805,8 +1806,8 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   async function fetch(req: Request, server?: PeerServer): Promise<Response> {
     const started = performance.now();
     const path = new URL(req.url).pathname;
-    const arrivedAt = events.revision();
-    const res = await respond(req, server);
+    let arrivedAt = events.revision();
+    const res = await respond(req, server, (rev) => { arrivedAt = rev; });
     if (!res.headers.has("cache-control")) res.headers.set("Cache-Control", "no-store");
     // Anything a signed-in browser asks for keeps its session going: a page, or the requests an open page makes.
     // Not when this response already sets the session (signing in or out), which must stand.

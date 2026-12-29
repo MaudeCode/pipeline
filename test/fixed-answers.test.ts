@@ -40,10 +40,10 @@ test.each(["a commit", "a tag object"])("a release tagged as %s and read again, 
   }
   const first = await release();
   expect(first).toMatchObject({ unreleased: 1, latest: { releasedAt: expect.any(String) }, deployment: { staging: { deployedSha: sha }, production: { deployedSha: sha } } });
-  const again = await fixedReads(async () => expect(await release()).toEqual(first));
+  const again = await fixedReads(async () => expect(await release()).toEqual({ ...first, checkedAt: expect.any(String) }));
   await h.app.close();
   await h.restart();
-  const restarted = await fixedReads(async () => expect(await release()).toEqual(first));
+  const restarted = await fixedReads(async () => expect(await release()).toEqual({ ...first, checkedAt: expect.any(String) }));
   expect({ again, restarted }).toEqual({ again: [], restarted: [] });
 });
 

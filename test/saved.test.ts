@@ -294,3 +294,33 @@ test("removing a failing repository from Releases clears its re-read failure bac
   const retried = await asked(() => tickAndDrain(h));
   expect(retried).toContain(`GET /repos/${repository}/actions/runs`);
 });
+
+test("a push webhook that adds release, deploy, and public workflows updates the saved release view immediately within the listing TTL", async () => {
+  h = await harness();
+  h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.0.0"] });
+  h.fake.commit(repository, "feat: initial");
+  h.fake.setWorkflows(repository, []);
+  await h.call("POST", "/api/release-repositories", { repository });
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+
+  const before = await get(RELEASE);
+  expect(before.mode).toBe("tag");
+  expect(before.workflow).toBeNull();
+  expect(before.public).toBeNull();
+  expect(before.deployment).toBeNull();
+
+  // Within the 60s listing TTL, push the contract workflows and deliver the GitHub push webhook.
+  h.clock.advance(5_000);
+  h.fake.setWorkflows(repository, [TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, DEPLOY_STAGING, PROMOTE_PRODUCTION]);
+  h.fake.commit(repository, "ci: add release and deploy workflows");
+  await deliver(h, secret, "push", { repository: { full_name: repository, default_branch: "main" }, ref: "refs/heads/main" });
+  await h.app.drain();
+
+  let after: any;
+  expect(await asked(async () => { after = await get(RELEASE); })).toEqual([]);
+  expect(after.mode).toBe("dispatch");
+  expect(after.workflow).toBe("release.yml");
+  expect(after.public?.workflow).toBe("testflight-public.yml");
+  expect(after.deployment?.staging.workflow).toBe("deploy-staging.yml");
+  expect(after.deployment?.production.workflow).toBe("promote-production.yml");
+});

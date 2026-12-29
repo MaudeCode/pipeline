@@ -120,3 +120,23 @@ test("listOccurrences, attemptsFor, and scheduleViews handle more than 500 IDs t
   expect(views).toHaveLength(total);
   expect(views.every((v) => v.lastOccurrence?.latestAttempt?.dispatch.state === "accepted")).toBe(true);
 });
+
+test("readStart advances strictly past saved checkedAt and remember ignores equal or earlier checkedAt", async () => {
+  h = await harness();
+  const { store, source } = h.app;
+  const now = h.clock.now();
+  const firstStart = await store.readStart("runs", REPOS[0], now);
+  expect(firstStart).toBe(now);
+
+  // Two concurrent reads starting at the same millisecond: once one saves, an equal-ms or older write must not overwrite it.
+  await store.remember(source, "runs", REPOS[0], { checkedAt: new Date(firstStart).toISOString(), tag: "newer" } as any, { active: false, outdated: false });
+  await store.remember(source, "runs", REPOS[0], { checkedAt: new Date(firstStart).toISOString(), tag: "stale-equal" } as any, { active: false, outdated: false });
+  await store.remember(source, "runs", REPOS[0], { checkedAt: new Date(firstStart - 1).toISOString(), tag: "stale-older" } as any, { active: false, outdated: false });
+  expect(await store.currentAnswer(source, "runs", REPOS[0], now, MINUTE)).toMatchObject({ tag: "newer" });
+
+  // A subsequent read starting at the same wall-clock ms gets checked_at + 1, so its answer replaces the saved one.
+  const nextStart = await store.readStart("runs", REPOS[0], now);
+  expect(nextStart).toBe(firstStart + 1);
+  await store.remember(source, "runs", REPOS[0], { checkedAt: new Date(nextStart).toISOString(), tag: "fresh" } as any, { active: false, outdated: false });
+  expect(await store.currentAnswer(source, "runs", REPOS[0], now, MINUTE)).toMatchObject({ tag: "fresh" });
+});
