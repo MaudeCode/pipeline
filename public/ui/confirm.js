@@ -31,8 +31,10 @@ function ask({ title, action, danger = false }, content, result) {
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       for (const error of form.querySelectorAll(".field-error")) error.textContent = "";
+      for (const invalid of form.querySelectorAll("[aria-invalid]")) invalid.removeAttribute("aria-invalid");
       const missing = /** @type {HTMLSelectElement | null} */ (form.querySelector("select:invalid"));
       if (missing) {
+        missing.setAttribute("aria-invalid", "true");
         /** @type {Element} */ (missing.nextElementSibling).textContent = "Required";
         missing.focus();
         return;
@@ -68,6 +70,7 @@ function field(label, control, id) {
   const box = el("div", undefined, "field");
   const error = el("p", undefined, "field-error");
   error.id = `${id}-error`;
+  error.setAttribute("role", "alert");
   control.setAttribute("aria-describedby", error.id);
   box.append(name, control, error);
   return box;
@@ -81,6 +84,7 @@ export async function askFor({ label, inputMode = "text", ...options }) {
   const input = el("input");
   input.inputMode = inputMode;
   input.autocomplete = "off";
+  input.autofocus = true;
   input.setAttribute("data-1p-ignore", "");
   return (await ask(options, [field(label, input, "ask-value")], () => input.value.trim())) || null;
 }

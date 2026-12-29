@@ -169,6 +169,14 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
       // The same filter button as Runs: a schedule picker and a search box, in a popup.
       const rows = await page.locator("#history .timeline li").count();
       await page.locator("#history-filter-button").click();
+      await page.locator("#history-filters:popover-open").waitFor();
+      await atRest();
+      const filterPanel = await box(page.locator("#history-filters"));
+      const bottomLimit = tabBar ? bar.y : height;
+      assert(filterPanel.y >= 0 && filterPanel.y + filterPanel.height <= bottomLimit + 1, `${engine} ${width}: #history-filters must clear viewport and tab bar (${filterPanel.y + filterPanel.height} > ${bottomLimit})`);
+      await page.locator("#history-q").scrollIntoViewIfNeeded();
+      const searchBox = await box(page.locator("#history-q"));
+      assert(searchBox.y >= filterPanel.y - 1 && searchBox.y + searchBox.height <= filterPanel.y + filterPanel.height + 1 && searchBox.y + searchBox.height <= bottomLimit + 1, `${engine} ${width}: #history-q must be reachable inside #history-filters without clipping`);
       await page.locator("#history-q").fill("needs review");
       assert.equal(await page.locator("#history .timeline li").count(), 1, `${engine} ${width}: the search box narrows the history`);
       assert(await page.locator("#history-filter-button.active").count(), `${engine} ${width}: the history filter button shows a filter is on`);
@@ -255,6 +263,7 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
       assert.equal(await page.locator('#d-head button.active[aria-label="Automatic patch after 80 days"]').count(), 1, `${engine} ${width}: the calendar button shows the setting is on`);
       await page.screenshot({ path: `${out}/${engine}-${width}-release-patch-on.png`, fullPage: true });
       await page.locator('#d-head button[aria-label="Automatic patch after 80 days"]').click();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "f-patch-days", `${engine} ${width}: #patcher opens with focus on #f-patch-days`);
       assert.equal(await page.locator("#f-patch-days").inputValue(), "80", `${engine} ${width}: the dialog holds the days set`);
       const patcher = await box(page.locator("#patcher"));
       assert(patcher.x >= 0 && patcher.x + patcher.width <= width, `${engine} ${width}: automatic patch dialog off screen`);

@@ -3,6 +3,7 @@ import "./check-browser-rules.mjs";
 import { checkAnswerAge } from "../test/answer-age.mjs";
 import { atRest, required, retainedAfterRefresh, signInDemoPage, trackPageDiagnostics } from "../test/browser-helpers.mjs";
 import { checkConnections } from "../test/connections-page.mjs";
+import { checkDialogPopover } from "../test/dialog-popover.mjs";
 import { checkFlagHistory, checkFlagImport, checkFlags } from "../test/flag-page.mjs";
 import { checkLiveEvents, checkLiveRefreshes } from "../test/live-events.mjs";
 import { checkOidcFlows } from "../test/oidc-flows.mjs";
@@ -112,6 +113,7 @@ for (const size of sizes) {
 }
 // Keep short cases at the end to fill gaps as workers finish the viewport tour.
 cases.set("oidc", checkOidcFlows);
+cases.set("dialogs", checkDialogPopover);
 cases.set("relay", checkRelay);
 cases.set("relay-pages", checkRelayPages);
 cases.set("releases", checkReleaseFlows);

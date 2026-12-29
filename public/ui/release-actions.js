@@ -294,8 +294,11 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     });
   }
 
+  let adderLoad = 0;
+
   /** Offer every installed repository not on the page yet. */
   function openAdder() {
+    const load = ++adderLoad;
     const list = $("adder-list");
     const submit = /** @type {HTMLButtonElement} */ ($("adder-submit"));
     const fill = (/** @type {string[]} */ installed) => repositoryPicker(list, installed.filter((i) => !repositories().some((r) => sameName(r, i))), []);
@@ -306,16 +309,25 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     };
     list.onchange = syncSubmit;
     adder.open(() => {
+      list.setAttribute("aria-busy", "true");
       list.replaceChildren(bone("w3"));
       syncSubmit();
     });
     // The kept list shows at once; what GitHub says now replaces it unless something is already ticked.
     void installedRepositories((installed) => {
+      if (load !== adderLoad) return;
       if (!list.querySelector("input[name=repositories]:checked")) fill(installed);
       syncSubmit();
-    }).catch((err) => {
-      $("e-repository").textContent = /** @type {Error} */ (err).message;
-    });
+    })
+      .catch((err) => {
+        if (load !== adderLoad) return;
+        if (list.querySelector(".bone")) list.replaceChildren();
+        $("e-repository").textContent = /** @type {Error} */ (err).message;
+        syncSubmit();
+      })
+      .finally(() => {
+        if (load === adderLoad) list.removeAttribute("aria-busy");
+      });
   }
 
   form.addEventListener("change", (e) => {

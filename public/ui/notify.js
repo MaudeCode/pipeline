@@ -5,6 +5,9 @@ import { button, el } from "./elements.js";
 let notifyTimer;
 /** @type {HTMLElement | undefined} */
 let notice;
+/** @type {boolean} */
+let noticeMounted = false;
+let noticeSeq = 0;
 /** @type {HTMLElement | undefined} */
 let status;
 
@@ -45,6 +48,8 @@ function stopDialogsIfIdle() {
 export function notify(message, error = false, retry) {
   if (retry) {
     if (!message) {
+      noticeSeq++;
+      noticeMounted = false;
       notice?.remove();
       notice = undefined;
       stopDialogsIfIdle();
@@ -57,11 +62,23 @@ export function notify(message, error = false, retry) {
       const text = el("span");
       text.setAttribute("role", "status");
       notice.append(text, button("Retry live updates", "refresh-cw", retry, "quiet"));
+      noticeMounted = false;
     }
-    const label = /** @type {HTMLElement} */ (notice.firstElementChild);
-    if (label.textContent !== message) label.textContent = message;
     watchDialogs();
     place(notice);
+    if (!noticeMounted) {
+      const seq = ++noticeSeq;
+      const current = notice;
+      queueMicrotask(() => {
+        if (notice !== current || seq !== noticeSeq) return;
+        noticeMounted = true;
+        const label = /** @type {HTMLElement} */ (current.firstElementChild);
+        if (label.textContent !== message) label.textContent = message;
+      });
+    } else {
+      const label = /** @type {HTMLElement} */ (notice.firstElementChild);
+      if (label.textContent !== message) label.textContent = message;
+    }
     return;
   }
   if (!message) {
