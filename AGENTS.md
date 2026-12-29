@@ -46,7 +46,7 @@ bun run dev                # http://localhost:8080, token demo-operator-token, r
 - **Every list has filters**, made by `listFilters` (`ui/filters.js`): a repository field wherever rows belong to a repository, a facet for the states people ask about, and search. The page's markup holds only a mount point for the button.
 - **Things link to each other**: a repository name is a `repositoryLink`, a run is its `runItem` or the badge of how it went, a schedule's name links to the schedule, and a link opens the very thing, not the page it is on. Someone looking at one thing reaches the related ones in one click.
 - **Every state is drawn**: loading is a skeleton in the shape of the content (`skeletonItems`, `skeletonList`, `bone`), empty is one line and the action, an error names the cause. "Empty" is shown only after a load says so.
-- **Paint what is known first**: the server embeds what it has in the page (`data` in `PAGES`, `src/app.ts`), the browser keeps its last answer (`recall`/`keep`), and fresh data replaces it through `show()`, which leaves the DOM alone when nothing changed.
+- **Paint what is known first**: the server embeds what it has in the page (`data` in `PAGES`, `src/pages.ts`), the browser keeps its last answer (`recall`/`keep`), and fresh data replaces it through `show()`, which leaves the DOM alone when nothing changed.
 - **Messages go through `notify()`**; it floats, so nothing below it moves.
 - **Questions go through `confirmAction()` and `askFor()`** (`ui/confirm.js`), the site's own dialog. The browser's `confirm()`, `prompt()` and `alert()` are not used.
 - **Icons are sprite symbols** (`public/icons.svg`, used with `svgIcon(name)` or `<use href="/icons.svg#name">` in a page fragment). The server inlines the sprite.
@@ -56,7 +56,7 @@ bun run dev                # http://localhost:8080, token demo-operator-token, r
 
 1. `public/pages/<name>.html`: the `<main>` and any `<dialog>`s, content only. The server supplies the document, sidebar, sprite and first-view data.
 2. `public/<name>.js`: imports from `lib/` and `ui/`, calls `start(load)` once.
-3. One entry in `PAGES` in `src/app.ts` (`name`, `label`, `icon`, `data`). The sidebar, title, script tag and the browser check pick it up from there.
+3. One entry in `PAGES` in `src/pages.ts` (`name`, `label`, `icon`, `data`). The sidebar, title, script tag and the browser check pick it up from there.
 4. A section in `DESIGN.md`, and the page's states in the demo world.
 
 Done when `bun run check:web` passes with the new page in its output and you have looked at its screenshots at 382 px, 951 px (a foldable's inner display, where the sidebar is a rail) and 1440 px, one at a time and at full size, for every state the page draws.
@@ -65,7 +65,7 @@ Done when `bun run check:web` passes with the new page in its output and you hav
 
 - Routes live in `api()` in `src/app.ts`. A route an API token may call is listed in `TOKEN_ROUTES`; a route for the operator alone calls `operatorOnly()`. A route about one repository starts with `repositoryFor(principal, permission, url)`.
 - GitHub is reached only through `GitHubClient` (`src/github.ts`), and its failures become responses through `fromGitHub()`.
-- **More than one copy may run on a Postgres database.** What one keeps in memory and another must know of goes in the change log as an entry with `by`, which `hear()` in `src/app.ts` acts on and pages never see.
+- **More than one copy may run on a Postgres database.** What one keeps in memory and another must know of goes in the change log as an entry with `by`, which `hear()` in `src/events.ts` acts on and pages never see.
 - What a webhook delivery makes out of date is decided by `madeStale` in `src/webhook.ts`, and nowhere else.
 - Validation of request bodies lives in `src/validation.ts`; presentation state in `src/projection.ts`; SQL in `src/store.ts`, with schema changes appended to `MIGRATIONS`.
 - **SQL is written once, for SQLite and Postgres.** Quote an alias with a capital in it (`AS "createdAt"`), name the table of a column read in `ON CONFLICT DO UPDATE`, and declare numbers `BIGINT`. What the two can't share goes in the `Database` object of `src/database.ts`, never in a branch in a query.
