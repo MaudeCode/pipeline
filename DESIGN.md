@@ -14,7 +14,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | The sidebar open or folded to a rail, and its toggle | `SIDE_TOGGLE` in `src/pages.ts`, state in `public/reveal.js` | both |
 | Connect the page's navigation and actions to the native Duo rail | `startRail` | `lib/duo.js` |
 | App brand image, sign-in and sidebar | `BRAND_ICON` | `src/pages.ts` |
-| Status badge, tone dot (a turning ring while something runs) | `badge`, `toneDot` | `ui/elements.js` |
+| Status badge, linked run-status badge, tone dot (a turning ring while something runs) | `badge`, `runBadge`, `toneDot` | `ui/elements.js` |
 | Link that leaves the site, "Open on GitHub" | `externalLink`, `githubLink` | `ui/elements.js` |
 | Relative time that stays current; the same in a few characters, past ("11m") and to come ("in 12h"); a running time that counts up each second | `relativeEl`, `agoEl`, `untilEl`, `durationEl` | `ui/elements.js` |
 | Keep relative times and running durations current on the page | `tick` | `ui/elements.js` |
@@ -26,7 +26,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Grouped options of a select | `choiceOptions` | `ui/elements.js` |
 | Fill a node only when its data changed | `show` | `ui/elements.js` |
 | Change the page inside a transition, sliding into an item and back out where one pane shows at a time | `transition` | `ui/elements.js` |
-| Notification | `notify` (action and connection messages) | `ui/notify.js` |
+| Notification (single `#status` and `#live-status` popovers, created lazily on demand) | `notify` (action and connection messages) | `ui/notify.js` |
 | List-and-detail page: choice, URL, history, back, wide default, the edge that resizes the list | `splitPage`, `backButton` | `ui/split.js` |
 | Row of a pick list; a run as one | `pickItem`, `runItem` | `ui/list.js` |
 | Placeholder rows, a whole placeholder list | `skeletonItems`, `skeletonList` | `ui/list.js` |
@@ -114,7 +114,7 @@ A plain page is at most 1040 px wide and what a detail pane holds at most 760 px
 - **Filters**: every list has one small filter button (`listFilters`) beside its heading, against the page's primary action when it has one. It opens a panel (`.popover-panel`) of fields, a select per facet and a search box last, and opening it moves nothing. While a filter is on, the button is tinted and a row of `.filter-chips` under the heading names each one; a chip removes its filter. Filters live in the URL, so a link or a reload keeps them. A list is filtered by repository wherever its rows belong to one. The server narrows what it alone can (History by schedule, repository and outcome; Runs by repository); the rest narrows what is already on the page.
 - **Settings** is one entry in the navigation for the pages that set Pipeline up (Tokens, Webhook, Connections): a page marked `settings: true` in `PAGES` leaves the sidebar, and Settings opens the first of them and is current on each. Every settings page starts with `.subnav`, a bar of text tabs for all of them over a hairline, the current one on a grey fill; on a split page it spans both panes.
 - **Counts in the navigation**: `.nav-count` on a page's link says how many things there wait for a person (History: dispatches needing review). In the rail and the tab bar it is a mark on the icon's corner. On History the same count is a `.waiting` badge in the bar ("1 to review") that filters to what needs attention.
-- **Notification** `#status`, shown by `notify()`: a popover at the bottom centre of the screen, above the page and any open dialog, so nothing under it moves. While it shows, a connection message moves under the page's bar, clear of the line that says how old the page is. A dot in the accent for confirmations, which go after six seconds; a red dot for errors, which stay until replaced or clicked.
+- **Notification** `#status`, created lazily by `notify()`: a popover at the bottom centre of the screen, above the page and any open dialog, so nothing under it moves. While it shows, a connection message moves under the page's bar, clear of the line that says how old the page is. A dot in the accent for confirmations, which go after six seconds; a red dot for errors, which stay until replaced or clicked.
 - **Loading**: `.bone` bars and `.skeleton` rows stand where content will be, at its size, and pulse gently. A region still loading is `aria-busy`. An empty state shows only once a load has said there is nothing.
 - **Transitions**: pages cross-fade over 140 ms with the sidebar held still (`@view-transition`); choosing from a pick list fades the panes, or slides the detail in and out where one pane shows at a time (`transition()`); a dialog rises into place and falls away; the sidebar eases between its widths. All are off under `prefers-reduced-motion`, and a browser without view transitions swaps at once.
 - **Relative times** are rendered by `relativeEl()` and re-rendered every minute by `tick()`, so "in 10 minutes" never goes stale between server changes. A moment that has happened never reads as still to come, whatever this device's clock says; only a time expected ahead, such as a next run, is drawn with `relativeEl(iso, true)`.
@@ -206,7 +206,7 @@ A plain page under Settings, one `block` per service. **App Store Connect** and 
 - `button.primary.icon` the page's one primary action as an icon (the "+"): an accent tint, so it does not outweigh what the page is about.
 - `button` (default) hairline border on `--bg-field`, for secondary actions.
 - `button.quiet` borderless and muted; `button.icon` square. Every icon in a `.page-head`, a `.toolbar`, a job's line and a timeline row is quiet. `button.icon.active` is tinted: its setting is on.
-- `button.danger` red text; in a `.toolbar` it is as quiet as its neighbours and turns red under the pointer. It asks before it acts.
+- `button.danger` red text; `button.quiet.danger` stays as quiet as its neighbours in a `.toolbar` and turns red under the pointer. It asks before it acts.
 - Disabled is 50 % opacity with a not-allowed cursor; `aria-busy="true"` uses a progress cursor while an async action runs.
 
 ### Forms

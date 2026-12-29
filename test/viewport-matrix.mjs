@@ -192,7 +192,9 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
       await page.locator("#d-runs h3", { hasText: /Runs for v1\.[45]/ }).waitFor();
       await page.locator("#d-runs a").first().waitFor();
       const submission = page.locator("#d-facts div").filter({ has: page.getByText("Submission run", { exact: true }) });
-      assert.equal(await submission.getByRole("link", { name: "Success" }).count(), 1, "success belongs to the workflow, not Apple approval");
+      const submissionLink = submission.getByRole("link", { name: /^Success\s*, run #\d+$/ });
+      assert.equal(await submissionLink.count(), 1, "success belongs to the workflow, not Apple approval");
+      assert.match((await submissionLink.getAttribute("title")) ?? "", /^Success · run #\d+$/);
       // One of the two unreleased commits is a feature.
       const suggested = (await page.locator("#h-suggested", { hasText: "suggested" }).textContent()) ?? "";
       assert.equal(suggested, "Minor suggested · 1 feature since v1.4.0", `${engine} ${width}: a feature suggests a minor`);
