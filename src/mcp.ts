@@ -1,5 +1,7 @@
 import { createMcpHandler, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
+import { WORKFLOWS } from "./github";
 import type { Logger } from "./log";
+import { RUN_TITLES } from "./projection";
 import { FLAG_ACTIONS, PATCH_AFTER_MAX_DAYS } from "./validation";
 
 type Args = Record<string, unknown>;
@@ -200,7 +202,7 @@ const TOOLS: Record<string, Tool> = {
   },
   get_release: {
     route: "GET /api/releases",
-    description: "history reports verified Apple availability separately from submission runs. Use get_build_history for details. Preview a variant (cuts and rebuilds always use distribution). Enrolled builds include build.revision, flags and blocking actions for sha (default head). The default branch's head, the latest vX.Y.Z release tag, how many commits are unreleased, suggested next tags, and the latest release's runs. mode says how the repository releases: \"tag\" (the tag starts its workflow) or \"dispatch\" (its release workflow is started and tags last). For dispatch, attempt is the newest release run for a later version that is running or failed ({tag, state, run}), or null. rebuild.available indicates whether to offer a new TestFlight build of rebuild.tag at head.sha. public is null unless the repository has a TestFlight Public workflow (testflight-public.yml taking tag); then it is {workflow, runs}, where runs holds the latest release's newest TestFlight Public run as {tag, state, run}, state being queued, running, succeeded or failed, and is empty when no matching submission run was found. Success describes the workflow, not Apple approval. deployment is null unless the repository has a staging or promotion workflow (deploy-staging.yml or promote-production.yml taking sha); then it is {staging, production, aheadOfProduction, canPromote, promoteBlocked}, where staging and production are each {workflow, deployedSha, latestRun, badge}: deployedSha is the commit that runs there, null when none was found, and latestRun its newest deployment run. canPromote is true when staging runs another commit than production, CI passed on it and no promotion is queued or running. promoteBlocked is {ci, reason} when only CI stands in the way, ci being running, failed or missing, else null. Needs the release permission.",
+    description: `history reports verified Apple availability separately from submission runs. Use get_build_history for details. Preview a variant (cuts and rebuilds always use distribution). Enrolled builds include build.revision, flags and blocking actions for sha (default head). The default branch's head, the latest vX.Y.Z release tag, how many commits are unreleased, suggested next tags, and the latest release's runs. mode says how the repository releases: "tag" (the tag starts its workflow) or "dispatch" (its release workflow is started and tags last). For dispatch, attempt is the newest release run for a later version that is running or failed ({tag, state, run}), or null. rebuild.available indicates whether to offer a new TestFlight build of rebuild.tag at head.sha. public is null unless the repository has a ${RUN_TITLES.testflightPublic} workflow (${WORKFLOWS.testflightPublic} taking tag); then it is {workflow, runs}, where runs holds the latest release's newest ${RUN_TITLES.testflightPublic} run as {tag, state, run}, state being queued, running, succeeded or failed, and is empty when no matching submission run was found. Success describes the workflow, not Apple approval. deployment is null unless the repository has a staging or promotion workflow (${WORKFLOWS.deployStaging} or ${WORKFLOWS.promoteProduction} taking sha); then it is {staging, production, aheadOfProduction, canPromote, promoteBlocked}, where staging and production are each {workflow, deployedSha, latestRun, badge}: deployedSha is the commit that runs there, null when none was found, and latestRun its newest deployment run. canPromote is true when staging runs another commit than production, CI passed on it and no promotion is queued or running. promoteBlocked is {ci, reason} when only CI stands in the way, ci being running, failed or missing, else null. Needs the release permission.`,
     ...repositoryOnly,
     properties: { ...repositoryOnly.properties, sha: releaseTarget.properties.sha, build: BUILD_KEY, variant: { type: "string", enum: ["dev", "internalOnly", "distribution"] }, fresh: { type: "string", enum: ["1"] } },
   },
@@ -216,7 +218,7 @@ const TOOLS: Record<string, Tool> = {
   },
   make_release_public: {
     route: "POST /api/releases/public",
-    description: "Submit a shipped TestFlight build for external review by starting the repository's TestFlight Public workflow with its tag, on the default branch. tag must be an existing vX.Y.Z release tag, and the repository must be on the Releases page with public set in get_release. Safe to retry: while that version's run is queued or running, it is returned and nothing starts; after it finished, calling again starts a new run. The run's result is GitHub's, not Apple's review verdict. Needs the release permission.",
+    description: `Submit a shipped TestFlight build for external review by starting the repository's ${RUN_TITLES.testflightPublic} workflow with its tag, on the default branch. tag must be an existing vX.Y.Z release tag, and the repository must be on the Releases page with public set in get_release. Safe to retry: while that version's run is queued or running, it is returned and nothing starts; after it finished, calling again starts a new run. The run's result is GitHub's, not Apple's review verdict. Needs the release permission.`,
     properties: {
       repository: REPOSITORY,
       tag: { type: "string", description: "The shipped version to make public, such as v1.2.3" },
@@ -225,13 +227,13 @@ const TOOLS: Record<string, Tool> = {
   },
   deploy_staging: {
     route: "POST /api/releases/staging",
-    description: "Deploy a commit of the default branch to staging by starting the repository's Deploy Staging workflow. Only when get_release shows deployment.staging.workflow. Safe to retry: while that commit's deployment is queued or running, it is returned and nothing starts. Needs the release permission.",
+    description: `Deploy a commit of the default branch to staging by starting the repository's ${RUN_TITLES.deployStaging} workflow. Only when get_release shows deployment.staging.workflow. Safe to retry: while that commit's deployment is queued or running, it is returned and nothing starts. Needs the release permission.`,
     properties: { repository: REPOSITORY, sha: { type: "string", description: "Full commit SHA on the default branch; its head when left out" } },
     required: ["repository"],
   },
   promote_release: {
     route: "POST /api/releases/promote",
-    description: "Deploy to production a commit that staging has deployed, by starting the repository's Promote Production workflow. Only when get_release shows deployment.production.workflow. Refused with 409 when staging has not deployed the commit, when CI has no successful run for it on the default branch (the error says whether it is running, failed or never ran), or while any promotion is queued or running, whose run the answer names; a repeated call therefore never promotes twice at once. Needs the release permission.",
+    description: `Deploy to production a commit that staging has deployed, by starting the repository's ${RUN_TITLES.promoteProduction} workflow. Only when get_release shows deployment.production.workflow. Refused with 409 when staging has not deployed the commit, when CI has no successful run for it on the default branch (the error says whether it is running, failed or never ran), or while any promotion is queued or running, whose run the answer names; a repeated call therefore never promotes twice at once. Needs the release permission.`,
     properties: { repository: REPOSITORY, sha: { type: "string", description: "Full commit SHA that staging has deployed; deployment.staging.deployedSha when left out" } },
     required: ["repository"],
   },

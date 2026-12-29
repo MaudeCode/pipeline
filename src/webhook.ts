@@ -1,4 +1,4 @@
-import { CI_WORKFLOW } from "./github";
+import { WORKFLOWS } from "./github";
 import type { Change } from "./store";
 import { parseVersion } from "./validation";
 
@@ -31,7 +31,7 @@ export type SavedRelease = {
 function changesRelease(run: NonNullable<Delivery>["workflow_run"], view: SavedRelease): boolean {
   const { path, event, head_branch: branch, head_sha: sha } = run ?? {};
   if (typeof path !== "string" || typeof event !== "string" || view.workflow === undefined) return true;
-  const files = [view.workflow, view.public?.workflow, view.deployment?.staging.workflow, view.deployment?.production.workflow, view.deployment?.promoteBlocked && CI_WORKFLOW];
+  const files = [view.workflow, view.public?.workflow, view.deployment?.staging.workflow, view.deployment?.production.workflow, view.deployment?.promoteBlocked && WORKFLOWS.ci];
   // GitHub may add the ref the file is from, as in `.github/workflows/release.yml@refs/heads/main`.
   if (files.some((file) => file && `${path}@`.startsWith(`.github/workflows/${file}@`))) return true;
   if (event !== "push") return false;
