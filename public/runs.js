@@ -3,7 +3,7 @@
 import { installedRepositories, repositoryChoices, repositoryLink } from "./ui/repositories.js";
 import { showChecked } from "./ui/checked.js";
 import { listFilters } from "./ui/filters.js";
-import { readGroup, following, selectedRead, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
+import { readGroup, following, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
 import { pageTitle, plural, when } from "./lib/format.js";
 import { block, detailHead, factList } from "./ui/detail.js";
 import { $, badge, bone, button, durationEl, el, githubLink, relativeEl, show, toneDot } from "./ui/elements.js";
@@ -11,6 +11,16 @@ import { runItem, skeletonItems, skeletonList } from "./ui/list.js";
 import { notify } from "./ui/notify.js";
 import { splitPage } from "./ui/split.js";
 
+/** Start the chosen detail alongside the list, then follow the selection the new list actually kept.
+ * @param {string | null} initial @param {(id: string, replacement: boolean) => Promise<void>} read */
+export function selectedRead(initial, read) {
+  const pending = initial ? read(initial, false) : null;
+  return (/** @type {string | null} */ current) => current === initial ? pending : current ? read(current, true) : null;
+}
+
+if (typeof document !== "undefined" && document.getElementById?.("run-filter-mount")) startPage();
+
+function startPage() {
 /** The last list each visit showed, so the next one paints at once. */
 const KEPT = "runs.view";
 const listReads = readGroup();
@@ -121,11 +131,11 @@ function jobSection(job) {
   section.addEventListener("toggle", () => opened.set(job.id, section.open));
   const head = el("summary", undefined, "block-head");
   // While a job runs, the step it is on says more than "in progress".
-  const current = job.status === "completed" ? null : job.steps.find((/** @type {any} */ s) => s.status === "in_progress");
+  const current = job.active ? job.steps.find((/** @type {any} */ s) => s.running) : null;
   const name = el("strong", job.name);
   if (current) name.append(el("span", current.name, "sub"));
-  head.append(...toneDot(job.badge, job.status === "in_progress"), name, badge(job.badge), durationEl(job.startedAt, job.completedAt, "muted small"));
-  if (job.status === "completed") {
+  head.append(...toneDot(job.badge, job.running), name, badge(job.badge), durationEl(job.startedAt, job.completedAt, "muted small"));
+  if (!job.active) {
     head.append(
       logs.has(job.id)
         ? button("Hide log", "file-text", async () => (logs.delete(job.id), renderDetail()), "quiet active")
@@ -146,7 +156,7 @@ function jobSection(job) {
   steps.append(
     ...job.steps.map((/** @type {any} */ s) => {
       const li = el("li");
-      li.append(...toneDot(s.badge, s.status === "in_progress"), el("span", s.name, "label"), durationEl(s.startedAt, s.completedAt));
+      li.append(...toneDot(s.badge, s.running), el("span", s.name, "label"), durationEl(s.startedAt, s.completedAt));
       return li;
     }),
   );
@@ -157,10 +167,10 @@ function jobSection(job) {
 /** How the jobs stand, in a line: "3 of 8 done · 1 failed · 2 running". @param {any[]} jobs */
 function tally(jobs) {
   const count = (/** @type {string} */ tone) => jobs.filter((j) => j.badge.tone === tone).length;
-  const done = jobs.filter((j) => j.status === "completed").length;
+  const done = jobs.filter((j) => !j.active).length;
   const parts = [`${done} of ${jobs.length} done`];
   if (count("error")) parts.push(`${count("error")} failed`);
-  const running = jobs.filter((j) => j.status === "in_progress").length;
+  const running = jobs.filter((j) => j.running).length;
   if (running) parts.push(`${running} running`);
   return parts.join(" · ");
 }
@@ -310,3 +320,4 @@ paintKept(split.render, () => {
 });
 void refresh();
 void installedRepositories((listed) => filters.setOptions("repository", repositoryChoices(listed))).catch((err) => notify(err.message, true));
+}

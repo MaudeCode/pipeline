@@ -63,10 +63,7 @@
 <dialog id="secret" data-title="">
   <div class="field">
     <label for="secret-value">Token</label>
-    <div class="copy-field">
-      <input id="secret-value" class="mono" readonly autocomplete="off" spellcheck="false" data-1p-ignore />
-      <button type="button" id="copy-secret" class="icon" aria-label="Copy" title="Copy"><svg aria-hidden="true"><use href="/icons.svg#copy"></use></svg></button>
-    </div>
+    <div id="secret-copy"></div>
     <p class="field-hint">Shown once. Copy it now.</p>
     <p class="field-hint" id="copy-status" role="status"></p>
   </div>

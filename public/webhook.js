@@ -6,7 +6,7 @@ import { listFilters } from "./ui/filters.js";
 import { confirmAction } from "./ui/confirm.js";
 import { block, factList, hero } from "./ui/detail.js";
 import { api, following, start } from "./lib/api.js";
-import { $, badge, bone, button, copyValue, el, externalLink, relativeEl, show } from "./ui/elements.js";
+import { $, badge, bone, button, copyField, el, externalLink, relativeEl, show } from "./ui/elements.js";
 import { notify } from "./ui/notify.js";
 import { repositoryLink } from "./ui/repositories.js";
 
@@ -17,22 +17,6 @@ let webhook;
  * @type {{ events: { name: string, badge: { label: string, tone: string }, late: string | null }[], settingsUrl: string } | { error: string } | null}
  */
 let subscribed = null;
-
-/** A read-only value with a button that copies it. @param {string} label @param {string} value */
-function copyField(label, value) {
-  const input = el("input", undefined, "mono");
-  input.readOnly = true;
-  input.value = value;
-  input.spellcheck = false;
-  input.setAttribute("aria-label", label);
-  input.setAttribute("data-1p-ignore", "");
-  const wrap = el("div", undefined, "copy-field");
-  wrap.append(input, button(`Copy ${label.toLowerCase()}`, "copy", async () => {
-    if (await copyValue(input)) notify(`Copied the ${label.toLowerCase()}`);
-    else notify("Could not copy. Select it and copy it by hand.", true);
-  }));
-  return wrap;
-}
 
 function render() {
   const on = webhook.secret !== null;

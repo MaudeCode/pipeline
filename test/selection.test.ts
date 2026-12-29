@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { selectedRead } from "../public/lib/api.js";
+import { selectedRead } from "../public/runs.js";
 
 test("a replaced selection starts its own read before the old detail finishes", async () => {
   const old = Promise.withResolvers<void>();

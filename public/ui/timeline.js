@@ -3,7 +3,7 @@
 import { askFor, confirmAction } from "./confirm.js";
 import { api, refresh } from "../lib/api.js";
 import { runHref, TIME, when } from "../lib/format.js";
-import { agoEl, badge, button, el } from "./elements.js";
+import { agoEl, badge, button, el, toneDot } from "./elements.js";
 import { notify } from "./notify.js";
 
 /**
@@ -72,11 +72,10 @@ export function dispatchItem(o, { compact = false } = {}) {
       }),
     );
   }
-  const dot = el("span", undefined, `dot tone-${went.tone}${went.tone === "pending" ? " live" : ""}`);
   // Under a day's heading the time of day is enough; in a schedule's own list, how long ago.
   const t = compact ? agoEl(o.scheduledAt, "t") : el("span", TIME.format(new Date(o.scheduledAt)), "t");
   t.title = when(o.scheduledAt);
   // In a schedule's own list the badge leads the line and carries the tone itself.
-  li.append(...(compact ? [state, who] : [dot, who, state]), actions, t);
+  li.append(...(compact ? [state, who] : [...toneDot(went, went.tone === "pending"), who, state]), actions, t);
   return li;
 }

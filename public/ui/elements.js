@@ -37,8 +37,12 @@ export function externalLink(href, text) {
   return a;
 }
 
-/** @param {{label: string, tone: string}} badge */
-export const badge = (badge) => el("span", badge.label, `badge tone-${badge.tone}`);
+/** @param {{label: string, tone: string}} b @param {{ tag?: "span" | "button", className?: string }} [options] */
+export function badge(b, { tag = "span", className = "" } = {}) {
+  const node = el(tag, b.label, className ? `badge tone-${b.tone} ${className}` : `badge tone-${b.tone}`);
+  if (tag === "button") /** @type {HTMLButtonElement} */ (node).type = "button";
+  return node;
+}
 
 /**
  * A small icon in a row that says something about it, with its label for screen readers and as its tooltip, which
@@ -186,6 +190,31 @@ export async function copyValue(input) {
   } catch {
     return false;
   }
+}
+
+/**
+ * A read-only mono value with a button that copies it. Pass `status` to report the result inline
+ * instead of through `notify()`.
+ * @param {string} label @param {string} value @param {{ id?: string, status?: HTMLElement }} [options]
+ */
+export function copyField(label, value, { id, status } = {}) {
+  const input = el("input", undefined, "mono");
+  if (id) input.id = id;
+  input.readOnly = true;
+  input.value = value;
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("aria-label", label);
+  input.setAttribute("data-1p-ignore", "");
+  const wrap = el("div", undefined, "copy-field");
+  const copyError = "Could not copy. Select it and copy it by hand.";
+  wrap.append(input, button(`Copy ${label.toLowerCase()}`, "copy", async () => {
+    const copied = await copyValue(input);
+    if (status) status.textContent = copied ? "Copied" : copyError;
+    else if (copied) notify(`Copied the ${label.toLowerCase()}`);
+    else notify(copyError, true);
+  }));
+  return wrap;
 }
 
 /** A button with an icon, or a visible label for version-specific actions. @param {string} label its accessible name and tooltip @param {string | null} icon a symbol in icons.svg, or null to show the label @param {() => Promise<void>} action @param {string} [className] */
