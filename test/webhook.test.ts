@@ -42,6 +42,20 @@ async function saved(workflows: FakeWorkflow[]) {
   } };
 }
 
+test("a delivery registers the stored webhook secret with the logger even before a change event arrives", async () => {
+  h = await harness();
+  const rotated = "rotated-webhook-secret-unnotified-1234";
+  // Simulate another copy having rotated the secret in storage before this copy processes the change log.
+  await h.sql("DELETE FROM webhook");
+  await h.sql("INSERT INTO webhook (id, secret, created_at) VALUES (1, ?, ?)", rotated, h.clock.now());
+
+  expect((await deliver(rotated, "ping", {})).status).toBe(204);
+  await h.app.fetch(new Request(`${TEST_ORIGIN}/probe/${rotated}`));
+
+  expect(h.logs.join("\n")).not.toContain(rotated);
+  expect(h.logs.some((line) => line.includes("/probe/[redacted]"))).toBe(true);
+});
+
 test("deliveries about CI do not read the release again, and those about its jobs read nothing", async () => {
   const { send, reread } = await saved([TAG_LAST_RELEASE]);
   const thirty = (event: "workflow_run" | "workflow_job") => reread(async () => {

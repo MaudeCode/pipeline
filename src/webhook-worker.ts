@@ -283,6 +283,7 @@ export function createWebhookWorker({
     const app = fixed ?? (saved && connectedApps(unseal(saved, operatorToken) ?? {}, trustedApps)
       .find(a => a.appId === appId));
     if (!app || !app.webhookSecrets.length) return json({ error: "Unknown app" }, 404);
+    for (const secret of app.webhookSecrets) log.addSecret(secret);
     const signed = await signedBody(req, app.webhookSecrets, true, expectedId);
     const wake = madeStale({ apple: signed.payload?.data }, app.repository).length > 0;
     const fresh = await acceptDelivery(signed, async () => {
@@ -296,6 +297,7 @@ export function createWebhookWorker({
   async function delivery(req: Request, expectedId?: string): Promise<Response> {
     const hook = await store.getWebhook();
     if (!hook) return json({ error: "The webhook is not set up" }, 404);
+    log.addSecret(hook.secret);
     const signed = await signedBody(req, [hook.secret], false, expectedId);
     const payload: Delivery = signed.payload;
     const name = payload?.repository?.full_name;
@@ -303,7 +305,9 @@ export function createWebhookWorker({
     const event = req.headers.get("x-github-event") ?? "unknown";
     let changes: Change[] = [];
     const fresh = await acceptDelivery(signed, async () => {
-      if ((await store.getWebhook())?.secret !== hook.secret) throw new HttpError(401, { error: "Invalid signature" });
+      const current = await store.getWebhook();
+      if (current?.secret) log.addSecret(current.secret);
+      if (current?.secret !== hook.secret) throw new HttpError(401, { error: "Invalid signature" });
       changes = madeStale(event, repository, payload, repository ? ((await store.savedRelease(source, repository)) as SavedRelease | null) : null);
       if (repository) {
         github.invalidateReads(repository);
