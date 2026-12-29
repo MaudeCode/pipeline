@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { required } from "./browser-helpers.mjs";
+import { firstView, required, setVisibility } from "./browser-helpers.mjs";
 
 /** @param {import("./browser-helpers.mjs").Demo} demo */
 export async function checkSlowGithub({ engine, origin, out, page, h, schedule, nightlyId, retainedAfterRefresh }) {
@@ -58,11 +58,6 @@ export async function checkSlowGithub({ engine, origin, out, page, h, schedule, 
   }
   await page.locator("#detail .job").first().waitFor();
   // The page's copy and the browser's can each be the newer one. Whichever GitHub was asked for later is painted.
-  /** @param {string} path */
-  const embeddedView = path => page.evaluate(async path => {
-    const html = new DOMParser().parseFromString(await (await fetch(path)).text(), "text/html");
-    return JSON.parse(html.getElementById("first-view")?.textContent ?? "");
-  }, path);
   // The page's own read stays unanswered: the server would answer it from its saved copy, over what was painted.
   const reads = /\/api\/(releases|runs)\?/;
   await page.route(reads, () => {});
@@ -82,7 +77,7 @@ export async function checkSlowGithub({ engine, origin, out, page, h, schedule, 
     for (const [age, hours] of /** @type {const} */ ([["newer", 1], ["older", -1]])) {
       // Tokens keeps neither copy, so nothing rewrites the one put there.
       await page.goto(origin + "/tokens");
-      const { version, known } = await embeddedView(path);
+      const { version, known } = await firstView(page, path);
       const answer = copy(known, new Date(Date.now() + hours * 3_600_000).toISOString());
       await page.evaluate(({ key, value }) => localStorage.setItem(key, value), { key, value: JSON.stringify({ build: String(version), answer }) });
       await page.goto(origin + path, { waitUntil: "commit" });
@@ -93,11 +88,11 @@ export async function checkSlowGithub({ engine, origin, out, page, h, schedule, 
   await page.unroute(reads);
   // What the browser kept can go stale: an answer in a shape this build no longer draws, and a list of
   // repositories that has since changed. Both are replaced, and neither leaves the page stuck or showing an error.
-  await page.evaluate(() => {
-    const build = JSON.parse(document.getElementById("first-view")?.textContent ?? "").version;
+  const { version: build } = await firstView(page);
+  await page.evaluate((build) => {
     localStorage.setItem("releases.views", JSON.stringify({ build, answer: { "example-org/api": { latest: { tag: "v9.9.9" } } } }));
     localStorage.setItem("repositories", JSON.stringify({ build, answer: ["gone-org/gone"] }));
-  });
+  }, build);
   await startWithoutSnapshots();
   await page.goto(origin + "/releases?repository=example-org/api");
   await page.locator("#d-runs a").first().waitFor();
@@ -121,12 +116,8 @@ export async function checkSlowGithub({ engine, origin, out, page, h, schedule, 
     await Promise.all([page.waitForRequest(isStream), page.goto(origin + "/")]);
     assert.equal(streams, 1, `${engine}: opening the page starts one stream`);
     const reopened = page.waitForRequest(isStream);
-    await page.evaluate(() => {
-      for (const hidden of [true, false]) {
-        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
-        document.dispatchEvent(new Event("visibilitychange"));
-      }
-    });
+    await setVisibility(page, false);
+    await setVisibility(page, true);
     await reopened;
     assert.equal(streams, 2, `${engine}: a page shown again opens a new event stream, having closed its old one`);
     page.off("request", count);
@@ -136,7 +127,7 @@ export async function checkSlowGithub({ engine, origin, out, page, h, schedule, 
   const renamed = `${engine} resumed`;
   await h.call("PUT", `/api/schedules/${schedule.id}`, { ...schedule, name: renamed });
   const refresh = page.waitForResponse(origin + "/api/schedules");
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await setVisibility(page);
   await refresh;
   await page.getByRole("link").filter({ hasText: renamed }).waitFor();
   await h.call("PUT", `/api/schedules/${schedule.id}`, { ...schedule, name: `${renamed} restored` });

@@ -126,8 +126,7 @@ test("history comparison is read-only and importing exact evidence is atomic, at
 
 test("release tokens see only their repositories and cannot import or read Apple credentials", async () => {
   const { a, b } = await observe();
-  const issued = await h.call("POST", "/api/tokens", { name: "reader", permissions: { release: true }, repositories: [a.config.repository] });
-  const headers = { authorization: "Bearer " + issued.body.secret };
+  const { headers } = await h.issueToken({ name: "reader", permissions: { release: true }, repositories: [a.config.repository] });
   const read = await h.call("GET", path(a), undefined, headers);
   expect(read.status).toBe(200);
   for (const secret of [a.config.webhookSecret, a.key.issuerId, "PRIVATE KEY"]) expect(read.text + h.logs.join("")).not.toContain(secret);
@@ -247,10 +246,8 @@ test("a filtered beta keeps ordinary fixes, later private builds never replace i
 test("note edits bind the snapshot, actor, revision and retry to one app", async () => {
   const { a, b } = await observe(true);
   const write = await edition(a, "1", 0, [launch], { verified: false });
-  const grant = async (name: string, permissions: object) => {
-    const issued = await h.call("POST", "/api/tokens", { name, permissions, repositories: [a.config.repository] });
-    return { authorization: "Bearer " + issued.body.secret };
-  };
+  const grant = async (name: string, permissions: object) =>
+    (await h.issueToken({ name, permissions, repositories: [a.config.repository] })).headers;
   const owner = await grant("editor", { flagOwner: true });
   const release = await grant("publisher", { release: true });
   const edit = (change = {}, headers = owner) => h.call("POST", notesPath, { ...write, ...change }, headers);
@@ -351,14 +348,14 @@ test("public stream expiry stops heartbeats and reconnects with a conditional re
 test("public stream capacity is local to one app and never interrupts authenticated events", async () => {
   await observe(true);
   const copy = await h.start();
-  const token = await h.call("POST", "/api/tokens", { name: "reader", permissions: { read: "own" }, repositories: null });
+  const token = await h.issueToken({ name: "reader", permissions: { read: "own" } });
   using _clock = streamClock(copy);
   const full = await Promise.all(Array.from({ length: 32 }, (_, i) => publicStream("192.0.2." + (i + 1))));
   expect(full.every(r => r.status === 200)).toBe(true);
   const peer = "192.0.2.33";
   expect((await publicStream(peer, "books200")).status).toBe(429);
   expect((await publicStream(peer, "books200", {}, copy)).status).toBe(200);
-  const privateStreams = await Promise.all([OPERATOR_TOKEN, token.body.secret].map(secret =>
+  const privateStreams = await Promise.all([OPERATOR_TOKEN, token.secret].map(secret =>
     h.app.fetch(new Request(TEST_ORIGIN + "/api/events", { headers: { authorization: "Bearer " + secret } }))));
   jest.advanceTimersByTime(5 * MINUTE - 1);
   expect((await publicStream(peer)).status).toBe(429);

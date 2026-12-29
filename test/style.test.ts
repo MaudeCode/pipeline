@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
-import { browserGlobals } from "./browser-globals";
+import { withGlobals } from "./harness";
 
 type Rgb = [number, number, number];
 
@@ -135,57 +135,59 @@ test("button() sets aria-busy while its async action runs and clears it on settl
     createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
   });
 
-  using _globals = browserGlobals(fakeDocument, {});
-  const { button } = await import("../public/ui/elements.js");
+  await withGlobals({ document: fakeDocument, window: new EventTarget() }, async () => {
+    const { button } = await import("../public/ui/elements.js");
 
-  const deferred = Promise.withResolvers<void>();
-  const b = button("Run now", null, () => deferred.promise) as unknown as FakeElement;
-  expect(b.disabled).toBe(false);
-  expect(b.getAttribute("aria-busy")).toBeNull();
+    const deferred = Promise.withResolvers<void>();
+    const b = button("Run now", null, () => deferred.promise) as unknown as FakeElement;
+    expect(b.disabled).toBe(false);
+    expect(b.getAttribute("aria-busy")).toBeNull();
 
-  b.dispatchEvent(new Event("click"));
-  expect(b.disabled).toBe(true);
-  expect(b.getAttribute("aria-busy")).toBe("true");
+    b.dispatchEvent(new Event("click"));
+    expect(b.disabled).toBe(true);
+    expect(b.getAttribute("aria-busy")).toBe("true");
 
-  deferred.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(b.disabled).toBe(false);
-  expect(b.getAttribute("aria-busy")).toBeNull();
+    deferred.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(b.disabled).toBe(false);
+    expect(b.getAttribute("aria-busy")).toBeNull();
+  });
 });
 
 test("externalLink() assigns href only for http and https URLs", async () => {
   const fakeDocument = Object.assign(new EventTarget(), {
     createElement: (tag: string) => ({ tagName: tag, textContent: "", className: "", href: "", target: "", rel: "" }),
   });
-  using _globals = browserGlobals(fakeDocument, { location: { origin: "https://pipeline.example" } });
-  const { externalLink } = await import("../public/ui/elements.js");
+  await withGlobals({ document: fakeDocument, window: new EventTarget(), location: { origin: "https://pipeline.example" } }, async () => {
+    const { externalLink } = await import("../public/ui/elements.js");
 
-  for (const [input, expected] of [
-    ["https://github.com/org/repo", "https://github.com/org/repo"],
-    ["http://localhost:8080/org/repo", "http://localhost:8080/org/repo"],
-  ] as const) {
-    const a = externalLink(input, "Open") as unknown as { href: string; target: string; rel: string };
-    expect(a.href).toBe(expected);
-    expect(a.target).toBe("_blank");
-    expect(a.rel).toBe("noopener noreferrer");
-  }
+    for (const [input, expected] of [
+      ["https://github.com/org/repo", "https://github.com/org/repo"],
+      ["http://localhost:8080/org/repo", "http://localhost:8080/org/repo"],
+    ] as const) {
+      const a = externalLink(input, "Open") as unknown as { href: string; target: string; rel: string };
+      expect(a.href).toBe(expected);
+      expect(a.target).toBe("_blank");
+      expect(a.rel).toBe("noopener noreferrer");
+    }
 
-  for (const rejected of [
-    "javascript:alert(1)",
-    "JAVASCRIPT:alert(1)",
-    "  java\tscript:alert(1)",
-    "data:text/html,<script>alert(1)</script>",
-    "vbscript:msgbox(1)",
-    "blob:https://pipeline.example/123",
-    "http://[invalid",
-    "",
-  ]) {
-    const a = externalLink(rejected, "Open") as unknown as { href: string; target: string; rel: string };
-    expect(a.href, rejected).toBe("");
-    expect(a.target).toBe("_blank");
-    expect(a.rel).toBe("noopener noreferrer");
-  }
+    for (const rejected of [
+      "javascript:alert(1)",
+      "JAVASCRIPT:alert(1)",
+      "  java\tscript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "blob:https://pipeline.example/123",
+      "http://[invalid",
+      "",
+    ]) {
+      const a = externalLink(rejected, "Open") as unknown as { href: string; target: string; rel: string };
+      expect(a.href, rejected).toBe("");
+      expect(a.target).toBe("_blank");
+      expect(a.rel).toBe("noopener noreferrer");
+    }
+  });
 });
 
 test("copyField({ masked: true }) masks by default, toggles visibility, and copies in both modes", async () => {
@@ -227,6 +229,7 @@ test("copyField({ masked: true }) masks by default, toggles visibility, and copi
     }
   }
 
+  let input!: FakeElement;
   let execCommandType = "";
   let execShouldThrow = false;
   const fakeDocument = Object.assign(new EventTarget(), {
@@ -252,62 +255,63 @@ test("copyField({ masked: true }) masks by default, toggles visibility, and copi
     },
   };
 
-  using _globals = browserGlobals(fakeDocument, { navigator: fakeNavigator });
-  const { copyField, copyValue } = await import("../public/ui/elements.js");
+  await withGlobals({ document: fakeDocument, window: new EventTarget(), navigator: fakeNavigator }, async () => {
+    const { copyField, copyValue } = await import("../public/ui/elements.js");
 
-  const status = new FakeElement("span");
-  const field = copyField("Secret", "whsec_live_123", {
-    status: status as unknown as HTMLElement,
-    masked: true,
-  } as Parameters<typeof copyField>[2]) as unknown as FakeElement;
+    const status = new FakeElement("span");
+    const field = copyField("Secret", "whsec_live_123", {
+      status: status as unknown as HTMLElement,
+      masked: true,
+    } as Parameters<typeof copyField>[2]) as unknown as FakeElement;
 
-  const input = field.children[0]!;
-  expect(input.tagName).toBe("input");
-  expect(input.type).toBe("password");
-  expect(input.readOnly).toBe(true);
-  expect(input.value).toBe("whsec_live_123");
+    input = field.children[0]!;
+    expect(input.tagName).toBe("input");
+    expect(input.type).toBe("password");
+    expect(input.readOnly).toBe(true);
+    expect(input.value).toBe("whsec_live_123");
 
-  const toggle = field.children[1]!;
-  const copyBtn = field.children[2]!;
-  expect(toggle.tagName).toBe("button");
-  expect(toggle.className).toContain("quiet");
-  expect(toggle.getAttribute("aria-label")).toBe("Show secret");
-  expect(toggle.title).toBe("Show secret");
-  expect(toggle.getAttribute("aria-pressed")).toBe("false");
-  expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye");
-  expect(copyBtn.getAttribute("aria-label")).toBe("Copy secret");
+    const toggle = field.children[1]!;
+    const copyBtn = field.children[2]!;
+    expect(toggle.tagName).toBe("button");
+    expect(toggle.className).toContain("quiet");
+    expect(toggle.getAttribute("aria-label")).toBe("Show secret");
+    expect(toggle.title).toBe("Show secret");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye");
+    expect(copyBtn.getAttribute("aria-label")).toBe("Copy secret");
 
-  // Async clipboard copies the full secret while keeping the field masked.
-  expect(await copyValue(input as unknown as HTMLInputElement)).toBe(true);
-  expect(written).toEqual(["whsec_live_123"]);
-  expect(input.type).toBe("password");
+    // Async clipboard copies the full secret while keeping the field masked.
+    expect(await copyValue(input as unknown as HTMLInputElement)).toBe(true);
+    expect(written).toEqual(["whsec_live_123"]);
+    expect(input.type).toBe("password");
 
-  // Legacy execCommand fallback temporarily reveals only for the copy call and restores masking even on error.
-  clipboard = undefined;
-  expect(await copyValue(input as unknown as HTMLInputElement)).toBe(true);
-  expect(execCommandType).toBe("text");
-  expect(input.type).toBe("password");
+    // Legacy execCommand fallback temporarily reveals only for the copy call and restores masking even on error.
+    clipboard = undefined;
+    expect(await copyValue(input as unknown as HTMLInputElement)).toBe(true);
+    expect(execCommandType).toBe("text");
+    expect(input.type).toBe("password");
 
-  execCommandType = "";
-  execShouldThrow = true;
-  expect(await copyValue(input as unknown as HTMLInputElement)).toBe(false);
-  expect(execCommandType).toBe("text");
-  expect(input.type).toBe("password");
+    execCommandType = "";
+    execShouldThrow = true;
+    expect(await copyValue(input as unknown as HTMLInputElement)).toBe(false);
+    expect(execCommandType).toBe("text");
+    expect(input.type).toBe("password");
 
-  // Toggling reveals and hides the value and switches the sprite icon and accessible label.
-  toggle.dispatchEvent(new Event("click"));
-  expect(input.type).toBe("text");
-  expect(toggle.getAttribute("aria-label")).toBe("Hide secret");
-  expect(toggle.title).toBe("Hide secret");
-  expect(toggle.getAttribute("aria-pressed")).toBe("true");
-  expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye-off");
+    // Toggling reveals and hides the value and switches the sprite icon and accessible label.
+    toggle.dispatchEvent(new Event("click"));
+    expect(input.type).toBe("text");
+    expect(toggle.getAttribute("aria-label")).toBe("Hide secret");
+    expect(toggle.title).toBe("Hide secret");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye-off");
 
-  toggle.dispatchEvent(new Event("click"));
-  expect(input.type).toBe("password");
-  expect(toggle.getAttribute("aria-label")).toBe("Show secret");
-  expect(toggle.title).toBe("Show secret");
-  expect(toggle.getAttribute("aria-pressed")).toBe("false");
-  expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye");
+    toggle.dispatchEvent(new Event("click"));
+    expect(input.type).toBe("password");
+    expect(toggle.getAttribute("aria-label")).toBe("Show secret");
+    expect(toggle.title).toBe("Show secret");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye");
+  });
 });
 
 test("runBadge() builds a linked run-status badge with tooltip and screen-reader run ID", async () => {
@@ -330,22 +334,23 @@ test("runBadge() builds a linked run-status badge with tooltip and screen-reader
     createElement: (tag: string) => new FakeElement(tag),
   });
 
-  using _globals = browserGlobals(fakeDocument, {});
-  const elements = await import("../public/ui/elements.js") as Record<string, unknown>;
-  expect(typeof elements.runBadge).toBe("function");
-  const runBadge = elements.runBadge as (repository: string, runId: number, status: { label: string; tone: string }) => FakeElement;
+  await withGlobals({ document: fakeDocument, window: new EventTarget() }, async () => {
+    const elements = await import("../public/ui/elements.js") as Record<string, unknown>;
+    expect(typeof elements.runBadge).toBe("function");
+    const runBadge = elements.runBadge as (repository: string, runId: number, status: { label: string; tone: string }) => FakeElement;
 
-  const link = runBadge("example-org/api", 42, { label: "Succeeded", tone: "ok" });
-  expect(link.tagName).toBe("a");
-  expect(link.href).toBe("/runs?repository=example-org%2Fapi&run=42");
-  expect(link.title).toBe("Succeeded · run #42");
-  expect(link.children).toHaveLength(2);
-  expect(link.children[0]?.tagName).toBe("span");
-  expect(link.children[0]?.className).toBe("badge tone-ok");
-  expect(link.children[0]?.textContent).toBe("Succeeded");
-  expect(link.children[1]?.tagName).toBe("span");
-  expect(link.children[1]?.className).toBe("sr-only");
-  expect(link.children[1]?.textContent).toBe(", run #42");
+    const link = runBadge("example-org/api", 42, { label: "Succeeded", tone: "ok" });
+    expect(link.tagName).toBe("a");
+    expect(link.href).toBe("/runs?repository=example-org%2Fapi&run=42");
+    expect(link.title).toBe("Succeeded · run #42");
+    expect(link.children).toHaveLength(2);
+    expect(link.children[0]?.tagName).toBe("span");
+    expect(link.children[0]?.className).toBe("badge tone-ok");
+    expect(link.children[0]?.textContent).toBe("Succeeded");
+    expect(link.children[1]?.tagName).toBe("span");
+    expect(link.children[1]?.className).toBe("sr-only");
+    expect(link.children[1]?.textContent).toBe(", run #42");
+  });
 });
 
 test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses cleanly", async () => {
@@ -429,49 +434,50 @@ test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses c
     querySelectorAll: (selector: string) => (selector === "dialog:modal" ? modals : []),
   });
 
-  using _globals = browserGlobals(fakeDocument, { MutationObserver: FakeMutationObserver });
-  const { notify } = await import("../public/ui/notify.js");
+  await withGlobals({ document: fakeDocument, window: new EventTarget(), MutationObserver: FakeMutationObserver }, async () => {
+    const { notify } = await import("../public/ui/notify.js");
 
-  try {
-    // Clearing before any notification does not create a mount.
-    notify("");
-    expect(fakeDocument.getElementById("status")).toBeNull();
+    try {
+      // Clearing before any notification does not create a mount.
+      notify("");
+      expect(fakeDocument.getElementById("status")).toBeNull();
 
-    // First notification lazily creates #status with popover and live-region semantics.
-    notify("Saved");
-    const status = fakeDocument.getElementById("status");
-    expect(status).not.toBeNull();
-    expect(status?.tagName).toBe("p");
-    expect(status?.popover).toBe("manual");
-    expect(status?.getAttribute("role")).toBe("status");
-    expect(status?.getAttribute("aria-live")).toBe("polite");
-    expect(status?.title).toBe("Dismiss");
-    expect(status?.textContent).toBe("Saved");
-    expect(status?.className).toBe("");
-    expect(status?.parentElement).toBe(body);
-    expect(status?.popoverOpen).toBe(true);
+      // First notification lazily creates #status with popover and live-region semantics.
+      notify("Saved");
+      const status = fakeDocument.getElementById("status");
+      expect(status).not.toBeNull();
+      expect(status?.tagName).toBe("p");
+      expect(status?.popover).toBe("manual");
+      expect(status?.getAttribute("role")).toBe("status");
+      expect(status?.getAttribute("aria-live")).toBe("polite");
+      expect(status?.title).toBe("Dismiss");
+      expect(status?.textContent).toBe("Saved");
+      expect(status?.className).toBe("");
+      expect(status?.parentElement).toBe(body);
+      expect(status?.popoverOpen).toBe(true);
 
-    // Opening a modal dialog moves the active notification into the modal so clicks still reach it.
-    const dialog = new FakeNode("dialog");
-    body.append(dialog);
-    modals = [dialog];
-    observers.at(-1)?.callback();
-    expect(status?.parentElement).toBe(dialog);
-    expect(status?.popoverOpen).toBe(true);
+      // Opening a modal dialog moves the active notification into the modal so clicks still reach it.
+      const dialog = new FakeNode("dialog");
+      body.append(dialog);
+      modals = [dialog];
+      observers.at(-1)?.callback();
+      expect(status?.parentElement).toBe(dialog);
+      expect(status?.popoverOpen).toBe(true);
 
-    // Closing the modal moves the active notification back to document.body and keeps it open.
-    modals = [];
-    observers.at(-1)?.callback();
-    expect(status?.parentElement).toBe(body);
-    expect(status?.popoverOpen).toBe(true);
+      // Closing the modal moves the active notification back to document.body and keeps it open.
+      modals = [];
+      observers.at(-1)?.callback();
+      expect(status?.parentElement).toBe(body);
+      expect(status?.popoverOpen).toBe(true);
 
-    // Clicking #status dismisses it cleanly while keeping the live region attached with empty text.
-    status?.dispatchEvent(new Event("click"));
-    expect(status?.textContent).toBe("");
-    expect(status?.popoverOpen).toBe(false);
-    expect(status?.parentElement).toBe(body);
-    expect(observers.at(-1)?.disconnected).toBe(true);
-  } finally {
-    notify("");
-  }
+      // Clicking #status dismisses it cleanly while keeping the live region attached with empty text.
+      status?.dispatchEvent(new Event("click"));
+      expect(status?.textContent).toBe("");
+      expect(status?.popoverOpen).toBe(false);
+      expect(status?.parentElement).toBe(body);
+      expect(observers.at(-1)?.disconnected).toBe(true);
+    } finally {
+      notify("");
+    }
+  });
 });

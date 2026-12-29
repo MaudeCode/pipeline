@@ -4,7 +4,7 @@ import { FakeGitHub } from "../src/fake-github";
 import { GitHubClient } from "../src/github";
 import { GitHubError, GitHubTransport } from "../src/github-transport";
 import { Logger } from "../src/log";
-import { Clock, MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
+import { Clock, MINUTE, REPOS, deliver, harness, requestsDuring, tickAndDrain, type Harness } from "./harness";
 
 let h: Harness;
 let fake: FakeGitHub | undefined;
@@ -81,8 +81,7 @@ test.each([true, false])("an uninstalled repository's dispatch is rejected and n
   const { secret } = (await h.call("POST", "/api/webhook")).body;
   const s = await h.createSchedule({ repository: REPOS[1], cron: "*/10 * * * *" });
   // The first look for missed deliveries has the list of installed repositories read again; Pipeline knows the one from before.
-  await h.tick();
-  await h.app.drain();
+  await tickAndDrain(h);
   await h.call("GET", "/api/meta");
   h.fake.uninstall(REPOS[1]);
   if (told) await deliver(h, secret, "installation_repositories", { action: "removed" });
@@ -158,9 +157,7 @@ test("an unreadable Retry-After waits the default minute, and the rate-limit blo
   h.clock.advance(61 * MINUTE); // past every cache and token
   h.fake.faults.token.push({ kind: "status", status: 429, headers: { "retry-after": "soon" }, body: { message: "API rate limit exceeded" } });
   expect((await list()).status).not.toBe(200);
-  const asked = h.fake.requests.length;
-  expect((await list()).status).not.toBe(200);
-  expect(h.fake.requests).toHaveLength(asked); // refused here, without asking GitHub again
+  expect(await requestsDuring(h.fake, async () => expect((await list()).status).not.toBe(200))).toEqual([]); // refused here, without asking GitHub again
   h.clock.advance(MINUTE);
   expect((await list()).status).toBe(200);
 });

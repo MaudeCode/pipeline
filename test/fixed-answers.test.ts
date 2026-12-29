@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION } from "../src/fake-github";
-import { MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
+import { MINUTE, REPOS, deliver, harness, requestsDuring, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -11,9 +11,9 @@ const list = () => h.call("POST", "/api/release-repositories", { repository });
 const rows = async () => (await h.sql("SELECT kind, COUNT(*) AS n FROM fixed_answers GROUP BY kind ORDER BY kind")).map((r) => `${r.kind} ${r.n}`);
 /** The requests `work` made about commits, tags and jobs, whose answers cannot change. */
 async function fixedReads(work: () => Promise<unknown>) {
-  const before = h.fake.requests.length;
-  await work();
-  return h.fake.requests.slice(before).filter((r) => /\/compare\/|\/commits\/[0-9a-f]{40}$|\/git\/(ref|tags)\/|\/jobs$/.test(r)).map((r) => r.replace(/^GET \/repos\/[^/]+\/[^/]+\//, ""));
+  return (await requestsDuring(h.fake, work))
+    .filter((r) => /\/compare\/|\/commits\/[0-9a-f]{40}$|\/git\/(ref|tags)\/|\/jobs$/.test(r))
+    .map((r) => r.replace(/^GET \/repos\/[^/]+\/[^/]+\//, ""));
 }
 const tagHead = () => h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.0.0"] });
 const deployed = (workflow: "deploy-staging.yml" | "promote-production.yml", sha: string) =>

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { seedDemo } from "../src/demo";
 import { DEMO_REPOSITORIES } from "../src/fake-github";
+import { firstView, holdRoute, setVisibility } from "./browser-helpers.mjs";
 
 const HOUR = 3_600_000;
 const STALE = /** @type {string} */ (DEMO_REPOSITORIES.at(-1));
@@ -25,23 +26,17 @@ export async function checkAnswerAge(signedIn, origin, h) {
     /** Where everything around the line is. */
     const places = () => tab.evaluate(() => [...document.querySelectorAll(".page-head > :not(.checked), .detail-bar .button, .detail-bar button, .detail-title h2, .hero .big, .list-pane .pick-list a")]
       .filter((e) => e.checkVisibility()).map((e) => (({ x, y, height }) => [x, y, height])(e.getBoundingClientRect())));
-    const again = () => tab.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const again = () => setVisibility(tab);
     return { tab, line, says, places, again };
-  }
-  /** Hold the next read of `url` until it is answered. @param {import("playwright-core").Page} tab @param {(url: URL) => boolean} url */
-  async function hold(tab, url) {
-    const held = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
-    await tab.route(url, (route) => held.resolve(route), { times: 1 });
-    return held.promise;
   }
 
   try {
     {
       const { tab, line, says, places, again } = await open(0);
       const isRead = (/** @type {URL} */ url) => url.pathname === "/api/releases" && url.searchParams.get("repository") === STALE;
-      const read = hold(tab, isRead);
+      const read = await holdRoute(tab, isRead);
       await tab.goto(`${origin}/releases?repository=${STALE}`);
-      const held = await read;
+      const held = await read.route;
       const row = tab.locator('#release-list a[aria-current="true"]');
       const mark = row.locator(".lead .mark");
       assert.equal(await line(), "Checking…", "a saved release view is not yet confirmed");
@@ -58,7 +53,7 @@ export async function checkAnswerAge(signedIn, origin, h) {
       await says("Checked 4 hours ago", "the line keeps time");
       await why("4 hours ago");
       const now = new Date(await tab.evaluate(() => Date.now())).toISOString();
-      const { known } = await tab.evaluate(() => JSON.parse(document.getElementById("first-view")?.textContent ?? ""));
+      const { known } = await firstView(tab);
       await tab.route(isRead, (route) => route.fulfill({ json: { ...known[STALE], checkedAt: now } }));
       await again();
       await says("Checked just now", "a good read confirms the view");
@@ -79,9 +74,9 @@ export async function checkAnswerAge(signedIn, origin, h) {
       await h.call("GET", `/api/runs?repository=${RUNS}`); // so the page arrives with a list
       const { tab, line, says, places, again } = await open(3 * HOUR + 60_000);
       const isRead = (/** @type {URL} */ url) => url.pathname === "/api/runs";
-      const read = hold(tab, isRead);
+      const read = await holdRoute(tab, isRead);
       await tab.goto(`${origin}/runs?repository=${RUNS}`);
-      const held = await read;
+      const held = await read.route;
       assert.equal(await line(), "Checking…", "a saved run list is not yet confirmed");
       const before = await places();
       await held.fulfill({ status: 502, json: { error: "Runs interrupted" } });
@@ -92,7 +87,7 @@ export async function checkAnswerAge(signedIn, origin, h) {
       const notice = await tab.locator("#live-status:popover-open").boundingBox();
       const bar = await tab.locator(".page-head").boundingBox();
       assert(notice && bar && notice.y >= bar.y + bar.height, "a connection message leaves the age in sight");
-      const { known } = await tab.evaluate(() => JSON.parse(document.getElementById("first-view")?.textContent ?? ""));
+      const { known } = await firstView(tab);
       const now = new Date(await tab.evaluate(() => Date.now())).toISOString();
       await tab.route(isRead, (route) => route.fulfill({ json: { ...known, checkedAt: now } }));
       await again();

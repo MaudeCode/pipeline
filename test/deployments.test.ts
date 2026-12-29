@@ -182,7 +182,8 @@ test("only a commit CI passed on the default branch can be promoted, and the ref
 
 test("a deployment needs the release permission in the token's repositories, and puts its repository on the Releases page", async () => {
   await hosted();
-  const token = async (name: string, permissions: object, repositories: string[] | null = null) => ({ authorization: `Bearer ${(await h.call("POST", "/api/tokens", { name, permissions, repositories })).body.secret}` });
+  const token = async (name: string, permissions: object, repositories: string[] | null = null) =>
+    (await h.issueToken({ name, permissions, repositories })).headers;
   const [reader, elsewhere, releaser] = [await token("reader", { runs: true }), await token("elsewhere", { release: true }, [REPOS[1]]), await token("releaser", { release: true })];
   for (const start of [stage, promote]) {
     expect(await refusal(start(undefined, reader))).toEqual([403, "This token needs the release permission"]);

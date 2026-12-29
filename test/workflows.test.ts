@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { FakeWorkflow } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, REPOS, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, REPOS, harness, requestsDuring, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -30,9 +30,9 @@ test("only active workflows with a workflow_dispatch trigger are listed, lists a
 
   // Within a minute the list is served without asking GitHub, for workflows and refs alike.
   expect((await h.call("GET", `/api/refs?repository=${REPOS[0]}`)).status).toBe(200);
-  const requests = h.fake.requests.length;
-  for (const route of ["workflows", "refs"]) expect((await h.call("GET", `/api/${route}?repository=${REPOS[0].toUpperCase()}`)).status).toBe(200);
-  expect(h.fake.requests).toHaveLength(requests);
+  expect(await requestsDuring(h.fake, async () => {
+    for (const route of ["workflows", "refs"]) expect((await h.call("GET", `/api/${route}?repository=${REPOS[0].toUpperCase()}`)).status).toBe(200);
+  })).toEqual([]);
 
   // After that it is listed again; an edited file has a new blob SHA and is read again, the others are not.
   h.clock.advance(MINUTE);

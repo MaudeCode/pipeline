@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { box, required } from "./browser-helpers.mjs";
+import { box, installPausedClock, required, setVisibility, waitForEvents } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 import { deliver } from "./harness";
 
@@ -15,7 +15,7 @@ export async function checkRunsWebhook({ engine, origin, browser, context, page,
   const beforeWarning = (await box(log)).y;
   const selectedId = Number(new URL(page.url()).searchParams.get("run"));
   required(h.fake.runs.find(run => run.id === selectedId)).reads = [h.fake.runUnavailable()];
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await setVisibility(page);
   await page.getByText(/Run temporarily unavailable/).first().waitFor();
   assert.equal((await box(log)).y, beforeWarning, "a read warning must not move an expanded log");
   assert.equal(await page.locator('#detail pre.log[data-kept="1"]').count(), 1, "a temporary failure keeps the log");
@@ -30,7 +30,7 @@ export async function checkRunsWebhook({ engine, origin, browser, context, page,
     const repository = "example-org/web";
     const [selected, other] = h.fake.runs.filter(r => r.repository === repository);
     assert(selected && other);
-    const connected = runsTab.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
+    const connected = waitForEvents(runsTab);
     await runsTab.goto(origin + "/runs?run=" + selected.id);
     await connected;
     await runsTab.locator("#detail .job").first().waitFor();
@@ -74,7 +74,7 @@ export async function checkRunsWebhook({ engine, origin, browser, context, page,
     // An open Releases page reads a release again for its own runs, and nothing for a job.
     const release = h.fake.runs.find(r => r.repository === repository && r.workflow === "release.yml");
     assert(release);
-    const streaming = runsTab.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
+    const streaming = waitForEvents(runsTab);
     await runsTab.goto(origin + "/releases?repository=" + repository);
     await streaming;
     await runsTab.locator("#d-runs a").first().waitFor();
@@ -108,9 +108,7 @@ export async function checkRunsWebhook({ engine, origin, browser, context, page,
   const idle = await browser.newPage({ storageState: await context.storageState(), viewport: { width: 382, height: 580 } });
   try {
     const repository = "acme-labs/docs";
-    const clock = Date.now();
-    await idle.clock.install({ time: new Date(clock) });
-    await idle.clock.pauseAt(new Date(clock + 5_000));
+    await installPausedClock(idle, Date.now(), 5_000);
     await idle.route("**/api/events*", () => {});
     await idle.addInitScript(() => {
       window.listReads = 0;
@@ -134,10 +132,7 @@ export async function checkRunsWebhook({ engine, origin, browser, context, page,
       await idle.locator(`#run-list a[href*="run=${run.id}"]`).waitFor();
       await idle.clock.fastForward(10_000);
       assert.equal(await idle.evaluate(() => window.listReads), 3, "active following resumes");
-      await idle.evaluate(() => {
-        Object.defineProperty(document, "hidden", { configurable: true, value: true });
-        document.dispatchEvent(new Event("visibilitychange"));
-      });
+      await setVisibility(idle, false);
       await idle.clock.fastForward(300_000);
       assert.equal(await idle.evaluate(() => window.listReads), 3, "no hidden follow-up");
       assert.equal(await idle.locator("#live-status").isVisible(), false);

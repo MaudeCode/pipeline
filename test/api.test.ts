@@ -215,13 +215,8 @@ test("a release's file is kept for good at its own version's address, and not at
 
 test("dynamic responses send Cache-Control: no-store and POST /logout sends Clear-Site-Data", async () => {
   h = await harness({ env: { PIPELINE_VERSION: "2.0.0" } });
-  const loginRes = await h.app.fetch(
-    new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }),
-  );
-  expect(loginRes.status).toBe(303);
+  const { res: loginRes, cookie, headers: session } = await h.signIn();
   expect(loginRes.headers.get("cache-control")).toBe("no-store");
-  const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
-  const session = { authorization: "", cookie };
 
   const createdWebhook = await h.call("POST", "/api/webhook", undefined, session);
   expect(createdWebhook.status).toBe(201);
@@ -307,7 +302,7 @@ describe("secret handling", () => {
   test("configured and minted secrets never appear in API responses, logs or client assets", async () => {
     h = await harness();
     const webhook = (await h.call("POST", "/api/webhook")).body.secret;
-    const token = (await h.call("POST", "/api/tokens", { name: "agent", permissions: { read: "own" }, repositories: null })).body.secret;
+    const { secret: token } = await h.issueToken({ permissions: { read: "own" } });
     expect(webhook).toBeTruthy();
     expect(token).toBeTruthy();
     const bodies = await clientAssets(h);
@@ -351,8 +346,7 @@ describe("secret handling", () => {
 test("a session lasts while it is used: each visit starts its 30 days again, and one left unused ends", async () => {
   h = await harness();
   const DAY = 24 * 60 * 60_000;
-  const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
-  const session = { authorization: "", cookie: signedIn.headers.get("set-cookie")!.split(";")[0]! };
+  const { headers: session } = await h.signIn();
   const visit = () => h.call("GET", "/", undefined, session);
 
   // Within a day of signing in there is nothing to renew, so the visit writes nothing and sends no cookie.
@@ -379,9 +373,8 @@ test("a session lasts while it is used: each visit starts its 30 days again, and
 test("SESSION_DAYS sets how long an unused session lasts, and a session of a day or less still renews with use", async () => {
   h = await harness({ env: { SESSION_DAYS: "1" } });
   const HOUR = 60 * 60_000;
-  const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+  const { res: signedIn, headers: session } = await h.signIn();
   expect(signedIn.headers.get("set-cookie")).toContain("Max-Age=86400");
-  const session = { authorization: "", cookie: signedIn.headers.get("set-cookie")!.split(";")[0]! };
   // Used at hour 13, it runs to hour 37, so it is still good at hour 30, past its first expiry.
   h.clock.advance(13 * HOUR);
   expect((await h.call("GET", "/api/schedules", undefined, session)).headers.get("set-cookie")).toContain("Max-Age=86400");

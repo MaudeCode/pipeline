@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { required } from "./browser-helpers.mjs";
+import { installPausedClock, required, setVisibility } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 import { deliver } from "./harness";
 
@@ -8,8 +8,7 @@ export async function checkReleaseFlows({ engine, origin, out, page, h, webhookS
   await page.setViewportSize({ width: 1440, height: 900 });
   // A row paints before its siblings finish. Advance the poll only after
   // the whole refresh has consumed its responses and scheduled the next read.
-  await page.clock.install({ time: new Date(h.clock.now() - 5_000) });
-  await page.clock.pauseAt(new Date(h.clock.now()));
+  await installPausedClock(page, h.clock.now() - 5_000, 5_000);
   await trackReads(page);
   const poll = async () => {
     await readsFinished(page);
@@ -26,7 +25,7 @@ export async function checkReleaseFlows({ engine, origin, out, page, h, webhookS
   await page.locator(".versions label", { hasText: "Major" }).click();
   h.fake.commit("example-org/mobile", "feat: a new screen");
   await deliver(h, await webhookSecret(), "push", h.fake.refPayload("push", "example-org/mobile", "branch", "main"));
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await setVisibility(page);
   await page.locator("#h-suggested", { hasText: "Minor suggested · 1 feature since v0.8.0" }).waitFor();
   assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.0.0", `${engine}: a refresh with a new suggestion keeps the version the person chose`);
   // Add a repository, cut a release and follow the run its tag starts.

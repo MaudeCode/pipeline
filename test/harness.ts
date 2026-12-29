@@ -7,9 +7,11 @@ import { createApp, type App } from "../src/app";
 import { loadConfig } from "../src/config";
 import { demoObserver, demoPeer, seedDemo } from "../src/demo";
 import { postgres } from "../src/database";
-import { Store } from "../src/store";
+import { NO_PERMISSIONS, Store, type Permissions, type TokenLimits } from "../src/store";
 import { FakeGitHub } from "../src/fake-github";
 import { Logger } from "../src/log";
+
+export { NO_PERMISSIONS };
 
 export const TEST_ORIGIN = "http://pipeline.test";
 export const OPERATOR_TOKEN = "op-token-0123456789abcdef";
@@ -100,12 +102,263 @@ export class Clock {
 
 export type Harness = Awaited<ReturnType<typeof harness>>;
 
+/** One turn of one copy's loop, and what it finds to do. */
+export async function tickAndDrain(target: Pick<Harness, "app"> | App): Promise<void> {
+  const app = "app" in target ? target.app : target;
+  await app.tick();
+  await app.drain();
+}
+
 /** One turn of each copy's loop, and what it finds to do. */
 export async function tickCopies(...copies: App[]) {
-  for (const copy of copies) {
-    await copy.tick();
-    await copy.drain();
+  for (const copy of copies) await tickAndDrain(copy);
+}
+
+/** Record every GitHub request received by `fake` while `fn` runs. */
+export async function requestsDuring(fake: Pick<FakeGitHub, "requests">, fn: () => unknown): Promise<string[]> {
+  const before = fake.requests.length;
+  await fn();
+  return fake.requests.slice(before);
+}
+
+/** Temporarily override properties on `globalThis` (including non-writable ones) and restore their descriptors on exit. */
+export function withGlobals<T>(overrides: Record<string, unknown>, fn: () => T): T {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  const restore = () => {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  };
+  try {
+    for (const [key, value] of Object.entries(overrides)) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+    }
+    const result = fn();
+    if (result instanceof Promise) return result.finally(restore) as T;
+    restore();
+    return result;
+  } catch (error) {
+    restore();
+    throw error;
   }
+}
+
+/** Extract and parse the embedded `<script id="first-view">` JSON payload from a page's HTML. */
+export function firstView<T = any>(html: string): T {
+  const embedded = html.match(/<script id="first-view" type="application\/json">(.*?)<\/script>/s)?.[1];
+  if (embedded === undefined) throw new Error('Missing <script id="first-view" type="application/json">');
+  if (embedded.includes("<")) throw new Error('Embedded first-view JSON contains unescaped "<"');
+  return JSON.parse(embedded) as T;
+}
+
+export type SseFrame = {
+  event?: string;
+  data?: string;
+  id?: string;
+  retry?: number;
+  raw: string;
+};
+
+function parseSseFrame(part: string): SseFrame {
+  const frame: SseFrame = { raw: `${part}\n\n` };
+  const data: string[] = [];
+  for (const rawLine of part.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (!line || line.startsWith(":")) continue;
+    const colon = line.indexOf(":");
+    const field = colon === -1 ? line : line.slice(0, colon);
+    const value = colon === -1 ? "" : line[colon + 1] === " " ? line.slice(colon + 2) : line.slice(colon + 1);
+    if (field === "event") frame.event = value;
+    else if (field === "data") data.push(value);
+    else if (field === "id") frame.id = value;
+    else if (field === "retry") {
+      const n = Number(value);
+      if (Number.isFinite(n)) frame.retry = n;
+    }
+  }
+  if (data.length) frame.data = data.join("\n");
+  return frame;
+}
+
+export type OpenEventsOptions = {
+  app?: App;
+  url?: string;
+  path?: string;
+  scoped?: boolean;
+  since?: string;
+  token?: string | null;
+  cookie?: string;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+  allowError?: boolean;
+};
+
+export type EventStream = {
+  response: Response;
+  /** Read the next raw SSE frame (including `retry:` and comments), or `null` when the stream closes. */
+  nextFrame(waitingFor?: string, ms?: number): Promise<SseFrame | null>;
+  /** Read the next SSE event frame (skipping `retry:` and comment frames), or `null` when the stream closes. */
+  next(waitingFor?: string, ms?: number): Promise<SseFrame | null>;
+  /** Read the next SSE event frame and parse its `data` as JSON, or `null` when the stream closes. */
+  nextJson<T = any>(waitingFor?: string, ms?: number): Promise<T | null>;
+  /** Cancel the underlying stream reader. */
+  close(): Promise<void>;
+  /** Iterate raw SSE frames until EOF or abort, without a per-frame timeout. */
+  [Symbol.asyncIterator](): AsyncIterator<SseFrame>;
+};
+
+/** Open a buffered SSE stream parser for `/api/events` (in-process `app` or external `url`). */
+export async function openEvents(opts: OpenEventsOptions): Promise<EventStream> {
+  if (!opts.url && !opts.app) throw new Error("openEvents requires either `app` or `url`");
+  const headers: Record<string, string> = {};
+  if (opts.cookie) {
+    headers.cookie = opts.cookie;
+  } else if (opts.token !== null) {
+    const token = opts.token ?? (opts.url ? undefined : OPERATOR_TOKEN);
+    if (token) headers.authorization = `Bearer ${token}`;
+  }
+  Object.assign(headers, opts.headers);
+
+  let target: string;
+  if (opts.url) {
+    target = opts.url;
+  } else {
+    const params = new URLSearchParams();
+    if (opts.scoped ?? true) params.set("scoped", "1");
+    if (opts.since !== undefined && opts.since !== "") params.set("since", opts.since);
+    const base = opts.path ?? "/api/events";
+    const query = params.toString();
+    target = `${TEST_ORIGIN}${base}${query ? (base.includes("?") ? "&" : "?") + query : ""}`;
+  }
+
+  const response = opts.url
+    ? await fetch(target, { headers, signal: opts.signal })
+    : await opts.app!.fetch(new Request(target, { headers, signal: opts.signal }));
+
+  if (!response.ok && !opts.allowError) {
+    throw new Error(`GET ${target} answered ${response.status}: ${await response.text()}`);
+  }
+
+  const queue: SseFrame[] = [];
+  let buffer = "";
+  let closed = !response.ok || !response.body;
+  const decoder = new TextDecoder();
+  const reader = response.ok ? response.body?.getReader() : undefined;
+
+  async function readRaw(): Promise<SseFrame | null> {
+    while (!queue.length) {
+      if (!reader || closed) return null;
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          queue.push(parseSseFrame(buffer));
+          buffer = "";
+        }
+        closed = true;
+        return queue.shift() ?? null;
+      }
+      buffer = (buffer + decoder.decode(value, { stream: true })).replaceAll("\r\n", "\n");
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop()!;
+      for (const part of parts) {
+        if (part.length) queue.push(parseSseFrame(part));
+      }
+    }
+    return queue.shift() ?? null;
+  }
+
+  async function readEvent(): Promise<SseFrame | null> {
+    for (;;) {
+      const frame = await readRaw();
+      if (frame === null) return null;
+      if (frame.event !== undefined || frame.data !== undefined) return frame;
+    }
+  }
+
+  return {
+    response,
+    nextFrame: (waitingFor = "the next event stream frame", ms = 4_000) => within(readRaw(), waitingFor, ms),
+    next: (waitingFor = "the next event stream event", ms = 4_000) => within(readEvent(), waitingFor, ms),
+    async nextJson<T = any>(waitingFor = "the next JSON event stream frame", ms = 4_000): Promise<T | null> {
+      const frame = await within(readEvent(), waitingFor, ms);
+      return frame === null ? null : (JSON.parse(frame.data!) as T);
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      await reader?.cancel().catch(() => {});
+    },
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        const frame = await readRaw();
+        if (frame === null) return;
+        yield frame;
+      }
+    },
+  };
+}
+
+export type IssueTokenOptions = {
+  name?: string;
+  permissions?: Partial<Permissions> | Record<string, unknown>;
+  repositories?: string[] | null;
+  limits?: TokenLimits;
+  headers?: Record<string, string>;
+};
+
+type CallFn = (method: string, path: string, body?: unknown, headers?: Record<string, string>) => Promise<{
+  status: number;
+  headers: Headers;
+  text: string;
+  body: any;
+}>;
+
+/** Issue an API token through `POST /api/tokens` and return its metadata, bearer headers, and bound `send()` helper. */
+export async function issueToken(target: { call: CallFn }, opts: IssueTokenOptions = {}) {
+  const { name = "agent", permissions = {}, repositories = null, limits, headers } = opts;
+  const payload = limits === undefined ? { name, permissions, repositories } : { name, permissions, repositories, limits };
+  const res = await target.call("POST", "/api/tokens", payload, headers);
+  if (res.status !== 201) throw new Error(`issueToken failed (${res.status}): ${res.text}`);
+  const secret = res.body.secret as string;
+  const token = res.body.token as { id: number; name: string; permissions: Permissions; repositories: string[] | null; limits: TokenLimits };
+  const authHeaders = { authorization: `Bearer ${secret}` };
+  return {
+    id: token.id,
+    secret,
+    token,
+    headers: authHeaders,
+    send: (method: string, path: string, body?: unknown, extra?: Record<string, string>) =>
+      target.call(method, path, body, { ...authHeaders, ...extra }),
+  };
+}
+
+export type SignInOptions = {
+  app?: App;
+  url?: string;
+  token?: string;
+  headers?: Record<string, string>;
+};
+
+/** Sign in through `POST /login` and return the session cookie, headers for `h.call()`, and raw response. */
+export async function signIn(opts: SignInOptions = {}) {
+  if (!opts.url && !opts.app) throw new Error("signIn requires either `app` or `url`");
+  const token = opts.token ?? OPERATOR_TOKEN;
+  const body = new URLSearchParams({ token });
+  const res = opts.url
+    ? await fetch(new URL("/login", opts.url), { method: "POST", body, headers: opts.headers, redirect: "manual" })
+    : await opts.app!.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body, headers: opts.headers }));
+  if (res.status !== 303) throw new Error(`signIn failed (${res.status})`);
+  const raw = res.headers.getSetCookie().find((c) => c.startsWith("gs_session=")) ?? res.headers.get("set-cookie");
+  if (!raw) throw new Error("signIn returned no session cookie");
+  const cookie = raw.split(";")[0]!;
+  return {
+    res,
+    cookie,
+    headers: { authorization: "", cookie },
+  };
 }
 
 /** A disposable database, a fake GitHub API, and a running app wired to both. */
@@ -128,6 +381,7 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
     ...opts.env,
   };
   const apps: App[] = [];
+  const streams: EventStream[] = [];
   const start = async (overrides: Record<string, string> = {}) => {
     const app = await createApp({ demoRelay: opts.demo ? fake.relayQuery : undefined, demoObserver: opts.demo ? demoObserver : undefined, config: loadConfig({ ...env, ...overrides }), now, deadline: opts.realTime ? undefined : clock.deadline, log: new Logger((l) => logs.push(l), now), fetch: opts.fetch ?? (opts.demo ? demoPeer(fake) : undefined) });
     apps.push(app);
@@ -148,6 +402,15 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
     return { status: res.status, headers: res.headers, text, body: text && res.headers.get("content-type")?.includes("json") ? JSON.parse(text) : null };
   };
   const call = caller(() => app);
+  const openFor = (to: () => App) => async (opts: Omit<OpenEventsOptions, "app" | "url"> = {}) => {
+    const stream = await openEvents({ ...opts, app: to() });
+    streams.push(stream);
+    return stream;
+  };
+  const signInFor = (to: () => App) => (opts: Omit<SignInOptions, "app" | "url"> = {}) =>
+    signIn({ ...opts, app: to() });
+  const issueFor = (to: () => App) => (opts: IssueTokenOptions = {}) =>
+    issueToken({ call: caller(to) }, opts);
 
   return {
     clock,
@@ -167,8 +430,17 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
       return app;
     },
     call,
+    openEvents: openFor(() => app),
+    signIn: signInFor(() => app),
+    issueToken: issueFor(() => app),
     /** One of several apps on the database, to call and deliver to. */
-    at: (copy: App) => ({ app: copy, call: caller(() => copy) }),
+    at: (copy: App) => ({
+      app: copy,
+      call: caller(() => copy),
+      openEvents: openFor(() => copy),
+      signIn: signInFor(() => copy),
+      issueToken: issueFor(() => copy),
+    }),
     /** Run SQL on the app's database as it stands, while the app has nothing of its own running. */
     sql: async (text: string, ...values: unknown[]): Promise<any[]> => [...(await app.store.query(text, values))],
     /** Undo later column additions once for all SQLite fixtures that replay old migrations. */
@@ -208,6 +480,8 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
       return (await call("GET", `/api/occurrences${scheduleId ? `?scheduleId=${scheduleId}` : ""}`)).body.occurrences as any[];
     },
     async cleanup() {
+      // Cancel open event streams before draining/closing apps so nothing hangs on an open reader.
+      await Promise.allSettled(streams.splice(0).map((s) => s.close()));
       // Free any requests a timed-out test left hanging before waiting for its ticks.
       fake.stop();
       await Promise.allSettled(apps.map((a) => a.drain()));

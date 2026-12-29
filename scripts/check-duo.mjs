@@ -1,22 +1,7 @@
 import { checkTimerUpdates } from "../test/duo-timers.mjs";
+import { holdRoute, installRailPage, waitForEvents } from "../test/browser-helpers.mjs";
 // Drive the same installed bridge as WebKit. Only the system message transport is replaced.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-
-const installed = readFileSync(new URL("../ios/Scheduler/SchedulerRail.js", import.meta.url), "utf8");
-
-/** @param {import("playwright-core").Page} page @param {RailPosition | null} position */
-async function installRail(page, position = null) {
-  await page.addInitScript({ content: `
-    window.webkit = { messageHandlers: { schedulerRail: { postMessage(state) {
-      if (state.position) window.railPosition = state.position;
-      else if (typeof state.refreshing === "boolean") window.refreshing = state.refreshing;
-      else window.railState = state;
-    } } } };
-    ${installed}
-    window.schedulerDuo.activate(1, ${JSON.stringify(position)});
-  ` });
-}
 
 // A failed live read must leave the current detail usable. Only the installed bridge carries
 // the recovered position into the replacement tab, which has no previous tab's session storage.
@@ -27,9 +12,9 @@ async function checkDuoRecovery(context, origin, h) {
   const narrow = { width: 382, height: 368 };
   const page = await context.newPage();
   try {
-    await installRail(page);
+    await installRailPage(page);
     await page.setViewportSize(narrow);
-    await Promise.all([page.waitForResponse("**/api/events?*"), page.goto(origin + path)]);
+    await Promise.all([waitForEvents(page), page.goto(origin + path)]);
     const title = page.locator("#detail h2").first();
     assert.equal(await title.textContent(), schedule.name);
     await page.route("**/api/schedules", route => route.fulfill({ status: 503, json: { error: "Duo read interrupted" } }), { times: 1 });
@@ -53,7 +38,7 @@ async function checkDuoRecovery(context, origin, h) {
 
     const fresh = await context.newPage();
     try {
-      await installRail(fresh, position);
+      await installRailPage(fresh, position);
       await fresh.setViewportSize(narrow);
       await fresh.goto(origin + position.url);
       await fresh.waitForFunction(() => window.railState?.back);
@@ -83,7 +68,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
   await checkDuoRecovery(context, origin, h);
   const page = await context.newPage();
   try {
-    await installRail(page);
+    await installRailPage(page);
     await page.setViewportSize({ width: 382, height: 580 });
     await page.goto(origin);
     await page.locator("html[data-duo]").waitFor({ state: "attached" });
@@ -172,18 +157,16 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
         await page.locator(pane).evaluate(node => node.scrollTop = 0);
         // Either detail request can be the last to finish. The spinner must cover both.
         const [slow, fast] = width === 382 ? ["occurrences", "cron-preview"] : ["cron-preview", "occurrences"];
-        const release = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
         const path = "**/api/" + slow + "?*";
-        await page.route(path, async route => { await release.promise; await route.continue(); }, { times: 1 });
+        const held = await holdRoute(page, path);
         try {
-          const waiting = page.waitForRequest(path);
           const answered = page.waitForResponse("**/api/" + fast + "?*");
           assert.equal(await drag(pane), true);
-          const [, response] = await Promise.all([waiting, answered]);
+          const [, response] = await Promise.all([held.route, answered]);
           await response.finished();
           assert.equal(await page.evaluate(() => window.refreshing), true, "still refreshing while waiting for " + slow);
         } finally {
-          release.resolve();
+          await held.release();
         }
         await page.waitForFunction(() => window.refreshing === false);
         assert.deepEqual(pulls.splice(0), ["GET /api/schedules"], "one current read, no writes or new stream");
@@ -279,7 +262,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
       } finally { await fallback.close(); }
     }
     // The filtered history can hide the new attempt. Its review count still covers all schedules.
-    const connected = page.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
+    const connected = waitForEvents(page);
     await page.goto(origin + "/history?outcome=ok");
     await connected;
     /** @param {number} count */

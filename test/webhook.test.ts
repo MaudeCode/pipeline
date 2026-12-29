@@ -1,13 +1,12 @@
 import { createHmac } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeRun, type FakeWorkflow } from "../src/fake-github";
-import { deliver as sendDelivery, deliverBody, MINUTE, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { deliver as sendDelivery, deliverBody, MINUTE, REPOS, harness, requestsDuring, TEST_ORIGIN, tickAndDrain, type EventStream, type Harness } from "./harness";
 
 let h: Harness;
-let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+let stream: EventStream | undefined;
 afterEach(async () => {
-  await reader?.cancel();
-  reader = undefined;
+  stream = undefined;
   await h?.cleanup();
 });
 
@@ -137,10 +136,12 @@ test("a push, a new tag and a deleted one are in the saved release with no page 
   const after = async (...[event, type, name]: ["push" | "create" | "delete", "branch" | "tag", string]) => {
     await deliver(secret, event, h.fake.refPayload(event, repository, type, name));
     await h.app.drain();
-    const asked = h.fake.requests.length;
-    const { latest, commits } = (await h.call("GET", `/api/releases?repository=${repository}`)).body;
-    expect(h.fake.requests).toHaveLength(asked);
-    return [latest.tag, commits.map((c: { message: string }) => c.message)];
+    let latest: { tag: string } = { tag: "" };
+    let commits: { message: string }[] = [];
+    expect(await requestsDuring(h.fake, async () => {
+      ({ latest, commits } = (await h.call("GET", `/api/releases?repository=${repository}`)).body);
+    })).toEqual([]);
+    return [latest.tag, commits.map((c) => c.message)];
   };
   h.fake.commit(repository, "fix: a pushed commit");
   expect(await after("push", "branch", "main")).toEqual(["v1.0.0", ["fix: a pushed commit"]]);
@@ -161,10 +162,10 @@ test("any delivery has a listed repository's release read when none is saved yet
 
 /** Follow the changes an operator's page is told of. */
 async function listen() {
-  reader = (await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }))).body!.getReader();
-  await reader.read();
+  stream = await h.openEvents();
+  await stream.next();
 }
-const heard = async () => JSON.parse(new TextDecoder().decode((await reader!.read()).value).split("data: ")[1]!).changes.map(({ seen: _, ...change }: { seen?: string }) => change);
+const heard = async () => (await stream!.nextJson()).changes.map(({ seen: _, ...change }: { seen?: string }) => change);
 
 test("open pages are told of a release read again after a restart, though no delivery follows", async () => {
   const { send } = await saved([TAG_LAST_RELEASE]);
@@ -173,8 +174,7 @@ test("open pages are told of a release read again after a restart, though no del
   await h.app.close();
   await h.restart();
   await listen();
-  await h.tick();
-  await h.app.drain();
+  await tickAndDrain(h);
   expect((await heard()).toSorted((a: { resource: string }, b: { resource: string }) => a.resource.localeCompare(b.resource))).toEqual([{ resource: "release", repository }, { resource: "runs", repository }]);
 });
 
@@ -207,7 +207,7 @@ test("an answer read before a delivery's marks is not taken to show what it told
   await send("workflow_run", {});
   await h.app.drain();
   let seen: string | undefined;
-  while (!seen) seen = JSON.parse(new TextDecoder().decode((await reader!.read()).value).split("data: ")[1]!).changes.find((c: { resource: string }) => c.resource === "runs")?.seen;
+  while (!seen) seen = (await stream!.nextJson()).changes.find((c: { resource: string }) => c.resource === "runs")?.seen;
   expect(early).toBeGreaterThan(0);
   expect(count(seen)).toBeGreaterThan(early);
 });
@@ -218,9 +218,8 @@ const started = { action: "in_progress", repository: job.repository, workflow_ru
 test("a signed delivery is recorded, refreshes the all-repositories run list at once, and tells open pages", async () => {
   h = await harness();
   const { secret } = (await h.call("POST", "/api/webhook")).body;
-  const stream = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
-  reader = stream.body!.getReader();
-  await reader.read(); // the retry line
+  stream = await h.openEvents({ scoped: false });
+  await stream.nextFrame(); // the retry line
 
   // The list across repositories reuses each one's runs for a minute; a delivery about one makes it read that one again.
   expect((await h.call("GET", "/api/runs")).body.runs).toHaveLength(0);
@@ -229,7 +228,7 @@ test("a signed delivery is recorded, refreshes the all-repositories run list at 
 
   expect((await deliver(secret, "workflow_run", started)).status).toBe(204);
   expect((await h.call("GET", "/api/runs")).body.runs).toHaveLength(1);
-  expect(new TextDecoder().decode((await reader.read()).value)).toStartWith("event: change\n");
+  expect((await stream.next())?.event).toBe("change");
   expect((await h.call("GET", "/api/webhook")).body).toMatchObject({ badge: { label: "Catching up" }, delivery: { at: new Date(h.clock.now()).toISOString(), event: "workflow_run", repository: REPOS[0] } });
 });
 
@@ -421,8 +420,8 @@ test("each event the App should send is on or missing, as GitHub says, and one i
 
 test("the webhook's secret is the operator's alone", async () => {
   h = await harness();
-  const token = (await h.call("POST", "/api/tokens", { name: "agent", repositories: null, permissions: { read: "all", runs: true, release: true } })).body.secret;
-  for (const [method, path] of [["GET", "/api/webhook"], ["POST", "/api/webhook"], ["GET", "/api/webhook/events"]] as const) expect((await h.call(method, path, undefined, { authorization: `Bearer ${token}` })).status).toBe(403);
+  const { headers } = await h.issueToken({ permissions: { read: "all", runs: true, release: true } });
+  for (const [method, path] of [["GET", "/api/webhook"], ["POST", "/api/webhook"], ["GET", "/api/webhook/events"]] as const) expect((await h.call(method, path, undefined, headers)).status).toBe(403);
 });
 
 test("GitHub retries roll back failed marks and commit one delivery across copies and restart", async () => {

@@ -1,13 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, REPOS, deliver, harness, requestsDuring, type Harness } from "./harness";
 
 let h: Harness;
-let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-afterEach(async () => {
-  await reader?.cancel();
-  reader = undefined;
-  await h?.cleanup();
-});
+afterEach(() => h?.cleanup());
 
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -22,10 +17,7 @@ async function totals(by: "cause" | "answer") {
 }
 
 /** Headers of a signed-in browser, which an open page's requests carry. */
-async function session() {
-  const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
-  return { authorization: "", cookie: res.headers.getSetCookie()[0]!.split(";")[0]! };
-}
+const session = async () => (await h.signIn()).headers;
 
 test("every GitHub request counts once, for what caused it", async () => {
   h = await harness();
@@ -33,9 +25,7 @@ test("every GitHub request counts once, for what caused it", async () => {
   h.fake.setRefs(REPOS[1], { defaultBranch: "main", branches: ["main"], tags: ["v1.0.0"] });
   const made: Record<string, number> = {};
   const during = async (cause: string, work: () => Promise<unknown>) => {
-    const before = h.fake.requests.length;
-    await work();
-    const n = h.fake.requests.length - before;
+    const n = (await requestsDuring(h.fake, work)).length;
     expect([cause, n > 0]).toEqual([cause, true]);
     made[cause] = (made[cause] ?? 0) + n;
   };
@@ -140,15 +130,14 @@ test("the usage route shows the operator what each installation has left, and re
   expect(after).toEqual([{ ...before[0]!, remaining: before[0].remaining - 1 }, before[1]]);
   expect(after[0]!.resetAt).toBe(new Date(h.clock.now() + HOUR).toISOString());
 
-  const { secret } = (await h.call("POST", "/api/tokens", { name: "agent", repositories: null, permissions: { read: "all", runs: true, release: true } })).body;
-  expect((await h.call("GET", "/api/github-usage", undefined, { authorization: `Bearer ${secret}` })).status).toBe(403);
+  const { headers } = await h.issueToken({ permissions: { read: "all", runs: true, release: true } });
+  expect((await h.call("GET", "/api/github-usage", undefined, headers)).status).toBe(403);
 });
 
 test("saving counts tells no open page to reload, and a tick with none to save writes nothing", async () => {
   h = await harness();
-  const stream = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
-  reader = stream.body!.getReader();
-  await reader.read(); // the retry line
+  const events = await h.openEvents({ scoped: false });
+  await events.nextFrame(); // the retry line
   await h.call("GET", "/api/meta");
   await h.tick();
   expect(await totals("cause")).toEqual({ api: h.fake.requests.length });
@@ -158,5 +147,5 @@ test("saving counts tells no open page to reload, and a tick with none to save w
 
   // A frame names the change it is about, so the first one being the schedule's means the ticks sent none.
   await h.createSchedule();
-  expect(new TextDecoder().decode((await reader.read()).value)).toBe(`event: change\ndata: ${await h.app.store.revision()}\n\n`);
+  expect((await events.next())?.raw).toBe(`event: change\ndata: ${await h.app.store.revision()}\n\n`);
 });

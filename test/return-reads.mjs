@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { holdRoute, installPausedClock, setVisibility, waitForEvents } from "./browser-helpers.mjs";
 import { deliver, within } from "./harness";
 
 const RUNS = "example-org/api";
@@ -48,15 +49,10 @@ export async function checkReturnReads(signedIn, origin, h, schedule) {
     await h.app.drain();
     const tab = await context.newPage();
     try {
-      const now = Date.now();
-      await tab.clock.install({ time: new Date(now) });
-      await tab.clock.pauseAt(new Date(now + 1_000));
+      await installPausedClock(tab);
       const isRead = (/** @type {string} */ url) => url === origin + view.read || url.startsWith(`${origin}${view.read}${view.read.includes("?") ? "&" : "?"}`);
-      const connected = () => tab.waitForResponse((r) => new URL(r.url()).pathname === "/api/events");
-      const visible = (/** @type {boolean} */ shown) => tab.evaluate((hidden) => {
-        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
-        document.dispatchEvent(new Event("visibilitychange"));
-      }, !shown);
+      const connected = () => waitForEvents(tab);
+      const visible = (/** @type {boolean} */ shown) => setVisibility(tab, shown);
       await Promise.all([connected(), view.loads && tab.waitForResponse((r) => isRead(r.url())), tab.goto(origin + view.path)]);
       await visible(false);
       const reads = /** @type {string[]} */ ([]);
@@ -69,14 +65,7 @@ export async function checkReturnReads(signedIn, origin, h, schedule) {
   /** @typedef {{ tab: import("playwright-core").Page, reads: string[], isRead(url: string): boolean, connected(): Promise<unknown>, show(): Promise<void> }} Opened */
 
   /** Keep the page's event stream from connecting until the returned function is called. @param {import("playwright-core").Page} tab */
-  async function holdStream(tab) {
-    const gate = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
-    await tab.route("**/api/events*", async (route) => {
-      await gate.promise;
-      await route.continue().catch(() => {});
-    });
-    return gate.resolve;
-  }
+  const holdStream = async (tab) => (await holdRoute(tab, "**/api/events*", { holdAll: true })).release;
 
   try {
     for (const view of views) {

@@ -9,7 +9,7 @@ import { isFailureConclusion, promotionRunTag, promotionView, releaseRunTag, wor
 import { tagPayload } from "../src/signing";
 import { compareVersions, latestRelease, nextReleases, parseVersion, suggestRelease } from "../src/validation";
 import { madeStale, type SavedRelease } from "../src/webhook";
-import { REPOS, harness, type Harness } from "./harness";
+import { REPOS, firstView, harness, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -20,8 +20,9 @@ const state = (headers?: Record<string, string>) => h.call("GET", `/api/releases
 const cut = (tag: string, sha: string, headers?: Record<string, string>) => h.call("POST", "/api/releases", { repository, tag, sha }, headers);
 const refWrites = () => h.fake.requests.filter((r) => r === `POST /repos/${repository}/git/refs`).length;
 /** The repositories in the Releases page's first view. */
-const page = async () => JSON.parse((await h.call("GET", "/releases")).text.match(/<script id="first-view"[^>]*>(.*?)<\/script>/s)![1]!).repositories;
-const tokenFor = async (name: string, permissions: object, repositories: string[] | null = null) => ({ authorization: `Bearer ${(await h.call("POST", "/api/tokens", { name, permissions, repositories })).body.secret}` });
+const page = async () => firstView((await h.call("GET", "/releases")).text).repositories;
+const tokenFor = async (name: string, permissions: object, repositories: string[] | null = null) =>
+  (await h.issueToken({ name, permissions, repositories })).headers;
 
 /** v1.0.0 and v1.1.0-rc.1 at an older commit, and two commits since. */
 async function released() {

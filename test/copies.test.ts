@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import type { App } from "../src/app";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, REBUILD_RELEASE, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeWorkflow } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, onServer, TEST_ORIGIN, tickCopies as tick, within, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, onServer, requestsDuring, TEST_ORIGIN, tickCopies as tick, within, type Harness } from "./harness";
 
 let h: Harness | undefined;
 let db: SQL | undefined;
@@ -154,16 +154,16 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     const { id } = await h!.createSchedule();
     await h!.call("POST", `/api/schedules/${id}/trigger`);
     for (const copy of copies) await copy.drain();
-    const before = h!.fake.requests.length;
-    for (let i = 0; i < 40; i++) {
-      await advance(TICK);
-      // The load balancer gives this one to the copy that does no background work, when there is one.
-      if (i % 10 === 5) await deliver({ app: copies.at(-1)! }, secret, "push", { ref: "refs/heads/main", repository: { full_name: web } });
-      await copies.at(-1)!.drain();
-      await tick(...copies);
-    }
+    const requests = (await requestsDuring(h!.fake, async () => {
+      for (let i = 0; i < 40; i++) {
+        await advance(TICK);
+        // The load balancer gives this one to the copy that does no background work, when there is one.
+        if (i % 10 === 5) await deliver({ app: copies.at(-1)! }, secret, "push", { ref: "refs/heads/main", repository: { full_name: web } });
+        await copies.at(-1)!.drain();
+        await tick(...copies);
+      }
+    })).sort();
     const states = await Promise.all(copies.map(async (copy) => (await get(copy, "/api/webhook")).badge.label));
-    const requests = h!.fake.requests.slice(before).sort();
     await db!.close();
     await h!.cleanup();
     return { requests, states };
@@ -183,19 +183,18 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     await h!.call("POST", "/api/release-repositories", { repository: api });
     const { secret } = await call(a, "POST", "/api/webhook");
     await tick(a, b);
-    const reader = (await b.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers }))).body!.getReader();
-    const heard = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).split("data: ")[1]!).changes;
+    const stream = await h!.at(b).openEvents();
+    const heard = async () => (await stream.nextJson()).changes;
     await heard();
-    const asked = h!.fake.requests.length;
-    await deliver({ app: b }, secret, "push", { ref: "refs/heads/main", repository: { full_name: api } });
-    expect(await heard()).toEqual([{ resource: "webhook" }]);
-    await b.drain();
-    expect(await heard()).toContainEqual(expect.objectContaining({ resource: "release", repository: api }));
-    expect(h!.fake.requests).toHaveLength(asked);
+    expect(await requestsDuring(h!.fake, async () => {
+      await deliver({ app: b }, secret, "push", { ref: "refs/heads/main", repository: { full_name: api } });
+      expect(await heard()).toEqual([{ resource: "webhook" }]);
+      await b.drain();
+      expect(await heard()).toContainEqual(expect.objectContaining({ resource: "release", repository: api }));
+    })).toEqual([]);
     expect(await a.store.markedAnswers(a.source)).toEqual([{ kind: "release", repository: api }]);
     await tick(a);
     expect(await a.store.markedAnswers(a.source)).toEqual([]);
-    await reader.cancel();
   });
 
   test("a due occurrence is dispatched once with both copies running, and on time by the other once the one with the background work is dead", async () => {
@@ -225,11 +224,11 @@ describe.if(Boolean(POSTGRES))("copies on one Postgres database", () => {
     run!.status = "in_progress";
     await advance(MINUTE);
     await tick(b);
-    const asked = h!.fake.requests.length;
-    hold.release();
-    await paused;
-    await tick(a);
-    expect(h!.fake.requests).toHaveLength(asked);
+    expect(await requestsDuring(h!.fake, async () => {
+      hold.release();
+      await paused;
+      await tick(a);
+    })).toEqual([]);
     expect((await get(b, "/api/occurrences")).occurrences.map((o: any) => o.latestAttempt.workflow.status).sort()).toEqual(["in_progress", "queued"]);
   });
 

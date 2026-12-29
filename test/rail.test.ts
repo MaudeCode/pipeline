@@ -1,16 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { startRail } from "../public/lib/duo.js";
-import { browserGlobals } from "./browser-globals";
-import { harness } from "./harness";
+import { createRailBridge } from "./browser-helpers.mjs";
+import { harness, withGlobals } from "./harness";
 
-function install() {
-  const messages: unknown[] = [];
-  const window = { webkit: { messageHandlers: { schedulerRail: { postMessage: (message: unknown) => messages.push(message) } } } };
-  const script = readFileSync(new URL("../ios/Scheduler/SchedulerRail.js", import.meta.url), "utf8");
-  const bridge = new Function("window", script + "\nreturn window.schedulerDuo;")(window);
-  return { bridge, messages };
-}
+const install = createRailBridge;
 
 test("the installed rail sends only the latest state once a document is activated", () => {
   const { bridge, messages } = install();
@@ -130,7 +123,8 @@ test("startRail derives tab symbols and Settings navigation targets from DOM att
     setItem: (key: string, value: string) => { storage.set(key, value); },
     removeItem: (key: string) => { storage.delete(key); },
   };
-  using _ = browserGlobals(doc, {
+  withGlobals({
+    document: doc,
     window: win,
     addEventListener: win.addEventListener.bind(win),
     dispatchEvent: win.dispatchEvent.bind(win),
@@ -146,20 +140,20 @@ test("startRail derives tab symbols and Settings navigation targets from DOM att
     HTMLInputElement: FakeElement,
     HTMLSelectElement: FakeElement,
     HTMLOptGroupElement: FakeElement,
+  }, () => {
+    startRail(async () => {});
+    expect(published).toHaveLength(1);
+    expect(published[0]!.tabs.map(t => ({ path: t.path, symbol: t.symbol }))).toEqual([
+      { path: "/", symbol: "sparkles" },
+      { path: "/tokens", symbol: "gearshape" },
+    ]);
+
+    win.schedulerRail?.("navigate", "/tokens", published[0]!.context);
+    expect(assigned).toEqual(["https://pipeline.test/connections?tab=1"]);
+
+    assigned.length = 0;
+    storage.set("scheduler.duo.tabs", JSON.stringify({ "/tokens": { url: "/logout", scroll: 0, detail: 0 } }));
+    win.schedulerRail?.("navigate", "/tokens", published[0]!.context);
+    expect(assigned).toEqual([]);
   });
-
-  startRail(async () => {});
-  expect(published).toHaveLength(1);
-  expect(published[0]!.tabs.map(t => ({ path: t.path, symbol: t.symbol }))).toEqual([
-    { path: "/", symbol: "sparkles" },
-    { path: "/tokens", symbol: "gearshape" },
-  ]);
-
-  win.schedulerRail?.("navigate", "/tokens", published[0]!.context);
-  expect(assigned).toEqual(["https://pipeline.test/connections?tab=1"]);
-
-  assigned.length = 0;
-  storage.set("scheduler.duo.tabs", JSON.stringify({ "/tokens": { url: "/logout", scroll: 0, detail: 0 } }));
-  win.schedulerRail?.("navigate", "/tokens", published[0]!.context);
-  expect(assigned).toEqual([]);
 });

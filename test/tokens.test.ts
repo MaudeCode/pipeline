@@ -1,21 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { MINUTE, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, NO_PERMISSIONS, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
 
 const EVERYTHING = { read: "all", create: true, edit: "all", pause: "all", trigger: "all", delete: "all", attempts: "all", runs: true, release: true };
-const NO_PERMISSIONS = { read: "none", create: false, edit: "none", pause: "none", trigger: "none", delete: "none", attempts: "none", runs: false, release: false, flagOwner: false, relay: false };
 const FIELDS = { name: "Nightly", repository: REPOS[0], workflow: "nightly.yml", ref: "main", cron: "0 3 * * *", timezone: "UTC", inputs: {} };
 
 const bearer = (secret: string) => ({ authorization: `Bearer ${secret}` });
 
-async function issue(permissions: object = {}, repositories: string[] | null = null, name = "agent", limits?: object) {
-  const res = await h.call("POST", "/api/tokens", { name, permissions, repositories, limits });
-  expect(res.status).toBe(201);
-  const secret = res.body.secret as string;
-  return { id: res.body.token.id as number, secret, send: (method: string, path: string, body?: unknown) => h.call(method, path, body, bearer(secret)) };
-}
+const issue = (permissions: object = {}, repositories: string[] | null = null, name = "agent", limits?: object) =>
+  h.issueToken({ name, permissions, repositories, limits });
 type Token = Awaited<ReturnType<typeof issue>>;
 
 const openStream = (secret: string) => h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: bearer(secret) }));
@@ -727,8 +722,7 @@ describe("the operator", () => {
 
   test("an operator session manages tokens, with the same JSON requirement as other writes", async () => {
     h = await harness();
-    const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
-    const session = { authorization: "", cookie: signedIn.headers.get("set-cookie")!.split(";")[0]! };
+    const { headers: session } = await h.signIn();
     const body = { name: "from-the-page", repositories: null };
     expect((await h.call("POST", "/api/tokens", body, { ...session, "content-type": "text/plain" })).status).toBe(415);
     expect((await h.call("POST", "/api/tokens", body, session)).status).toBe(201);

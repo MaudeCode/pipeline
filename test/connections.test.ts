@@ -52,9 +52,8 @@ test("the operator's connections work on every copy, stay secret and end when di
   for (const secret of [token, apple.key.privateKey.split("\n")[1]!]) {
     expect(view.text + stored + h.logs.join("")).not.toContain(secret);
   }
-  const issued = await h.call("POST", "/api/tokens", { name: "agent", permissions: { release: true, flagOwner: true }, repositories: [repository] });
-  expect(issued.status).toBe(201);
-  expect((await h.call("GET", "/api/connections", undefined, { authorization: "Bearer " + issued.body.secret })).status).toBe(403);
+  const { headers } = await h.issueToken({ permissions: { release: true, flagOwner: true }, repositories: [repository] });
+  expect((await h.call("GET", "/api/connections", undefined, headers)).status).toBe(403);
 
   expect((await h.call("DELETE", "/api/connections/kanvil")).body).toMatchObject({ kanvil: null, apps: [{ project: null }] });
   expect((await h.call("DELETE", "/api/connections/apple")).body).toMatchObject({ apple: null, apps: [] });
