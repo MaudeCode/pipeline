@@ -71,4 +71,31 @@ final class RailControlsTests: XCTestCase {
         XCTAssertTrue(page.toolbarItems?.first === keptFilter)
         XCTAssertNil(keptFilter.accessibilityValue)
     }
+
+    func testUpdateToolsPreservesMatchingBadgeAndUpdatesWhenCountChanges() throws {
+        let page = UIViewController()
+        let badge42 = Destination(path: "filter", name: "Filter runs", symbol: "line.3.horizontal.decrease", badge: 42)
+        page.updateTools([badge42], back: false) { _, _ in }
+        let item = try XCTUnwrap(page.toolbarItems?.first)
+        XCTAssertEqual(item.badge, .count(42))
+
+        // Unchanged publishes compare equal to item.badge so the guard skips reassigning it and keeps the item.
+        page.updateTools([badge42], back: false) { _, _ in }
+        XCTAssertTrue(page.toolbarItems?.first === item)
+        XCTAssertEqual(item.badge, .count(42))
+
+        // Changing the count updates the badge in place.
+        let badge43 = Destination(path: "filter", name: "Filter runs", symbol: "line.3.horizontal.decrease", badge: 43)
+        page.updateTools([badge43], back: false) { _, _ in }
+        XCTAssertTrue(page.toolbarItems?.first === item)
+        XCTAssertEqual(item.badge, .count(43))
+
+        // Clearing the badge sets nil and keeps it nil on unchanged publishes.
+        let cleared = Destination(path: "filter", name: "Filter runs", symbol: "line.3.horizontal.decrease", badge: 0)
+        page.updateTools([cleared], back: false) { _, _ in }
+        XCTAssertTrue(page.toolbarItems?.first === item)
+        XCTAssertNil(item.badge)
+        page.updateTools([cleared], back: false) { _, _ in }
+        XCTAssertNil(item.badge)
+    }
 }

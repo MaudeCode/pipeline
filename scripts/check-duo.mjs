@@ -1,5 +1,5 @@
 import { checkTimerUpdates } from "../test/duo-timers.mjs";
-import { holdRoute, installRailPage, waitForEvents } from "../test/browser-helpers.mjs";
+import { holdRoute, installPausedClock, installRailPage, waitForEvents } from "../test/browser-helpers.mjs";
 // Drive the same installed bridge as WebKit. Only the system message transport is replaced.
 import assert from "node:assert/strict";
 
@@ -61,10 +61,10 @@ async function checkDuoRecovery(context, origin, h) {
 }
 
 /**
- * @param {import("playwright-core").BrowserContext} context @param {string} origin
- * @param {[number, number][]} sizes @param {string} out @param {string} engine @param {import("../test/harness").Harness} h
+ * @param {import("playwright-core").Browser} browser @param {import("playwright-core").BrowserContext} context
+ * @param {string} origin @param {[number, number][]} sizes @param {string} out @param {string} engine @param {import("../test/harness").Harness} h
  */
-export async function checkDuo(context, origin, sizes, out, engine, h) {
+export async function checkDuo(browser, context, origin, sizes, out, engine, h) {
   await checkDuoRecovery(context, origin, h);
   const page = await context.newPage();
   try {
@@ -221,6 +221,51 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     assert.equal(await drag("#detail"), false, "a scrolled detail keeps the gesture");
     const position = await page.evaluate(() => window.railPosition);
     assert.equal(origin + position.url, runLocation);
+    // Rapid scroll bursts debounce into one postMessage, and pagehide flushes pending scroll immediately.
+    const burst = await browser.newPage({
+      storageState: await context.storageState(),
+      isMobile: true,
+      hasTouch: true,
+      colorScheme: "dark",
+      viewport: { width: 382, height: 368 },
+    });
+    try {
+      await installPausedClock(burst);
+      await installRailPage(burst);
+      await burst.goto(runLocation);
+      await burst.locator("#detail .job").first().waitFor();
+      await burst.clock.fastForward(200);
+      const scrollDetail = (/** @type {number} */ y) => burst.locator("#detail").evaluate((el, target) => new Promise(resolve => {
+        el.addEventListener("scroll", () => resolve(undefined), { once: true });
+        el.scrollTop = target;
+      }), y);
+      const beforeBurst = await burst.evaluate(() => window.railPositionCount ?? 0);
+      for (const offset of [10, 20, 30, 40, 50, 60]) {
+        await scrollDetail(offset);
+        await burst.clock.fastForward(20);
+      }
+      const duringBurst = await burst.evaluate(() => window.railPositionCount ?? 0);
+      assert.equal(duringBurst - beforeBurst, 0, `${engine}: rapid scroll burst must not send per-frame postMessage IPC`);
+      await burst.clock.fastForward(150);
+      const afterDebounce = await burst.evaluate(() => ({
+        count: window.railPositionCount ?? 0,
+        detail: window.railPosition?.detail,
+      }));
+      assert.equal(afterDebounce.count - beforeBurst, 1, `${engine}: trailing debounce sends one postMessage for a scroll burst`);
+      assert.equal(afterDebounce.detail, 60, `${engine}: debounced postMessage records the final scroll offset`);
+      // pagehide flushes pending scroll immediately and cancels the pending debounce timer.
+      await scrollDetail(42);
+      assert.equal(await burst.evaluate(() => window.railPositionCount ?? 0), afterDebounce.count);
+      await burst.evaluate(() => dispatchEvent(new Event("pagehide")));
+      const afterPagehide = await burst.evaluate(() => ({
+        count: window.railPositionCount ?? 0,
+        detail: window.railPosition?.detail,
+      }));
+      assert.equal(afterPagehide.count - afterDebounce.count, 1, `${engine}: pagehide flushes pending scroll position immediately`);
+      assert.equal(afterPagehide.detail, 42);
+      await burst.clock.fastForward(200);
+      assert.equal(await burst.evaluate(() => window.railPositionCount ?? 0), afterPagehide.count, `${engine}: pagehide cancels pending scroll timer`);
+    } finally { await burst.close(); }
     await page.goto("about:blank");
     await page.goto(runLocation);
     await page.locator("#detail .job").first().waitFor();

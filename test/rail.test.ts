@@ -74,6 +74,10 @@ class FakeElement extends EventTarget {
   name = "";
   value = "";
   placeholder = "";
+  scrollTop = 0;
+  isConnected = true;
+  checkVisibilityCalls = 0;
+  querySelectorAllCalls = 0;
   labels: { textContent: string }[] = [];
   popoverTargetElement: FakeElement | null = null;
   field?: FakeElement;
@@ -82,13 +86,17 @@ class FakeElement extends EventTarget {
   setAttribute(name: string, value: string) { this.attrs.set(name, value); }
   querySelector() { return null; }
   querySelectorAll(selector: string) {
+    this.querySelectorAllCalls++;
     return selector === "input[name], select[name]" && this.field ? [this.field] : [];
   }
   closest() { return null; }
   matches() { return false; }
-  checkVisibility() { return true; }
+  checkVisibility() {
+    this.checkVisibilityCalls++;
+    return true;
+  }
 }
-class FakeAnchor extends FakeElement { protocol = "https:"; }
+class FakeAnchor extends FakeElement { protocol = "https:"; href = ""; }
 class FakeButton extends FakeElement {}
 class FakeInput extends FakeElement {}
 class FakeSelect extends FakeElement { options: FakeElement[] = []; }
@@ -107,32 +115,59 @@ function withRailDom<T>(
   options: {
     tabs: FakeElement[];
     tools?: FakeElement[];
+    listPane?: FakeElement | null;
+    detailPane?: FakeElement | null;
     nativeFilters?: boolean;
+    trackPositions?: boolean;
+    controlledTimers?: boolean;
     sessionStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };
   },
   fn: (env: {
     win: EventTarget & {
-      schedulerDuo?: { version: number; nativeFilters?: boolean; publish(state: any): void };
+      schedulerDuo?: { version: number; nativeFilters?: boolean; savePosition?(position: any): void; publish(state: any): void };
       schedulerRail?: (action: string, path: string, context: string) => void;
     };
+    doc: EventTarget & { hidden: boolean; querySelectorCalls: number };
     published: any[];
+    positions: any[];
     assigned: string[];
     storage: Map<string, string>;
+    timers: {
+      pending(): { id: number; delay: number }[];
+      runAll(): void;
+      rafPending(): number;
+      flushRaf(): void;
+    };
   }) => T,
 ) {
   const published: any[] = [];
+  const positions: any[] = [];
   const assigned: string[] = [];
   const storage = new Map<string, string>();
+  let nextTimerId = 1;
+  const scheduledTimers = new Map<number, { fn: () => void; delay: number }>();
+  const rafQueue: (() => void)[] = [];
   const win = new EventTarget() as EventTarget & {
-    schedulerDuo?: { version: number; nativeFilters?: boolean; publish(state: any): void };
+    schedulerDuo?: { version: number; nativeFilters?: boolean; savePosition?(position: any): void; publish(state: any): void };
     schedulerRail?: (action: string, path: string, context: string) => void;
   };
-  win.schedulerDuo = { version: 1, ...(options.nativeFilters ? { nativeFilters: true } : {}), publish: state => { published.push(state); } };
+  win.schedulerDuo = {
+    version: 1,
+    ...(options.nativeFilters ? { nativeFilters: true } : {}),
+    ...(options.trackPositions ? { savePosition: position => { positions.push(position); } } : {}),
+    publish: state => { published.push(state); },
+  };
   const doc = Object.assign(new EventTarget(), {
     hidden: false,
+    querySelectorCalls: 0,
     body: new FakeElement(),
     documentElement: new FakeElement(),
-    querySelector: () => null,
+    querySelector(selector: string) {
+      doc.querySelectorCalls++;
+      if (selector === ".list-pane") return options.listPane ?? null;
+      if (selector === ".detail-pane") return options.detailPane ?? null;
+      return null;
+    },
     querySelectorAll: (selector: string) => (selector === ".side nav a" ? options.tabs : selector === "[data-rail-tool]" ? (options.tools ?? []) : []),
   });
   class FakeObserver { observe() {} }
@@ -140,6 +175,31 @@ function withRailDom<T>(
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => { storage.set(key, value); },
     removeItem: (key: string) => { storage.delete(key); },
+  };
+  const timerGlobals = options.controlledTimers ? {
+    setTimeout: (cb: () => void, delay = 0) => {
+      const id = nextTimerId++;
+      scheduledTimers.set(id, { fn: cb, delay });
+      return id;
+    },
+    clearTimeout: (id: number) => { scheduledTimers.delete(id); },
+    requestAnimationFrame: (cb: () => void) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+  } : {};
+  const timers = {
+    pending: () => Array.from(scheduledTimers, ([id, entry]) => ({ id, delay: entry.delay })),
+    runAll: () => {
+      const entries = Array.from(scheduledTimers.entries());
+      scheduledTimers.clear();
+      for (const [, entry] of entries) entry.fn();
+    },
+    rafPending: () => rafQueue.length,
+    flushRaf: () => {
+      const entries = rafQueue.splice(0);
+      for (const cb of entries) cb();
+    },
   };
   return withGlobals({
     document: doc,
@@ -164,7 +224,8 @@ function withRailDom<T>(
     HTMLInputElement: FakeInput,
     HTMLSelectElement: FakeSelect,
     HTMLOptGroupElement: FakeElement,
-  }, () => fn({ win, published, assigned, storage }));
+    ...timerGlobals,
+  }, () => fn({ win, doc, published, positions, assigned, storage, timers }));
 }
 
 test("startRail derives tab symbols and Settings navigation targets from DOM attributes", () => {
@@ -236,5 +297,115 @@ test("startRail guards corrupted and throwing sessionStorage in places() and rem
     expect(() => startRail(async () => {})).not.toThrow();
     expect(published).toHaveLength(1);
     expect(() => win.dispatchEvent(new Event("pagehide"))).not.toThrow();
+  });
+});
+
+test("startRail debounces scroll savePosition without checkVisibility or DOM queries on scroll and flushes on pagehide/visibilitychange", () => {
+  const tab = makeTabLink("/", "Schedules", "calendar", { current: true });
+  const listPane = new FakeElement();
+  const detailPane = new FakeElement();
+  withRailDom({
+    tabs: [tab],
+    listPane,
+    detailPane,
+    trackPositions: true,
+    controlledTimers: true,
+  }, ({ win, doc, positions, timers }) => {
+    startRail(async () => {});
+    positions.length = 0;
+    listPane.checkVisibilityCalls = 0;
+    detailPane.checkVisibilityCalls = 0;
+    doc.querySelectorCalls = 0;
+
+    // Rapid scroll burst must not force layout via checkVisibility, re-query panes, or flood rAF/IPC.
+    for (const offset of [10, 20, 30, 40, 50]) {
+      listPane.scrollTop = offset;
+      const ev = new Event("scroll");
+      Object.defineProperty(ev, "target", { value: listPane });
+      doc.dispatchEvent(ev);
+    }
+    expect(listPane.checkVisibilityCalls).toBe(0);
+    expect(doc.querySelectorCalls).toBe(0);
+    expect(timers.rafPending()).toBe(0);
+    expect(positions).toHaveLength(0);
+    expect(timers.pending()).toHaveLength(1);
+    expect(timers.pending()[0]?.delay).toBe(150);
+
+    // Firing the trailing 150 ms timer emits one savePosition with the final offset.
+    timers.runAll();
+    expect(positions).toHaveLength(1);
+    expect(positions[0].scroll).toBe(50);
+
+    // visibilitychange when hidden flushes pending scroll immediately and cancels the timer.
+    detailPane.checkVisibilityCalls = 0;
+    detailPane.scrollTop = 90;
+    const detailEv = new Event("scroll");
+    Object.defineProperty(detailEv, "target", { value: detailPane });
+    doc.dispatchEvent(detailEv);
+    expect(detailPane.checkVisibilityCalls).toBe(0);
+    expect(positions).toHaveLength(1);
+    expect(timers.pending()).toHaveLength(1);
+    doc.hidden = true;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(positions).toHaveLength(2);
+    expect(positions[1].detail).toBe(90);
+    expect(timers.pending()).toHaveLength(0);
+
+    // pagehide flushes pending scroll immediately and cancels the timer.
+    doc.hidden = false;
+    listPane.scrollTop = 120;
+    const lateEv = new Event("scroll");
+    Object.defineProperty(lateEv, "target", { value: listPane });
+    doc.dispatchEvent(lateEv);
+    expect(positions).toHaveLength(2);
+    expect(timers.pending()).toHaveLength(1);
+    win.dispatchEvent(new Event("pagehide"));
+    expect(positions).toHaveLength(3);
+    expect(positions[2].scroll).toBe(120);
+    expect(timers.pending()).toHaveLength(0);
+  });
+});
+
+test("startRail keeps action objects out of context and skips filter option reads while closed", () => {
+  const tab = makeTabLink("/runs", "Runs", "play.circle", { current: true });
+  const select = new FakeSelect();
+  select.name = "repository";
+  select.labels = [{ textContent: "Repository" }];
+  const popover = new FakeElement();
+  popover.field = select;
+  const filterButton = new FakeButton();
+  filterButton.dataset.railTool = "filter";
+  filterButton.dataset.label = "Filter runs";
+  filterButton.dataset.filterCount = "2";
+  filterButton.dataset.filterSummary = "Failed, “nightly”";
+  filterButton.popoverTargetElement = popover;
+  const githubLink = new FakeAnchor();
+  githubLink.dataset.railTool = "github";
+  githubLink.dataset.label = "Open on GitHub";
+  githubLink.href = "https://github.com/example-org/api/actions/runs/42";
+
+  withRailDom({
+    tabs: [tab],
+    tools: [filterButton, githubLink],
+    nativeFilters: true,
+  }, ({ win, published }) => {
+    startRail(async () => {});
+    expect(published).toHaveLength(1);
+    const firstContext: string = published[0].context;
+    expect(firstContext).not.toContain("line.3.horizontal.decrease");
+    expect(firstContext).not.toContain("Open on GitHub");
+    expect(firstContext).not.toContain("Failed, “nightly”");
+    expect(popover.querySelectorAllCalls).toBe(0);
+
+    // Changing badge or github URL changes context so stale commands are rejected.
+    filterButton.dataset.filterCount = "3";
+    win.schedulerRail?.("openAction", "github", firstContext);
+    expect(published).toHaveLength(2);
+    expect(published[1].context).not.toBe(firstContext);
+    expect(popover.querySelectorAllCalls).toBe(0);
+
+    // Opening filters reads the popover fields once.
+    win.schedulerRail?.("openAction", "filter", published[1].context);
+    expect(popover.querySelectorAllCalls).toBe(1);
   });
 });

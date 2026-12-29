@@ -8,9 +8,9 @@ struct FilterSheet: View {
         NavigationStack {
             Form {
                 ForEach(editor.state.fields, id: \.key) { field in
-                    if let options = field.options {
+                    if let groups = field.groupedOptions {
                         Picker(field.label, selection: editor.value(for: field.key)) {
-                            ForEach(options.chunkedByGroup, id: \.first?.value) { group in
+                            ForEach(groups, id: \.first?.value) { group in
                                 Section {
                                     ForEach(group, id: \.value) { option in
                                         Text(option.label)
@@ -39,10 +39,14 @@ struct FilterSheet: View {
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .submitLabel(.done)
-                                    .onSubmit { focusedField = nil }
+                                    .onSubmit {
+                                        editor.flushPendingEdits()
+                                        focusedField = nil
+                                    }
                                 if !binding.wrappedValue.isEmpty {
                                     Button {
                                         binding.wrappedValue = ""
+                                        editor.flushPendingEdits()
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .foregroundStyle(.secondary)

@@ -43,6 +43,18 @@ private struct RailState: Decodable, Equatable {
     let modal: Bool
 }
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: (any WKScriptMessageHandler)?
+
+    init(_ target: any WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 final class SchedulerController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIAdaptivePresentationControllerDelegate {
     private let host = Bundle.main.object(forInfoDictionaryKey: "SchedulerHost") as! String
     private let nativeSignIn: NativeSignIn
@@ -100,7 +112,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         view.backgroundColor = SchedulerScene.canvas
         delegate = self
         let scripts = web.configuration.userContentController
-        scripts.add(self, name: "schedulerRail")
+        scripts.add(WeakScriptMessageHandler(self), name: "schedulerRail")
         let script = try! String(contentsOf: Bundle.main.url(forResource: "SchedulerRail", withExtension: "js")!, encoding: .utf8)
         let expected = String(decoding: try! JSONEncoder().encode(origin.absoluteString), as: UTF8.self)
         scripts.addUserScript(WKUserScript(
@@ -214,8 +226,14 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
             }
             self.command(name, path: path, context: active.context)
         }
-        nav.setNavigationBarHidden(rail?.back != true, animated: false)
-        nav.setToolbarHidden(rail?.actions.isEmpty != false, animated: false)
+        let hideNavBar = rail?.back != true
+        if nav.isNavigationBarHidden != hideNavBar {
+            nav.setNavigationBarHidden(hideNavBar, animated: false)
+        }
+        let hideToolbar = rail?.actions.isEmpty != false
+        if nav.isToolbarHidden != hideToolbar {
+            nav.setToolbarHidden(hideToolbar, animated: false)
+        }
     }
 
     private func openExternalAction(_ rawURL: String, context: String) {
@@ -261,6 +279,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
                 sheet.rootView.editor.receive(snapshot)
                 return
             }
+            sheet.rootView.editor.cancelPendingEdits()
             filterSheet = nil
             if sheet.presentingViewController != nil {
                 sheet.dismiss(animated: true) { [weak self] in self?.updateFilterSheet(self?.currentRail?.filters) }
@@ -291,6 +310,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         guard let sheet = filterSheet, sheet === presentationController.presentedViewController else { return }
+        sheet.rootView.editor.flushPendingEdits()
         let id = sheet.rootView.editor.state.id
         dismissedFilterSheetID = id
         filterSheet = nil
