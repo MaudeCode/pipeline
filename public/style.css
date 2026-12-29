@@ -345,15 +345,17 @@ button.chip.removable svg { width: 12px; height: 12px; color: var(--fg-muted); }
 .rows .label { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 
 /* A run's jobs: each folds to one line (dot, name and current step, result, time, log) and opens to its steps. */
-.job { border-bottom: 1px solid var(--line); }
-.job > summary { margin: 0; min-height: calc(var(--row) + 4px); border-radius: var(--radius-sm); }
-.job > summary::before { margin: 0 3px; border-color: var(--fg-faint); }
-.job > summary:hover { background: var(--bg-hover); }
-.job > summary strong { font-weight: 500; margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.job > summary strong .sub { font-weight: 400; margin-top: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.job > .rows { margin: 0 0 var(--space-2) 22px; }
-.job > .rows li:last-child { border-bottom: 0; }
-.job > p { margin: 0 0 var(--space-3) 22px; }
+.job { position: relative; border-bottom: 1px solid var(--line); }
+.job > details > summary { margin: 0; align-items: center; min-height: calc(var(--row) + 4px); border-radius: var(--radius-sm); }
+.job:has(> button) > details > summary { padding-right: calc(var(--control) + var(--space-2)); }
+.job > button { position: absolute; top: calc((max(var(--row) + 4px, var(--control)) - var(--control)) / 2); right: 0; }
+.job > details > summary::before { margin: 0 3px; border-color: var(--fg-faint); }
+.job > details > summary:hover { background: var(--bg-hover); }
+.job > details > summary strong { font-weight: 500; margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job > details > summary strong .sub { font-weight: 400; margin-top: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job > details > .rows { margin: 0 0 var(--space-2) 22px; }
+.job > details > .rows li:last-child { border-bottom: 0; }
+.job > details > p { margin: 0 0 var(--space-3) 22px; }
 .log { margin: var(--space-2) 0 var(--space-3); padding: var(--space-3); max-height: 60vh; overflow: auto; white-space: pre; overflow-wrap: normal; font-size: var(--text-xs); line-height: 1.5; background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius); }
 
 /* 5. Timeline: dispatches in order, newest first ---------------------------------------------- */
@@ -388,16 +390,17 @@ button.chip.removable svg { width: 12px; height: 12px; color: var(--fg-muted); }
 #cut-form { container-type: inline-size; }
 .versions { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); }
 @container (min-width: 440px) { .versions { grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); } }
-.versions label { position: relative; display: grid; gap: 0; margin: 0; padding: 5px var(--space-2) 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-field); font-size: var(--text-xs); font-weight: 500; color: var(--fg-muted); cursor: pointer; }
-.versions label[hidden] { display: none; }
-.versions label:hover { border-color: var(--fg-faint); }
-.versions label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
-.versions label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.versions > label, .versions > .version-choice { position: relative; display: grid; gap: 0; margin: 0; padding: 5px var(--space-2) 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-field); font-size: var(--text-xs); font-weight: 500; color: var(--fg-muted); cursor: pointer; }
+.versions > label[hidden], .versions > .version-choice[hidden] { display: none; }
+.versions > label:hover, .versions > .version-choice:hover { border-color: var(--fg-faint); }
+.versions > label:has(input:checked), .versions > .version-choice:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+.versions > label:has(:focus-visible), .versions > .version-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.versions .version-choice > label { margin: 0; font: inherit; color: inherit; cursor: inherit; }
 /* The radio is the label itself: it stays in the tab order and is not drawn. */
 .versions input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
 .versions code, .versions input.mono { min-height: 20px; font-size: var(--text-md); font-weight: 400; color: inherit; }
 .versions input.mono { width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; outline: 0; box-shadow: none; }
-.versions label:has(input:checked) code, .versions label:has(input:checked) input.mono { color: var(--fg); font-weight: 500; }
+.versions > label:has(input:checked) code, .versions > .version-choice:has(input:checked) input.mono { color: var(--fg); font-weight: 500; }
 #h-suggested { min-height: 1lh; margin: var(--space-2) 0 0; }
 .cut-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); margin-top: var(--space-2); }
 .pick-list.flush { padding: 0; }
@@ -544,10 +547,12 @@ label.check { display: flex; align-items: center; gap: var(--space-2); margin: v
 .check-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); }
 .check-row label.check { margin-top: 0; }
 .repository-list { margin-top: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); max-height: 260px; overflow-y: auto; }
+.repository-group { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; column-gap: var(--space-2); }
+.repository-group + .repository-group { margin-top: var(--space-1); }
+.repository-group-check { display: flex; align-items: center; justify-content: center; margin: 0; padding: var(--space-1) 0; min-height: 28px; cursor: pointer; }
 .repository-list summary { padding: var(--space-1) 0; font-weight: 500; }
 .repository-list summary::before { width: 5px; height: 5px; }
-.repository-list details > label { margin-left: var(--space-6); }
-.repository-list details + details { margin-top: var(--space-1); }
+.repository-list details > label { margin-left: var(--space-3); }
 .repository-list input[type="search"] { margin-bottom: var(--space-2); }
 .tally { color: var(--fg-muted); font-weight: 400; font-size: var(--text-sm); }
 .copy-field { display: flex; gap: var(--space-1); max-width: 560px; }
@@ -635,11 +640,12 @@ body.login-page { display: block; overflow-y: auto; }
 @media (pointer: coarse) {
   input, select, textarea, input.mono, select.mono, textarea.mono, .versions input.mono { font-size: max(16px, 1rem); }
   label.check { min-height: var(--control); }
-  .repository-list summary { min-height: var(--control); }
+  .repository-list summary, .repository-group-check { min-height: var(--control); }
+  .repository-group-check { min-width: var(--control); }
   .timeline .who .sub { min-height: var(--control); padding-block: calc((var(--control) - 18px) / 2); }
   .matrix td { padding: 0; }
   .combobox li { min-height: var(--control); }
-  .pick-list a:hover, .job > summary:hover { background: transparent; }
+  .pick-list a:hover, .job > details > summary:hover { background: transparent; }
   .pick-list a:active { background: var(--bg-selected); }
   .pick-list a[aria-current="true"] { background: var(--bg-selected); }
 }

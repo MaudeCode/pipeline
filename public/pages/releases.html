@@ -31,7 +31,7 @@
             <label><input type="radio" name="bump" value="patch" data-1p-ignore /><span>Patch</span><code data-tag="patch"></code></label>
             <label><input type="radio" name="bump" value="minor" data-1p-ignore /><span>Minor</span><code data-tag="minor"></code></label>
             <label><input type="radio" name="bump" value="major" data-1p-ignore /><span>Major</span><code data-tag="major"></code></label>
-            <label><input type="radio" name="bump" value="custom" data-1p-ignore /><span>Custom</span><input id="f-tag" class="mono" placeholder="v1.2.3-rc.1" aria-label="Version tag" autocomplete="off" spellcheck="false" autocapitalize="off" data-1p-ignore /></label>
+            <div class="version-choice"><input id="f-bump-custom" type="radio" name="bump" value="custom" data-1p-ignore /><label for="f-bump-custom">Custom</label><input id="f-tag" class="mono" placeholder="v1.2.3-rc.1" aria-label="Version tag" autocomplete="off" spellcheck="false" autocapitalize="off" data-1p-ignore /></div>
           </fieldset>
           <p class="muted small" id="h-suggested"></p>
           <p class="field-error" id="e-tag" role="alert"></p>
@@ -42,8 +42,8 @@
         </form>
       </section>
 
-      <section class="block" id="d-history" hidden>
-        <div class="block-head"><h3>Build history</h3><span id="build-filter-mount"></span></div>
+      <section class="block" id="d-history" aria-labelledby="build-history-heading" hidden>
+        <div class="block-head"><h3 id="build-history-heading">Build history</h3><span id="build-filter-mount"></span></div>
         <ul class="pick-list flush" id="build-list"></ul>
       </section>
       <section class="block" id="d-deployment" hidden></section>

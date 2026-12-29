@@ -105,6 +105,8 @@ export function releaseWaits(timeoutMs = AWAIT_RUNS_MS) {
 export function releaseActions({ selected, view, fresh, repositories, setRepositories, choose, renderPreflight, flagDetail, onCuttingChange }) {
   const form = /** @type {HTMLFormElement} */ ($("cut-form"));
   const customTag = /** @type {HTMLInputElement} */ ($("f-tag"));
+  const customRadio = /** @type {HTMLInputElement} */ ($("f-bump-custom"));
+  const customChoice = form.querySelector(".version-choice");
   const cutButton = /** @type {HTMLButtonElement} */ ($("cut-button"));
   const retry = /** @type {HTMLInputElement} */ (form.querySelector('input[value="retry"]'));
   const preflight = readGroup();
@@ -351,11 +353,18 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
       });
   }
 
-  form.addEventListener("change", (e) => {
+  form.addEventListener("change", () => {
     chosen = true;
-    // Choosing Custom is choosing to type one.
-    if (/** @type {HTMLInputElement} */ (e.target).value === "custom" && e.target !== customTag) customTag.focus();
     syncForm();
+  });
+  // Clicking the Custom tile or its label focuses the text field directly; keyboard arrow navigation stays in the radio group.
+  customChoice?.addEventListener("click", (e) => {
+    if (e.target === customTag || e.target === customRadio) return;
+    e.preventDefault();
+    chosen = true;
+    customRadio.checked = true;
+    syncForm();
+    customTag.focus();
   });
   customTag.addEventListener("input", () => {
     chosen = true;
@@ -363,7 +372,7 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
   });
   customTag.addEventListener("focus", () => {
     chosen = true;
-    /** @type {HTMLInputElement} */ (form.querySelector('input[value="custom"]')).checked = true;
+    customRadio.checked = true;
     syncForm();
   });
   form.addEventListener("submit", (e) => {

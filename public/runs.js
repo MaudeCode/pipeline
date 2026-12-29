@@ -126,7 +126,8 @@ const opensByItself = (job) => job.badge.tone === "error";
  * @param {any} job
  */
 function jobSection(job) {
-  const section = el("details", undefined, "job");
+  const wrap = el("div", undefined, "job");
+  const section = el("details");
   section.open = opened.get(job.id) ?? (opensByItself(job) || logs.has(job.id));
   section.addEventListener("toggle", () => opened.set(job.id, section.open));
   const head = el("summary", undefined, "block-head");
@@ -135,8 +136,18 @@ function jobSection(job) {
   const name = el("strong", job.name);
   if (current) name.append(el("span", current.name, "sub"));
   head.append(...toneDot(job.badge, job.running), name, badge(job.badge), durationEl(job.startedAt, job.completedAt, "muted small"));
+  const steps = el("ol", undefined, "rows");
+  steps.append(
+    ...job.steps.map((/** @type {any} */ s) => {
+      const li = el("li");
+      li.append(...toneDot(s.badge, s.running), el("span", s.name, "label"), durationEl(s.startedAt, s.completedAt));
+      return li;
+    }),
+  );
+  section.append(head, ...(job.steps.length ? [steps] : [el("p", job.badge.label, "muted small")]), ...(logs.has(job.id) ? [/** @type {HTMLPreElement} */ (logs.get(job.id))] : []));
+  wrap.append(section);
   if (!job.active) {
-    head.append(
+    wrap.append(
       logs.has(job.id)
         ? button("Hide log", "file-text", async () => (logs.delete(job.id), renderDetail()), "quiet active")
         : button("Show log", "file-text", async () => {
@@ -152,16 +163,7 @@ function jobSection(job) {
           }, "quiet"),
     );
   }
-  const steps = el("ol", undefined, "rows");
-  steps.append(
-    ...job.steps.map((/** @type {any} */ s) => {
-      const li = el("li");
-      li.append(...toneDot(s.badge, s.running), el("span", s.name, "label"), durationEl(s.startedAt, s.completedAt));
-      return li;
-    }),
-  );
-  section.append(head, ...(job.steps.length ? [steps] : [el("p", job.badge.label, "muted small")]), ...(logs.has(job.id) ? [/** @type {HTMLPreElement} */ (logs.get(job.id))] : []));
-  return section;
+  return wrap;
 }
 
 /** How the jobs stand, in a line: "3 of 8 done · 1 failed · 2 running". @param {any[]} jobs */

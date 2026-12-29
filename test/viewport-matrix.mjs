@@ -315,10 +315,10 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
       await page.locator("#run-list a").filter({ hasText: "CI" }).click();
       // A failed job is open and the passing one folded to its line; the tally says how they stand.
       await page.locator("#detail .job").first().waitFor();
-      assert.deepEqual(await page.locator("#detail .job").evaluateAll(jobs => jobs.map(j => [j.querySelector("strong")?.textContent, j instanceof HTMLDetailsElement && j.open])), [["build", true], ["lint", false]], `${engine} ${width}: a failed job opens by itself`);
+      assert.deepEqual(await page.locator("#detail .job").evaluateAll(jobs => jobs.map(j => [j.querySelector("strong")?.textContent, Boolean(j.querySelector("details")?.open)])), [["build", true], ["lint", false]], `${engine} ${width}: a failed job opens by itself`);
       assert.match(required(await page.locator("#detail .block-head .muted").first().textContent()), /2 of 2 done · 1 failed/, `${engine} ${width}: the jobs' tally`);
       await page.locator("#detail .job", { hasText: "lint" }).locator("summary strong").click();
-      assert.equal(await page.locator("#detail .job[open]").count(), 2, `${engine} ${width}: a job opens to its steps`);
+      assert.equal(await page.locator("#detail .job details[open]").count(), 2, `${engine} ${width}: a job opens to its steps`);
       await page.locator("#detail .job", { hasText: "build" }).getByRole("button", { name: "Show log" }).click();
       const log = page.locator("pre.log");
       await log.waitFor();

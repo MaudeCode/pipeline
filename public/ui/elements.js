@@ -354,6 +354,11 @@ export function show(node, data, build) {
   if (shown.get(node) === signature) return;
   shown.set(node, signature);
   node.replaceChildren(...build());
+  if (node.tagName === "SECTION" && node.classList.contains("block")) {
+    const headingId = node.querySelector(":scope > .block-head > h3[id]")?.id;
+    if (headingId) node.setAttribute("aria-labelledby", headingId);
+    else node.removeAttribute("aria-labelledby");
+  }
 }
 
 /**

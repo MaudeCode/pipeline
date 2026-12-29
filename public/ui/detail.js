@@ -3,11 +3,16 @@
 import { el } from "./elements.js";
 import { backButton } from "./split.js";
 
+let blockHeadingId = 0;
+
 /** A titled section of a detail pane, with an optional link or action beside the title, then its content. @param {string} title @param {HTMLElement} [aside] @param {...(Node | string)} content */
 export function block(title, aside, ...content) {
   const wrap = el("section", undefined, "block");
   const head = el("div", undefined, "block-head");
-  head.append(el("h3", title));
+  const heading = el("h3", title);
+  heading.id = `block-heading-${++blockHeadingId}`;
+  wrap.setAttribute("aria-labelledby", heading.id);
+  head.append(heading);
   if (aside) head.append(aside);
   wrap.append(head, ...content);
   return wrap;

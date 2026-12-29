@@ -5,6 +5,7 @@ import { atRest, required, retainedAfterRefresh, signInDemoPage, trackPageDiagno
 import { checkConnections } from "../test/connections-page.mjs";
 import { checkDialogPopover } from "../test/dialog-popover.mjs";
 import { checkFlagHistory, checkFlagImport, checkFlags } from "../test/flag-page.mjs";
+import { checkInteractiveControls } from "../test/interactive-controls.mjs";
 import { checkLiveEvents, checkLiveRefreshes } from "../test/live-events.mjs";
 import { checkOidcFlows } from "../test/oidc-flows.mjs";
 import { checkRelay, checkRelayPages } from "../test/relay-page.mjs";
@@ -115,6 +116,7 @@ for (const size of sizes) {
 // Keep short cases at the end to fill gaps as workers finish the viewport tour.
 cases.set("oidc", checkOidcFlows);
 cases.set("dialogs", checkDialogPopover);
+cases.set("controls", checkInteractiveControls);
 cases.set("relay", checkRelay);
 cases.set("relay-pages", checkRelayPages);
 cases.set("releases", checkReleaseFlows);
