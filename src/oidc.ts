@@ -13,7 +13,7 @@ const MAX_PENDING = 1000;
 export const CALLBACK_PATH = "/auth/oidc/callback";
 /** Base64url-encoded 32-byte PKCE verifier or S256 challenge. */
 export const PKCE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-/** Custom URL scheme registered by the iOS Duo client (`callbackScheme` in `ios/Scheduler/Scheduler.swift`). */
+/** Custom URL scheme registered by the iOS Duo client (`callbackScheme` in `ios/Scheduler/NativeSignIn.swift`). */
 export const DUO_CALLBACK_SCHEME = "house.thezoo.githubscheduler";
 
 type Pending = { state: string; nonce: string; verifier: string; returnTo: string; silent: boolean; nativeChallenge?: string };

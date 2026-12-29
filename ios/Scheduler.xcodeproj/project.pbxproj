@@ -11,6 +11,8 @@
 		07DEE6E575603F24085576DD /* Scheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331FF79509B5867BA0727862 /* Scheduler.swift */; };
 		117194997AD0A733E000019B /* FilterSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 117194997AD0A733E000019A /* FilterSheet.swift */; };
 		A76A00000000000000000002 /* RailControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A76A00000000000000000001 /* RailControls.swift */; };
+		A76A00000000000000000004 /* NativeSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = A76A00000000000000000003 /* NativeSignIn.swift */; };
+		A76A00000000000000000006 /* UnavailableOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A76A00000000000000000005 /* UnavailableOverlay.swift */; };
 		2351CD903662F899B905DAB7 /* Scheduler.icon in Resources */ = {isa = PBXBuildFile; fileRef = 3800861A702B645F2C25C0E2 /* Scheduler.icon */; };
 		437F5192E8FE4E00E1C2255C /* RailNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07741295A21175D6D7B9006B /* RailNavigationTests.swift */; };
 		582D3DC01436B2F6157C3268 /* SchedulerRail.js in Resources */ = {isa = PBXBuildFile; fileRef = 66978E7DC06C39670F4DCCD9 /* SchedulerRail.js */; };
@@ -32,6 +34,8 @@
 		331FF79509B5867BA0727862 /* Scheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Scheduler.swift; sourceTree = "<group>"; };
 		117194997AD0A733E000019A /* FilterSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterSheet.swift; sourceTree = "<group>"; };
 		A76A00000000000000000001 /* RailControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RailControls.swift; sourceTree = "<group>"; };
+		A76A00000000000000000003 /* NativeSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSignIn.swift; sourceTree = "<group>"; };
+		A76A00000000000000000005 /* UnavailableOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnavailableOverlay.swift; sourceTree = "<group>"; };
 		3800861A702B645F2C25C0E2 /* Scheduler.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = Scheduler.icon; sourceTree = "<group>"; };
 		3E6F7FCD4014A6FC8D9AEAD2 /* Scheduler.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Scheduler.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		46FD1622F79EB4B2696B2261 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -73,6 +77,8 @@
 				331FF79509B5867BA0727862 /* Scheduler.swift */,
 				117194997AD0A733E000019A /* FilterSheet.swift */,
 				A76A00000000000000000001 /* RailControls.swift */,
+				A76A00000000000000000003 /* NativeSignIn.swift */,
+				A76A00000000000000000005 /* UnavailableOverlay.swift */,
 				66978E7DC06C39670F4DCCD9 /* SchedulerRail.js */,
 				46FD1622F79EB4B2696B2261 /* Info.plist */,
 			);
@@ -234,6 +240,8 @@
 				07DEE6E575603F24085576DD /* Scheduler.swift in Sources */,
 				117194997AD0A733E000019B /* FilterSheet.swift in Sources */,
 				A76A00000000000000000002 /* RailControls.swift in Sources */,
+				A76A00000000000000000004 /* NativeSignIn.swift in Sources */,
+				A76A00000000000000000006 /* UnavailableOverlay.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

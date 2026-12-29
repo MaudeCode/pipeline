@@ -55,3 +55,15 @@ extension UIViewController {
         if !previous.elementsEqual(items, by: { $0 === $1 }) { setToolbarItems(items, animated: false) }
     }
 }
+
+extension UIView {
+    func pinEdges(to container: UIView, safeArea: Bool = false) {
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            leadingAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.leadingAnchor : container.leadingAnchor),
+            trailingAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.trailingAnchor : container.trailingAnchor),
+            topAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.topAnchor : container.topAnchor),
+            bottomAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.bottomAnchor : container.bottomAnchor),
+        ])
+    }
+}

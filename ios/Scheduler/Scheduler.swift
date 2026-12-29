@@ -1,5 +1,3 @@
-import AuthenticationServices
-import CryptoKit
 import SwiftUI
 import UIKit
 import WebKit
@@ -44,10 +42,10 @@ private struct RailState: Decodable, Equatable {
     let modal: Bool
 }
 
-final class SchedulerController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIAdaptivePresentationControllerDelegate, ASWebAuthenticationPresentationContextProviding {
+final class SchedulerController: UITabBarController, UITabBarControllerDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIAdaptivePresentationControllerDelegate {
     private let host = Bundle.main.object(forInfoDictionaryKey: "SchedulerHost") as! String
-    private var signInTask: Task<Void, Never>?
-    private var authentication: ASWebAuthenticationSession?
+    private let nativeSignIn = NativeSignIn()
+    private let unavailableOverlay = UnavailableOverlay()
     private var origin: URL {
         #if DEBUG
         if URL(string: "http://" + host)?.host == "localhost" { return URL(string: "http://" + host)! }
@@ -71,8 +69,6 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     private var nextPageIsSignedIn = false
     private var currentRail: RailState? { rail?.generation == generation ? rail : nil }
     private var filterSheet: UIHostingController<FilterSheet>?
-    private var unavailableView: UIContentUnavailableView?
-    private var retryURL: URL?
     private var position: [String: Any]?
     private var restoring: [String: Any]?
 
@@ -116,8 +112,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
 
     func disconnect() {
         refreshIndicator.stopAnimating()
-        signInTask?.cancel()
-        authentication?.cancel()
+        nativeSignIn.cancel()
         web.configuration.userContentController.removeScriptMessageHandler(forName: "schedulerRail")
     }
 
@@ -143,22 +138,12 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         attach()
     }
 
-    private func pinEdges(of child: UIView, to container: UIView, safeArea: Bool = false) {
-        child.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            child.leadingAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.leadingAnchor : container.leadingAnchor),
-            child.trailingAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.trailingAnchor : container.trailingAnchor),
-            child.topAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.topAnchor : container.topAnchor),
-            child.bottomAnchor.constraint(equalTo: safeArea ? container.safeAreaLayoutGuide.bottomAnchor : container.bottomAnchor),
-        ])
-    }
-
     private func attach() {
         guard let nav = selectedViewController as? UINavigationController, let content = nav.topViewController else { return }
         if web.superview !== content.view {
             web.removeFromSuperview()
             content.view.addSubview(web)
-            pinEdges(of: web, to: content.view, safeArea: true)
+            web.pinEdges(to: content.view, safeArea: true)
         }
         let rail = currentRail.flatMap { state in
             state.tabs.indices.contains(selectedIndex) && state.tabs[selectedIndex].path == state.tab ? state : nil
@@ -189,7 +174,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
                 return
             }
         }
-        guard let snapshot, presentedViewController == nil, unavailableView == nil else { return }
+        guard let snapshot, presentedViewController == nil, !unavailableOverlay.isShowing else { return }
         let id = snapshot.id
         let editor = FilterEditor(state: snapshot, edit: { [weak self] key, value, revision in
             self?.command("setFilter", path: key, context: id, value: value, revision: revision)
@@ -268,92 +253,13 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         if action.targetFrame?.isMainFrame == false { decisionHandler(.allow); return }
         if isScheduler(url), url.path == "/auth/oidc/login", action.targetFrame?.isMainFrame == true {
             decisionHandler(.cancel)
-            startSignIn(url)
+            nativeSignIn.startSignIn(url, in: web, presenter: self) { [weak self] in self?.isScheduler($0) ?? false }
             return
         }
         if isScheduler(url), action.targetFrame != nil { decisionHandler(.allow); return }
         decisionHandler(.cancel)
         if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme) {
             UIApplication.shared.open(url)
-        }
-    }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        view.window ?? ASPresentationAnchor()
-    }
-
-    private func startSignIn(_ login: URL) {
-        guard signInTask == nil, view.window != nil else { return }
-        signInTask = Task { @MainActor in
-            defer { signInTask = nil }
-            do {
-                let supported = try await web.evaluateJavaScript(#"!!document.querySelector('a[data-native-handoff="1"]')"#)
-                guard supported as? Bool == true else { throw SignInError.serverUpdate }
-                try Task.checkCancellation()
-                let verifier = Self.base64URL(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
-                let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
-                let start = login.appending(queryItems: [URLQueryItem(name: "native_challenge", value: challenge)])
-                let callback = try await systemSignIn(start)
-                try Task.checkCancellation()
-                guard let fields = URLComponents(url: callback, resolvingAgainstBaseURL: false),
-                      fields.scheme == Self.callbackScheme, fields.host == "sign-in", fields.path.isEmpty,
-                      fields.queryItems?.first(where: { $0.name == "state" })?.value == challenge,
-                      let code = fields.queryItems?.first(where: { $0.name == "code" })?.value,
-                      isScheduler(web.url) else { throw SignInError.denied }
-                // The POST runs in WebKit's cookie store. Only Pipeline sets the HttpOnly session cookie.
-                _ = try await web.callAsyncJavaScript("""
-                    const res = await fetch("/auth/native/exchange", {
-                      method: "POST", credentials: "same-origin", redirect: "error",
-                      headers: {"Content-Type": "application/json"}, body: JSON.stringify({code, verifier})
-                    });
-                    if (!res.ok) throw new Error("Sign-in expired");
-                    const destination = new URL((await res.json()).returnTo, location.origin);
-                    if (destination.origin !== location.origin) throw new Error("Invalid destination");
-                    location.replace(destination.href);
-                    """, arguments: ["code": code, "verifier": verifier], in: nil, contentWorld: .defaultClient)
-            } catch {
-                if let alert = Self.signInAlert(for: error) { present(alert, animated: true) }
-            }
-        }
-    }
-
-    static func signInAlert(for error: Error) -> UIAlertController? {
-        if Task.isCancelled || (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { return nil }
-        let message = (error as? SignInError)?.errorDescription ?? "Return to Pipeline and try signing in again."
-        let alert = UIAlertController(title: "Couldn’t sign in", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
-        return alert
-    }
-
-    // Keep in sync with DUO_CALLBACK_SCHEME in src/oidc.ts.
-    private static let callbackScheme = "house.thezoo.githubscheduler"
-
-    private func systemSignIn(_ url: URL) async throws -> URL {
-        defer { authentication = nil }
-        return try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(Self.callbackScheme)) { result, error in
-                if let result { continuation.resume(returning: result) }
-                else { continuation.resume(throwing: error ?? SignInError.denied) }
-            }
-            authentication = session
-            session.presentationContextProvider = self
-            if !session.start() { continuation.resume(throwing: SignInError.presentation) }
-        }
-    }
-
-    private static func base64URL(_ bytes: Data) -> String {
-        bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-    }
-
-    private enum SignInError: LocalizedError {
-        case serverUpdate, denied, presentation
-        var errorDescription: String? {
-            switch self {
-            case .serverUpdate: "This Pipeline server needs an update to support iPhone sign-in."
-            case .denied: "Pocket ID sign-in was denied or expired."
-            case .presentation: "iOS couldn’t open the sign-in sheet. Try again."
-            }
         }
     }
 
@@ -370,30 +276,19 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     }
 
     func retryUnavailable() {
-        guard let url = retryURL, !web.isLoading else { return }
-        loadPage(url)
+        unavailableOverlay.retryUnavailable(isLoading: web.isLoading) { loadPage($0) }
     }
 
     private func unavailable(_ url: URL?, message: String? = nil) {
-        // Retry only a page GET. Action requests and sign-in callbacks belong to their original attempts.
-        if let url, isPage(url) {
-            retryURL = url
-        } else { retryURL = origin }
-        var config = UIContentUnavailableConfiguration.empty()
-        config.image = UIImage(systemName: "network.slash")
-        config.text = "Pipeline is unreachable"
-        config.secondaryText = message ?? "Connect to your home network or Tailscale, then retry."
-        config.button.title = "Retry connection"
-        config.button.image = UIImage(systemName: "arrow.clockwise")
-        config.buttonProperties.primaryAction = UIAction(title: "Retry connection") { [weak self] _ in self?.retryUnavailable() }
-        if let unavailableView { unavailableView.configuration = config; return }
-        let screen = UIContentUnavailableView(configuration: config)
-        screen.backgroundColor = .systemBackground
-        view.addSubview(screen)
-        pinEdges(of: screen, to: view)
-        unavailableView = screen
-        updateFilterSheet(nil)
-        UIAccessibility.post(notification: .screenChanged, argument: screen)
+        unavailableOverlay.unavailable(
+            url,
+            message: message,
+            in: view,
+            origin: origin,
+            isPage: { isPage($0) },
+            onPresent: { updateFilterSheet(nil) },
+            retry: { [weak self] in self?.retryUnavailable() }
+        )
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
@@ -450,9 +345,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         guard isScheduler(webView.url) else { return }
         if currentRail == nil { activateRail(webView, finished: true) }
         restoring = nil
-        unavailableView?.removeFromSuperview()
-        unavailableView = nil
-        retryURL = nil
+        unavailableOverlay.dismiss()
     }
 
     private func navigationFailed(_ error: Error) {
