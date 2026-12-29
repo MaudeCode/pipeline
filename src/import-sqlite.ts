@@ -2,7 +2,7 @@ import type { SQL } from "bun";
 import { Database as SqliteFile } from "bun:sqlite";
 import { loadDatabaseUrl } from "./config";
 import { DatabaseUnavailable, postgres, type Database } from "./database";
-import { SCHEMA_VERSION, migrate } from "./store";
+import { SCHEMA_VERSION, migrate } from "./migrations";
 
 /** The tables that are copied. One that refers to another comes after it. */
 export const COPIED = [

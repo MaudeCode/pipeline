@@ -67,7 +67,7 @@ Done when `bun run check:web` passes with the new page in its output and you hav
 - GitHub is reached only through `GitHubClient` (`src/github.ts`), and its failures become responses through `fromGitHub()`.
 - **More than one copy may run on a Postgres database.** What one keeps in memory and another must know of goes in the change log as an entry with `by`, which `hear()` in `src/events.ts` acts on and pages never see.
 - What a webhook delivery makes out of date is decided by `madeStale` in `src/webhook.ts`, and nowhere else.
-- Validation of request bodies lives in `src/validation.ts`; presentation state in `src/projection.ts`; SQL in `src/store.ts`, with schema changes appended to `MIGRATIONS`.
+- Validation of request bodies lives in `src/validation.ts`; presentation state in `src/projection.ts`; SQL in `src/store*.ts`, with schema changes appended to `MIGRATIONS` in `src/migrations.ts`.
 - **SQL is written once, for SQLite and Postgres.** Quote an alias with a capital in it (`AS "createdAt"`), name the table of a column read in `ON CONFLICT DO UPDATE`, and declare numbers `BIGINT`. What the two can't share goes in the `Database` object of `src/database.ts`, never in a branch in a query.
 - **A migration only adds.** The release before it goes on using the database while an update rolls out, so a migration does not remove, rename or retype what that release reads or writes, and a column it adds is nullable or has a default. What nothing uses any more is dropped a release later. A table it adds is named in `COPIED` or `LEFT_OUT` in `src/import-sqlite.ts`.
 - An MCP tool is a row in `TOOLS` (`src/mcp.ts`) naming its API route; it holds no logic.
