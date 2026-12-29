@@ -276,15 +276,15 @@ export class Scheduler {
       if (!(err instanceof GitHubError) || err.retryAt === undefined) await this.store.recordReconcile(attempt.id, now);
       return;
     }
-    const linked = await this.store.linkedRunIds();
     const ref = attempt.request.ref.replace(/^refs\/(heads|tags)\//, "");
-    const candidates = runs.filter(
+    const inWindow = runs.filter(
       (r) =>
-        !linked.has(r.id) &&
         r.headBranch === ref &&
         r.createdAt >= attempt.createdAt - RECONCILE_SKEW_MS &&
         r.createdAt <= attempt.createdAt + RECONCILE_WINDOW_MS,
     );
+    const linked = await this.store.linkedRunIds(inWindow.map((r) => r.id));
+    const candidates = inWindow.filter((r) => !linked.has(r.id));
     const run = candidates.length === 1 ? candidates[0]! : undefined;
     const linkedRun = await this.store.recordReconcile(attempt.id, now, run && { id: run.id, url: run.url, htmlUrl: run.htmlUrl });
     this.log.info("Reconciled dispatch attempt", { attemptId: attempt.id, candidates: candidates.length, runId: linkedRun ? run!.id : null });

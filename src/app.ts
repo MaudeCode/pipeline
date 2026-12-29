@@ -1410,7 +1410,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
             throw new HttpError(status, { error: `Could not read run ${body.runId}: ${(err as Error).message}` });
           }
           await store.locked(async () => {
-            if ((await store.linkedRunIds()).has(run.id)) throw new HttpError(409, { error: `Run ${run.id} is already linked to another attempt` });
+            if (await store.isRunLinked(run.id)) throw new HttpError(409, { error: `Run ${run.id} is already linked to another attempt` });
             if (!(await store.resolveAttempt(attempt.id, now(), { runId: run.id, runUrl: run.url, htmlUrl: run.htmlUrl }))) throw changed;
           });
         } else {

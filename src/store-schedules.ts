@@ -309,9 +309,26 @@ export class SchedulesStore {
    * counts every one, including those older than the ones recorded.
    */
   async skipOccurrences(scheduleId: number, times: number[], total: number, now: number): Promise<void> {
+    if (!times.length) return;
+    const uniqueTimes = [...new Set(times)];
     await this.core.locked(async () => {
+      const inserted = new Map<number, number>();
+      // 3 parameters per row; keep batches well under SQLite's and Postgres's parameter limits.
+      const batchSize = 250;
+      for (let offset = 0; offset < uniqueTimes.length; offset += batchSize) {
+        const batch = uniqueTimes.slice(offset, offset + batchSize);
+        const rows = (await this.core.all(
+          `INSERT INTO occurrences (schedule_id, kind, scheduled_at, status, created_at)
+           VALUES ${batch.map(() => "(?, 'scheduled', ?, 'skipped', ?)").join(", ")}
+           ON CONFLICT (schedule_id, kind, scheduled_at) DO NOTHING RETURNING id, scheduled_at AS "scheduledAt"`,
+          ...batch.flatMap((t) => [scheduleId, t, now]),
+        )) as { id: number; scheduledAt: number }[];
+        for (const row of rows) inserted.set(row.scheduledAt, row.id);
+      }
+      if (!inserted.size) return;
+      this.core.changed({ resource: "attempts", id: scheduleId });
       let newest: number | null = null;
-      for (const t of times) newest = (await this.insertOccurrence(scheduleId, "scheduled", t, "skipped", now)) ?? newest;
+      for (const t of uniqueTimes) newest = inserted.get(t) ?? newest;
       if (newest === null || !this.core.onOutcome) return;
       const s = await this.getSchedule(scheduleId);
       if (s) this.core.tell({ scheduleId, schedule: s.name, repository: s.repository, workflow: s.workflow, type: "missed", occurrenceId: newest, count: total });
@@ -376,8 +393,19 @@ export class SchedulesStore {
     return (await this.core.all(`SELECT ${ATTEMPT_COLUMNS} FROM attempts a WHERE a.run_id IS NOT NULL ORDER BY a.id`)).map((r) => attempt(r));
   }
 
-  async linkedRunIds(): Promise<Set<number>> {
-    return new Set((await this.core.all("SELECT run_id FROM attempts WHERE run_id IS NOT NULL") as { run_id: number }[]).map((r) => r.run_id));
+  async linkedRunIds(candidates: number[]): Promise<Set<number>> {
+    if (!candidates.length) return new Set();
+    const unique = [...new Set(candidates)];
+    return new Set(
+      (await this.core.all(
+        `SELECT run_id FROM attempts WHERE run_id IN (SELECT CAST(value AS BIGINT) FROM ${this.core.on.entries("?")})`,
+        JSON.stringify(unique),
+      ) as { run_id: number }[]).map((r) => r.run_id),
+    );
+  }
+
+  async isRunLinked(runId: number): Promise<boolean> {
+    return (await this.core.get("SELECT 1 FROM attempts WHERE run_id = ?", runId)) !== null;
   }
 
   /** Record a reconciliation pass; with a run, the attempt becomes accepted and linked. */
@@ -460,7 +488,7 @@ export class SchedulesStore {
   /** Runs whose workflow status is still open and recent enough to poll. */
   async runsToPoll(now: number, minIntervalMs: number, maxAgeMs: number, limit: number): Promise<AttemptRow[]> {
     return (await this.core.all(`SELECT ${ATTEMPT_COLUMNS} FROM attempts a
-         WHERE a.run_id IS NOT NULL AND (a.workflow_status IS NULL OR a.workflow_status != 'completed')
+         WHERE a.run_id IS NOT NULL AND (a.workflow_status IS NULL OR a.workflow_status <> 'completed')
            AND a.created_at >= ? AND (a.workflow_checked_at IS NULL OR a.workflow_checked_at <= ?)
          ORDER BY a.workflow_checked_at IS NOT NULL, a.workflow_checked_at, a.id LIMIT ?`, now - maxAgeMs, now - minIntervalMs, limit))
       .map((r) => attempt(r));

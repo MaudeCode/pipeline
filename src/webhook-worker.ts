@@ -93,9 +93,20 @@ export function createWebhookWorker({
 
   /** Anything may have changed in a repository. */
   async function markEverything(repository: string): Promise<void> {
-    const changes = SAVED_KINDS.map((resource) => ({ resource, repository }));
-    await markChanged(repository, changes);
-    scheduleReread(repository, changes);
+    await markEverythingMany([repository]);
+  }
+
+  /** Anything may have changed across many repositories, marked in one transaction. */
+  async function markEverythingMany(repositories: string[]): Promise<void> {
+    if (!repositories.length) return;
+    const kinds = [...SAVED_KINDS];
+    for (const repository of repositories) {
+      for (const kind of kinds) detach(kind, repository);
+    }
+    await store.markSavedMany(source, kinds, repositories, now());
+    for (const repository of repositories) {
+      scheduleReread(repository, kinds.map((resource) => ({ resource, repository })));
+    }
   }
 
   /** A repository went quiet, or was heard of for long enough. */
@@ -167,7 +178,7 @@ export function createWebhookWorker({
       failing.delete(key);
       return store.unmark(repository);
     }
-    const marked = leads ? (await store.markedAnswers(source)).filter((m) => repositoryKey(m.repository) === key) : [];
+    const marked = leads ? await store.markedAnswersFor(source, repository) : [];
     const results = await Promise.allSettled(marked.map((m) => answerAbout(m.kind, m.repository)));
     const failed = marked.filter((_, i) => results[i]!.status === "rejected").map((m): string => m.kind);
     if (failed.length) failing.set(key, failing.has(key) ? now() + MINUTE_MS : now());
@@ -237,7 +248,7 @@ export function createWebhookWorker({
     }
     // Turned off or given a new secret meanwhile, it is a webhook this says nothing of. After a pause another copy may have looked.
     if ((await store.getWebhook())?.secret !== secret || !(await store.leads())) return;
-    for (const repository of missed ?? (await store.knownRepositories(source))) await markEverything(repository);
+    await markEverythingMany(missed ?? (await store.knownRepositories(source)));
     await store.recordCatchUp(secret, found);
     if (found.failed) log.info("Found failed webhook deliveries", { failed: found.failed, repositories: missed });
   }
