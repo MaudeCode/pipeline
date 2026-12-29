@@ -5,6 +5,7 @@
 export async function trackReads(page) {
   await page.addInitScript(() => {
     window.pendingReads = 0;
+    window.readConcurrency = {};
     // A body reader resolves before the app can start dependent reads or arm
     // its next poll. Let those promise continuations run, even on a paused clock.
     const { port1, port2 } = new MessageChannel();
@@ -12,13 +13,23 @@ export async function trackReads(page) {
     window.fetch = new Proxy(window.fetch, {
       async apply(target, receiver, args) {
         const init = args[1];
-        if (init?.method !== "GET" || !/^\/api\/(?:release-repositories|releases|runs)(?:[/?]|$)/.test(String(args[0]))) {
+        const rawUrl = String(args[0]);
+        if (init?.method !== "GET" || !/^\/api\/(?:release-repositories|releases|runs)(?:[/?]|$)/.test(rawUrl)) {
           return Reflect.apply(target, receiver, args);
         }
+        const pathname = rawUrl.split("?")[0] ?? rawUrl;
+        const stats = (window.readConcurrency[pathname] ??= { active: 0, max: 0 });
         window.pendingReads++;
+        stats.active++;
+        if (stats.active > stats.max) stats.max = stats.active;
         let done = false;
         const finish = () => {
-          if (!done) port2.postMessage(null);
+          if (!done) {
+            // Decrement synchronous concurrency immediately on abort or response end
+            // so a worker starting the next queued request is never double-counted.
+            stats.active--;
+            port2.postMessage(null);
+          }
           done = true;
           init.signal?.removeEventListener("abort", finish);
         };
@@ -46,4 +57,10 @@ export async function trackReads(page) {
 /** @param {import("playwright-core").Page} page */
 export async function readsFinished(page) {
   await page.waitForFunction(() => window.pendingReads === 0);
+}
+
+/** Peak synchronous in-flight GET concurrency recorded by `trackReads` for `pathname`.
+ * @param {import("playwright-core").Page} page @param {string} pathname */
+export function maxConcurrentReads(page, pathname) {
+  return page.evaluate((path) => window.readConcurrency[path]?.max ?? 0, pathname);
 }

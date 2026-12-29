@@ -16,6 +16,7 @@ type RailState = {
 
 interface Window {
   pendingReads: number;
+  readConcurrency: Record<string, { active: number; max: number }>;
   listReads: number;
   releaseWrites: number;
   refreshing: boolean;

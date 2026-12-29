@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { holdRoute, installPausedClock, required, setVisibility, waitForEvents } from "./browser-helpers.mjs";
-import { readsFinished, trackReads } from "./browser-reads.mjs";
+import { maxConcurrentReads, readsFinished, trackReads } from "./browser-reads.mjs";
 import { deliver } from "./harness";
 
 /** @param {import("./browser-helpers.mjs").Demo} demo */
@@ -14,6 +14,7 @@ export async function checkReleaseFlows({ engine, origin, out, context, page, h,
     try {
       await fanout.setViewportSize({ width: 1440, height: 900 });
       await fanout.addInitScript(() => localStorage.removeItem("releases.views"));
+      await trackReads(fanout);
       await fanout.route("**/api/events*", () => {});
       let inventoryReads = 0;
       fanout.on("request", (req) => {
@@ -21,8 +22,6 @@ export async function checkReleaseFlows({ engine, origin, out, context, page, h,
       });
       /** @type {string[]} */
       const order = [];
-      let inFlight = 0;
-      let maxInFlight = 0;
       /** @type {Map<string, { route: import("playwright-core").Route, release: () => Promise<void> }>} */
       const held = new Map();
       /** @type {(() => void)[]} */
@@ -31,21 +30,22 @@ export async function checkReleaseFlows({ engine, origin, out, context, page, h,
       const waitUntil = async (/** @type {() => boolean} */ pred) => {
         while (!pred()) await new Promise((resolve) => waiters.push(() => resolve(undefined)));
       };
+      fanout.on("requestfailed", (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === "/api/releases") {
+          const repo = url.searchParams.get("repository") ?? "";
+          if (held.delete(repo)) notify();
+        }
+      });
       await fanout.route("**/api/releases?*", (route) => {
         const repo = new URL(route.request().url()).searchParams.get("repository") ?? "";
         order.push(repo);
-        inFlight++;
-        if (inFlight > maxInFlight) maxInFlight = inFlight;
         let done = false;
-        const finish = () => {
+        const release = async () => {
           if (done) return;
           done = true;
-          inFlight--;
           held.delete(repo);
           notify();
-        };
-        const release = async () => {
-          finish();
           await route.continue().catch(() => {});
         };
         held.set(repo, { route, release });
@@ -55,17 +55,17 @@ export async function checkReleaseFlows({ engine, origin, out, context, page, h,
       await waitUntil(() => held.has("example-org/mobile"));
       assert.equal(inventoryReads, 0, `${engine}: initial mount must not redundantly fetch GET /api/release-repositories`);
       assert.equal(order[0], "example-org/mobile", `${engine}: selected repository must be requested first`);
-      assert.equal(inFlight, 1, `${engine}: selected repository loads before background fan-out`);
+      assert.equal(await maxConcurrentReads(fanout, "/api/releases"), 1, `${engine}: selected repository loads before background fan-out`);
       await required(held.get("example-org/mobile")).release();
       // 6 background demo repositories remain; at most 4 may be in flight at once.
-      await waitUntil(() => inFlight === 4);
-      assert.equal(maxInFlight, 4, `${engine}: background GET /api/releases fan-out must be bounded to 4`);
+      await waitUntil(() => held.size === 4);
+      assert.equal(await maxConcurrentReads(fanout, "/api/releases"), 4, `${engine}: background GET /api/releases fan-out must be bounded to 4`);
       // Make sure the victim is one of the active in-flight requests, then remove it and verify abort.
       while (!held.has(victim)) {
         const other = [...held.keys()].find((r) => r !== victim);
         if (!other) break;
         await required(held.get(other)).release();
-        await waitUntil(() => held.has(victim) || inFlight === 0);
+        await waitUntil(() => held.has(victim) || held.size === 0);
       }
       assert(held.has(victim), `${engine}: expected ${victim} in flight before removal`);
       const aborted = fanout.waitForEvent("requestfailed", (req) => {
@@ -77,9 +77,13 @@ export async function checkReleaseFlows({ engine, origin, out, context, page, h,
       await fanout.locator("#ask-submit", { hasText: "Remove" }).click();
       removed = true;
       await aborted;
-      assert(maxInFlight <= 4, `${engine}: concurrent GET /api/releases must stay <= 4 (saw ${maxInFlight})`);
-      for (const entry of [...held.values()]) await entry.release();
+      while (held.size > 0) {
+        for (const entry of [...held.values()]) await entry.release();
+      }
       await fanout.unroute("**/api/releases?*");
+      await readsFinished(fanout);
+      const peak = await maxConcurrentReads(fanout, "/api/releases");
+      assert(peak <= 4, `${engine}: concurrent GET /api/releases must stay <= 4 (saw ${peak})`);
     } finally {
       await fanout.close();
       if (removed) await h.call("POST", "/api/release-repositories", { repository: victim });
