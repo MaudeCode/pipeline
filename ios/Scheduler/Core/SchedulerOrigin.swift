@@ -33,4 +33,20 @@ enum SchedulerOrigin {
     static func normalizedPath(of url: URL) -> String {
         url.path.isEmpty ? "/" : url.path
     }
+
+    static func nativeLoginURL(origin: URL, challenge: String) -> URL? {
+        guard !challenge.isEmpty,
+              var components = URLComponents(url: origin, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else {
+            return nil
+        }
+        components.user = nil
+        components.password = nil
+        components.path = "/auth/oidc/login"
+        components.queryItems = [URLQueryItem(name: "native_challenge", value: challenge)]
+        components.fragment = nil
+        return components.url
+    }
 }

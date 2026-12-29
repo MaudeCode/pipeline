@@ -7,17 +7,26 @@ import WebKit
 final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
     // Keep in sync with DUO_CALLBACK_SCHEME in src/oidc.ts.
     private static let callbackScheme = "house.thezoo.githubscheduler"
+    typealias SignInSession = @MainActor (URL) async throws -> URL
 
+    private let signInSession: SignInSession?
     private var signInTask: Task<Void, Never>?
     private var authentication: ASWebAuthenticationSession?
     private weak var presenter: UIViewController?
+
+    var isSigningIn: Bool { signInTask != nil }
+
+    init(signInSession: SignInSession? = nil) {
+        self.signInSession = signInSession
+        super.init()
+    }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         presenter?.view.window ?? ASPresentationAnchor()
     }
 
     func startSignIn(
-        _ login: URL,
+        origin: URL,
         in web: WKWebView,
         presenter: UIViewController,
         isScheduler: @escaping @MainActor (URL?) -> Bool
@@ -36,8 +45,10 @@ final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                 try Task.checkCancellation()
                 let verifier = Self.base64URL(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
                 let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
-                let start = login.appending(queryItems: [URLQueryItem(name: "native_challenge", value: challenge)])
-                let callback = try await self.systemSignIn(start)
+                guard let start = SchedulerOrigin.nativeLoginURL(origin: origin, challenge: challenge) else {
+                    throw SignInError.presentation
+                }
+                let callback = try await (self.signInSession ?? self.systemSignIn)(start)
                 try Task.checkCancellation()
                 guard let fields = URLComponents(url: callback, resolvingAgainstBaseURL: false),
                       fields.scheme == Self.callbackScheme, fields.host == "sign-in", fields.path.isEmpty,
