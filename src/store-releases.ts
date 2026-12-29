@@ -164,6 +164,15 @@ export class ReleasesStore {
     await this.core.run("UPDATE page_snapshots SET marked_at = 0 WHERE repository = ?", repository);
   }
 
+  /** Remove saved answers for repositories the App is no longer installed on. */
+  async pruneSnapshots(source: string, installed: string[]): Promise<void> {
+    await this.core.run(
+      `DELETE FROM page_snapshots WHERE source = ? AND repository <> '' AND LOWER(repository) NOT IN (SELECT LOWER(value) FROM ${this.core.on.entries("?")})`,
+      source,
+      JSON.stringify(installed),
+    );
+  }
+
   /** A saved answer that may stand for reading GitHub: nothing marked it since, and it is young enough, `idleMs` with nothing in it running. */
   async currentAnswer(source: string, kind: SavedKind, repository: string, now: number, idleMs: number): Promise<unknown> {
     const row = await this.core.get(`SELECT answer, checked_at AS "checkedAt", active FROM page_snapshots WHERE kind = ? AND repository = ? AND source = ? AND checked_at > marked_at`, kind, repository, source) as { answer: string; checkedAt: number; active: number } | null;

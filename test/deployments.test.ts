@@ -162,16 +162,21 @@ test("only a commit CI passed on the default branch can be promoted, and the ref
     expect(await refusal(promote())).toEqual([409, reason]);
   };
   await blocked("missing", "CI has not run on it");
-  // A fork's pull request from its own "main" passes with a workflow of its making.
-  Object.assign(h.fake.ranCi(repository, sha), { event: "pull_request" });
-  await blocked("missing", "CI has not run on it");
+  // Non-allowlisted events (fork pull requests, pull_request_target, merge_group, repository_dispatch) never satisfy CI.
+  for (const event of ["pull_request", "pull_request_target", "merge_group", "repository_dispatch"]) {
+    Object.assign(h.fake.ranCi(repository, sha), { event });
+    await blocked("missing", "CI has not run on it");
+  }
   const failed = h.fake.ranCi(repository, sha, "failure");
   await blocked("failed", "its CI did not pass");
   Object.assign(failed, { status: "in_progress", conclusion: null });
   await blocked("running", "its CI is still running");
   expect(h.fake.dispatchRequests).toEqual([]);
   h.fake.completeRun(failed.id);
-  expect(await view()).toMatchObject({ canPromote: true, promoteBlocked: null });
+  for (const event of ["push", "workflow_dispatch", "schedule"]) {
+    Object.assign(failed, { event });
+    expect(await view()).toMatchObject({ canPromote: true, promoteBlocked: null });
+  }
   expect((await promote()).body.deployment.sha).toBe(sha);
 });
 

@@ -134,13 +134,16 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
     return null;
   }
 
+  /** Explicit default-branch CI triggers accepted by the production promotion gate. */
+  const CI_EVENTS = new Set(["push", "workflow_dispatch", "schedule"]);
+
   /** Why CI keeps a commit from production: it needs a successful run on the default branch, as the promotion workflow checks too. Null when it has one. */
   async function ciBlock(repository: string, sha: string, branch: string) {
-    // A pull request from a fork's own "main" runs on "main" as well.
+    // Only explicit default-branch triggers count: fork pull requests, pull_request_target and merge_group can also report "main".
     const runs = (await fromGitHub("the commit's CI", () => github.listRuns(repository, { workflow: WORKFLOWS.ci, branch, sha, limit: 100 }).catch((err) => {
       if (err instanceof GitHubError && err.status === 404) return []; // no such workflow
       throw err;
-    }))).filter((r) => r.event !== "pull_request");
+    }))).filter((r) => CI_EVENTS.has(r.event));
     if (runs.some((r) => r.conclusion === "success")) return null;
     const [ci, why] = runs.some((r) => r.status !== "completed") ? (["running", "its CI is still running"] as const) : runs.length ? (["failed", "its CI did not pass"] as const) : (["missing", "CI has not run on it"] as const);
     return { ci, reason: `${sha.slice(0, 7)} can't be promoted: ${why}` };

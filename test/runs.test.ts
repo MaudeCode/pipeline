@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { seedDemo } from "../src/demo";
-import { MINUTE, REPOS, harness, type Harness } from "./harness";
+import { MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -210,4 +210,51 @@ test("the demo's history still opens its runs after a restart, when the fake Git
   const [schedule] = (await h.call("GET", "/api/schedules")).body.schedules;
   const triggered = await h.call("POST", `/api/schedules/${schedule.id}/trigger`);
   expect(before.map(([, id]) => id)).not.toContain(triggered.body.occurrence.latestAttempt.run.id);
+});
+
+test("uninstalling a repository returns 404 immediately instead of serving cached snapshots and prunes them", async () => {
+  h = await harness();
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+  for (const repository of REPOS) {
+    expect((await h.call("POST", "/api/release-repositories", { repository })).status).toBe(201);
+    h.fake.addRun({ repository, workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.t });
+  }
+  const issue = async (name: string, repositories: string[] | null) => {
+    const res = await h.call("POST", "/api/tokens", { name, permissions: { runs: true, release: true }, repositories });
+    return { authorization: `Bearer ${res.body.secret}` };
+  };
+  const wildcard = await issue("all-repos", null);
+  const explicit = await issue("listed-repos", [REPOS[0], REPOS[1]]);
+
+  // Populate cached runs and release snapshots for both repositories.
+  for (const repository of REPOS) {
+    expect((await h.call("GET", `/api/runs?repository=${repository}`)).status).toBe(200);
+    expect((await h.call("GET", `/api/releases?repository=${repository}`)).status).toBe(200);
+  }
+  const snapshots = async () =>
+    (await h.sql("SELECT kind, repository FROM page_snapshots WHERE repository <> '' ORDER BY repository, kind")) as { kind: string; repository: string }[];
+  expect(await snapshots()).toEqual([
+    { kind: "release", repository: REPOS[0] },
+    { kind: "runs", repository: REPOS[0] },
+    { kind: "release", repository: REPOS[1] },
+    { kind: "runs", repository: REPOS[1] },
+  ]);
+
+  h.fake.uninstall(REPOS[0]);
+  expect((await deliver(h, secret, "installation_repositories", { action: "removed" })).status).toBe(204);
+
+  // Immediately within the snapshot TTL, operator and both token scopes receive 404 for the removed repository.
+  for (const [label, headers] of [["operator", undefined], ["wildcard", wildcard], ["explicit", explicit]] as const) {
+    for (const path of [`/api/runs?repository=${REPOS[0]}`, `/api/releases?repository=${REPOS[0]}`]) {
+      const res = await h.call("GET", path, undefined, headers);
+      expect([label, path, res.status]).toEqual([label, path, 404]);
+    }
+  }
+  // Stale snapshots for the removed repository are pruned while installed repositories remain cached and readable.
+  expect(await snapshots()).toEqual([
+    { kind: "release", repository: REPOS[1] },
+    { kind: "runs", repository: REPOS[1] },
+  ]);
+  expect((await h.call("GET", `/api/runs?repository=${REPOS[1]}`, undefined, wildcard)).status).toBe(200);
+  expect((await h.call("GET", `/api/releases?repository=${REPOS[1]}`, undefined, explicit)).status).toBe(200);
 });

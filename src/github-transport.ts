@@ -57,6 +57,8 @@ export type GitHubOptions = {
   onWrite(repository: string): Promise<void>;
   /** Hears that GitHub refuses an installation's requests, or with 0 those of the App itself, until `endsAt`. */
   onLimit(installation: number, endsAt: number): Promise<void>;
+  /** Hears the complete list of installed repositories whenever it is refreshed. */
+  onInstalled?(repositories: string[]): Promise<void>;
   timeoutMs: number;
   deadline?: (ms: number) => AbortSignal;
   now: () => number;
@@ -447,8 +449,11 @@ export class GitHubTransport {
   private refreshInstalled(): Promise<InstalledList> {
     if (this.loading) return this.loading;
     const loading = this.loadInstalled()
-      .then((list) => {
-        if (this.loading === loading) this.installed = list;
+      .then(async (list) => {
+        if (this.loading === loading) {
+          if (!list.unlisted) await this.opts.onInstalled?.([...list.repositories.values()].map((r) => r.fullName));
+          if (this.loading === loading) this.installed = list;
+        }
         return list;
       })
       .finally(() => {

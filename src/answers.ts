@@ -1,7 +1,7 @@
 import type { Principal } from "./auth";
 import { DatabaseUnavailable } from "./database";
 import type { GitHubClient } from "./github";
-import { authorize, createFromGitHub, HttpError, inRepositories, type Action } from "./http";
+import { createFromGitHub, HttpError, type Action } from "./http";
 import type { Logger } from "./log";
 import { runView } from "./projection";
 import { IDLE_ANSWER_MS, WEBHOOK_ANSWER_MS, type SavedKind, type Store } from "./store";
@@ -112,12 +112,9 @@ export function createAnswers({
 
   /** The answer a route gives about the repository its query names, to a caller with the permission for it. */
   async function answerFor(principal: Principal, kind: SavedKind, action: Action, url: URL): Promise<Answer> {
-    authorize(principal, action);
+    const installed = await repositoryFor(principal, action, url);
     const fresh = asksFresh(url);
-    const name = url.searchParams.get("repository")?.trim() ?? "";
-    // A current answer was read a moment ago, so the App is installed there, and GitHub need not be asked that either.
-    const saved = !fresh && (principal.kind === "operator" || inRepositories(principal.token, name)) ? await currentAnswer(kind, name) : null;
-    return saved ?? answerAbout(kind, await repositoryFor(principal, action, url), fresh);
+    return (!fresh && (await currentAnswer(kind, installed))) || answerAbout(kind, installed, fresh);
   }
 
   async function readRuns(repository: string, checkedAt: string) {

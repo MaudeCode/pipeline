@@ -255,6 +255,51 @@ describe("repository limits", () => {
     expect((await h.call("POST", `/api/attempts/${moved.attemptId}/resolve`, { outcome: "not_dispatched" })).status).toBe(200);
   });
 
+  test("historical attempts from outside a token's repositories are hidden after a schedule moves repositories", async () => {
+    h = await harness();
+    const t = await issue({ read: "all", edit: "all", pause: "all" }, [REPOS[1]]);
+    // Occurrence 1: dispatched solely to REPOS[0].
+    const moved = await target(undefined, { repository: REPOS[0] });
+    // Occurrence 2: first attempt rate-limited on REPOS[0], then schedule moves to REPOS[1] and retries there.
+    h.fake.faults.dispatch.push({ kind: "status", status: 429, headers: { "retry-after": "60" } });
+    const retried = await h.call("POST", `/api/schedules/${moved.scheduleId}/trigger`);
+    expect(retried.status).toBe(201);
+    expect((await h.call("PUT", `/api/schedules/${moved.scheduleId}`, { ...FIELDS, repository: REPOS[1] })).status).toBe(200);
+
+    // Before any attempt on REPOS[1], both occurrences only have REPOS[0] attempts and must not leak to the token.
+    const listBefore = await t.send("GET", "/api/schedules");
+    expect(listBefore.status).toBe(200);
+    expect(listBefore.body.schedules).toHaveLength(1);
+    expect(listBefore.body.schedules[0].lastOccurrence).toBeNull();
+    const detailBefore = await t.send("GET", `/api/schedules/${moved.scheduleId}`);
+    expect(detailBefore.status).toBe(200);
+    expect(detailBefore.body.schedule.lastOccurrence).toBeNull();
+    expect(detailBefore.body.occurrences).toEqual([]);
+    expect((await t.send("GET", "/api/occurrences")).body.occurrences).toEqual([]);
+    // Operator reads still see the full REPOS[0] history.
+    expect((await h.call("GET", `/api/schedules/${moved.scheduleId}`)).body.occurrences).toHaveLength(2);
+    expect((await h.call("GET", "/api/occurrences")).body.occurrences).toHaveLength(2);
+
+    // Advance clock so occurrence 2 retries on REPOS[1].
+    h.clock.advance(MINUTE);
+    await h.tick();
+
+    // Token sees occurrence 2 with only its REPOS[1] attempt, and still does not see occurrence 1.
+    const listAfter = await t.send("GET", "/api/schedules");
+    expect(listAfter.body.schedules[0].lastOccurrence.attempts.map((a: { request: { repository: string } }) => a.request.repository)).toEqual([REPOS[1]]);
+    const detailAfter = await t.send("GET", `/api/schedules/${moved.scheduleId}`);
+    expect(detailAfter.body.occurrences).toHaveLength(1);
+    expect(detailAfter.body.occurrences[0].attempts.map((a: { request: { repository: string } }) => a.request.repository)).toEqual([REPOS[1]]);
+    expect(detailAfter.body.schedule.lastOccurrence.attempts.map((a: { request: { repository: string } }) => a.request.repository)).toEqual([REPOS[1]]);
+    const occAfter = await t.send("GET", "/api/occurrences");
+    expect(occAfter.body.occurrences).toHaveLength(1);
+    expect(occAfter.body.occurrences[0].attempts.map((a: { request: { repository: string } }) => a.request.repository)).toEqual([REPOS[1]]);
+    // Operator still sees both occurrences and both attempts on occurrence 2.
+    const opDetail = await h.call("GET", `/api/schedules/${moved.scheduleId}`);
+    expect(opDetail.body.occurrences).toHaveLength(2);
+    expect(opDetail.body.occurrences[0].attempts.map((a: { request: { repository: string } }) => a.request.repository)).toEqual([REPOS[0], REPOS[1]]);
+  });
+
   test("a token with every permission and no list does everything the operator can, except managing tokens", async () => {
     h = await harness();
     const t = await issue(EVERYTHING);

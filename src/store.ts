@@ -454,6 +454,10 @@ export class Store {
     return this.releases.unmark(repository);
   }
 
+  pruneSnapshots(source: string, installed: string[]): Promise<void> {
+    return this.releases.pruneSnapshots(source, installed);
+  }
+
   currentAnswer(source: string, kind: SavedKind, repository: string, now: number, idleMs: number): Promise<unknown> {
     return this.releases.currentAnswer(source, kind, repository, now, idleMs);
   }
