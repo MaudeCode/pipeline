@@ -197,12 +197,14 @@ export function button(label, icon, action, className = "") {
   b.append(icon ? svgIcon(icon) : label);
   b.addEventListener("click", async () => {
     b.disabled = true;
+    b.setAttribute("aria-busy", "true");
     try {
       await action();
     } catch (err) {
       notify(/** @type {Error} */ (err).message, true);
     } finally {
       b.disabled = false;
+      b.removeAttribute("aria-busy");
     }
   });
   return b;

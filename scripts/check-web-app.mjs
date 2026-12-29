@@ -66,7 +66,7 @@ async function check(engine, browser, group, run) {
     const idp = await FakeOidc.start();
     provider = idp;
     const h = await harness({ realTime: run !== releases, start: new Date().toISOString(), demo: true, env: {
-      DISPATCH_TIMEOUT_SECONDS: "10",
+      DISPATCH_TIMEOUT_SECONDS: "10", PIPELINE_VERSION: "2.8.0",
       OIDC_ISSUER_URL: idp.issuer, OIDC_CLIENT_ID: idp.clientId, OIDC_CLIENT_SECRET: idp.clientSecret,
       PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "admins",
     } });
@@ -551,7 +551,7 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
   await page.setViewportSize({ width, height });
   for (const path of paths) {
     await page.goto(origin + path);
-    for (const sub of await links(".subnav a")) if (!paths.includes(sub)) paths.push(sub);
+    for (const sub of await links(".subnav > a")) if (!paths.includes(sub)) paths.push(sub);
     const label = page.locator('nav [aria-current="page"] span');
     assert(await label.isVisible(), `${engine} ${width} ${path}: current page must have a visible label`);
     const geometry = await page.evaluate(() => {
@@ -639,6 +639,7 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
       await page.keyboard.press("Escape");
       // The filter is in the URL and shown as a chip; removing the chip removes the filter.
       assert.equal(new URL(page.url()).searchParams.get("repository"), "example-org/api", `${engine} ${width}: the filter is in the URL`);
+      assert((await box(page.locator(".filter-chips .chip", { hasText: "api" }))).height >= 44, `${engine} ${width}: removable filter chip must be at least 44 px tall`);
       await page.locator(".filter-chips .chip", { hasText: "api" }).click();
       await page.locator("#run-list a", { hasText: "example-org/web" }).first().waitFor();
       assert.equal(await page.locator(".filter-chips .chip").count(), 0, `${engine} ${width}: removing its chip removes the filter`);
@@ -681,8 +682,10 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
       continue;
     }
     if (path === "/history") {
+      assert((await box(page.locator(".page-head .waiting"))).height >= 44, `${engine} ${width}: review badge button must be at least 44 px tall`);
+      assert((await box(page.locator("#history .timeline .who .sub").first())).height >= 44, `${engine} ${width}: timeline reason target must be at least 44 px tall`);
       // A dispatch is two lines, its reason cut short; only one waiting for review is taller, by its actions on a phone.
-      const tall = await page.locator("#history .timeline li").evaluateAll(rows => rows.filter(li => li.getBoundingClientRect().height > 64 && !li.querySelector(".row-action-group button")).length);
+      const tall = await page.locator("#history .timeline li").evaluateAll(rows => rows.filter(li => li.getBoundingClientRect().height > 84 && !li.querySelector(".row-action-group button")).length);
       assert.equal(tall, 0, `${engine} ${width}: a dispatch's row is taller than two lines`);
       // The count of dispatches waiting for review is the way to them.
       const every = await page.locator("#history .timeline li").count();
@@ -733,6 +736,7 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
       const bump = suggested.split(" ")[0]?.toLowerCase();
       assert.equal(await page.locator("#cut-button").textContent(), `Cut ${await page.locator(`code[data-tag="${bump}"]`).textContent()}`, `${engine} ${width}: the suggested bump is the default`);
       await page.locator("#f-tag").fill("v1.5.0-rc.1");
+      assert(await page.locator("#f-tag").evaluate(el => parseFloat(getComputedStyle(el).fontSize)) >= 16, `${engine} ${width}: #f-tag must be at least 16 px on touch`);
       assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.5.0-rc.1", `${engine} ${width}: typing a version chooses Custom`);
       const cutButton = await box(page.locator("#cut-button"));
       assert(cutButton.x + cutButton.width <= width, `${engine} ${width}: cut button off screen`);
@@ -856,6 +860,26 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
       assert.equal(await page.locator("#w-hero .sub a").getAttribute("href"), "/runs?repository=example-org%2Fweb", `${engine} ${width}: the last delivery links its repository`);
       assert.equal(await page.locator("#w-facts .copy-field button").count(), 2, `${engine} ${width}: the URL and the secret can be copied`);
       assert(await page.locator("#w-facts .copy-field").evaluateAll(fields => fields.every(f => f.getBoundingClientRect().right <= innerWidth)), `${engine} ${width}: a copy field runs off the screen`);
+      assert(await page.locator("#w-facts .copy-field input").evaluateAll(inputs => inputs.every(el => parseFloat(getComputedStyle(el).fontSize) >= 16)), `${engine} ${width}: copy-field mono inputs must be at least 16 px on touch`);
+      const subnav = await box(page.locator(".page > .subnav"));
+      const pageBox = await box(page.locator(".page"));
+      assert(Math.abs(subnav.x - pageBox.x) <= 1 && Math.abs((subnav.x + subnav.width) - (pageBox.x + pageBox.width)) <= 1, `${engine} ${width}: .page > .subnav must align edge-to-edge with .page`);
+      if (tabBar) assert((await box(page.locator(".subnav-session a"))).height >= 44, `${engine} ${width}: .subnav-session a must be at least 44 px tall`);
+      if (width === 382) {
+        const clearsHead = await page.evaluate(async () => {
+          const script = document.querySelector('script[type="module"]');
+          if (!(script instanceof HTMLScriptElement)) throw new Error("Missing page module");
+          const { notify } = await import(new URL("./ui/notify.js", script.src).href);
+          notify("Saved", false);
+          notify("Reconnecting…", false, async () => {});
+          const head = document.querySelector(".page-head")?.getBoundingClientRect();
+          const live = document.querySelector("#live-status")?.getBoundingClientRect();
+          notify("", false, async () => {});
+          notify("");
+          return Boolean(head && live && live.top >= head.bottom - 1);
+        });
+        assert(clearsHead, `${engine} ${width}: #live-status must clear .page-head below .subnav on Settings pages`);
+      }
       // Each event's state as GitHub gives it: missing ones say what is late and link to where they are turned on; no answer is no warning.
       const events = page.locator("#w-events");
       const all = h.fake.appEvents;
@@ -962,6 +986,17 @@ async function layout({ engine, origin, context, page, h, atRest }, [width, heig
     assert(footer.y >= 0 && footer.y + footer.height <= height, `${engine} ${width} ${path}: editor footer outside viewport`);
     assert(await page.locator("#editor .dialog-body").evaluate(el => el.clientHeight > 0), "Editor body must remain scrollable");
     assert(await page.locator("#editor .dialog-body").evaluate(el => el.scrollWidth <= el.clientWidth), "Editor fields must fit without horizontal scrolling");
+    if (path === "/") {
+      for (const selector of ["#f-cron", "#f-inputs"]) {
+        assert(await page.locator(selector).evaluate(el => parseFloat(getComputedStyle(el).fontSize)) >= 16, `${engine} ${width}: ${selector} must be at least 16 px on touch`);
+      }
+    } else if (path === "/tokens") {
+      await page.locator('input[name="scope"][value="selected"]').check();
+      await page.locator("#repository-list summary").first().waitFor();
+      assert((await box(page.locator("#repository-list summary").first())).height >= 44, `${engine} ${width}: .repository-list summary must be at least 44 px tall`);
+      assert(await page.locator("#secret-value").evaluate(el => parseFloat(getComputedStyle(el).fontSize)) >= 16, `${engine} ${width}: #secret-value must be at least 16 px on touch`);
+      await page.locator('input[name="scope"][value="all"]').check();
+    }
     if (width === 594) await page.screenshot({ path: `${out}/${engine}-landscape-${path === "/" ? "schedule" : "token"}-editor.png` });
     await page.locator("#editor .dialog-head button").first().click();
   }
@@ -987,6 +1022,13 @@ async function recovery({ engine, origin, context, page, h, idp, schedule, night
   await page.locator("#release-list a").first().waitFor();
   assert((await page.locator("#release-list a").count()) > 1 && (await page.locator(".bone").count()) > 3, `${engine}: the first visit lists the repositories with placeholders for what GitHub has yet to say`);
   assert(await page.locator("#cut-button").isDisabled(), `${engine}: nothing is cut before GitHub has answered`);
+  assert.equal(await page.locator("#cut-button").evaluate(el => getComputedStyle(el).cursor), "not-allowed", `${engine}: disabled button uses not-allowed cursor`);
+  assert.equal(await page.locator("#cut-button").evaluate(el => {
+    el.setAttribute("aria-busy", "true");
+    const cursor = getComputedStyle(el).cursor;
+    el.removeAttribute("aria-busy");
+    return cursor;
+  }), "progress", `${engine}: busy button uses progress cursor`);
   await page.screenshot({ path: `${out}/${engine}-slow-releases-first-visit.png` });
   await page.locator("#d-runs a").first().waitFor();
   await page.waitForFunction(() => !document.querySelector(".bone"), null, { timeout: 15_000 }).catch(() => assert.fail(`${engine}: placeholders go once everything has arrived`));

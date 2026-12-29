@@ -138,6 +138,26 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     page.on("request", record);
     assert.equal(await drag("#detail", 120), false, "sideways movement");
     assert.equal(await drag("#detail", 0, 5), false, "tap");
+    // Slide view transitions must not apply in two-pane Duo (701-900 px), only when single-pane is active.
+    await page.waitForFunction(() => !document.documentElement.dataset.nav && document.getAnimations().every(a => a.effect?.getComputedTiming().iterations === Infinity));
+    for (const [width, expectSlide] of /** @type {const} */ ([[800, false], [382, true]])) {
+      await page.setViewportSize({ width, height: 585 });
+      const slides = await page.evaluate(async () => {
+        if (!document.startViewTransition) return null;
+        document.documentElement.dataset.nav = "forward";
+        try {
+          const vt = document.startViewTransition(() => {});
+          await vt.ready;
+          const name = getComputedStyle(document.documentElement, "::view-transition-new(root)").animationName;
+          vt.skipTransition();
+          await vt.finished.catch(() => {});
+          return name;
+        } finally {
+          delete document.documentElement.dataset.nav;
+        }
+      });
+      if (slides !== null) assert.equal(slides.includes("slide-in"), expectSlide, `${engine} Duo ${width}px slide transition should be ${expectSlide} (got ${slides})`);
+    }
     for (const [width, height] of sizes) {
       await page.setViewportSize({ width, height });
       await page.locator(".detail-title h2").first().waitFor();

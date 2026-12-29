@@ -82,11 +82,11 @@ Defined on `:root`, redefined under `prefers-color-scheme: dark`.
 | `--bg-hover` `--bg-selected` `--bg-field` | 5 %, 8 %, 3 % of `--fg` | 6 %, 10 %, 4 % | under the pointer or a finger; the current page and the chosen row; inside an input or a default button |
 | `--fg` | `#1b1c1f` | `#f7f8f8` | text |
 | `--fg-muted` | `#686c74` | `#8a8f98` | secondary text, labels, icons, nav |
-| `--fg-faint` | `#9a9da4` | `#62666d` | counts, placeholders, values that are off |
+| `--fg-faint` | `#6c7078` | `#7c818a` | counts, placeholders, values that are off |
 | `--line` | `#ececef` | `#1c1d20` | separators |
 | `--line-strong` | `#dcdde2` | `#2a2c31` | input, button and dialog borders |
 | `--accent` | `#5e6ad2` | `#5e6ad2` | filled primary button, focus ring |
-| `--accent-hover` | `#4f5ac4` | `#6c78e0` | filled primary button on hover |
+| `--accent-hover` | `#4f5ac4` | `#4f5ac4` | filled primary button on hover |
 | `--accent-text` | `#4f5bd5` | `#8b95f0` | the accent as text or an icon: links, the tinted "+" |
 | `--accent-fg` | `#ffffff` | `#ffffff` | text on accent |
 | `--accent-soft` | 14 % accent | 22 % accent | the tinted primary icon button, an icon button whose setting is on, the chosen version |
@@ -95,7 +95,8 @@ Defined on `:root`, redefined under `prefers-color-scheme: dark`.
 | `--side` | 224 px | same | expanded sidebar width |
 | `--rail` | 64 px | same | folded sidebar width |
 | `--list` | 300 px | same | initial list pane width |
-| `--ok` `--pending` `--warn` `--error` `--neutral` | green, amber, orange, red, grey | brighter versions | status only |
+| `--ok` `--pending` `--warn` `--error` `--neutral` | `#126636`, `#785500`, `#914500`, `#a82323`, `#595d64` | `#4cb782`, `#f2c94c`, `#f2994a`, `#f26b6b`, `#9499a2` | status only |
+| `--error-fill` `--error-fill-hover` `--error-fg` | `#c42b2b`, `#a62222`, `#ffffff` | `#c93030`, `#b02626`, `#ffffff` | filled danger button and rail/tab-bar alert count |
 
 Type: `--font` (Inter where installed, else system sans) for everything, `--mono` for cron expressions, inputs JSON and secrets. Six sizes, each a step larger where a finger does the pointing (`pointer: coarse`): `--text-xs` 11 / 12 px, `--text-sm` 12 / 13 px, `--text-md` 13 / 15 px (body), `--text-lg` 15 / 17 px (headings), `--text-xl` 20 / 22 px (a detail's name on a phone, sign-in), `--text-hero` 26 / 28 px. Numbers are tabular everywhere.
 
@@ -207,7 +208,7 @@ A plain page under Settings, one `block` per service. **App Store Connect** and 
 - `button` (default) hairline border on `--bg-field`, for secondary actions.
 - `button.quiet` borderless and muted; `button.icon` square. Every icon in a `.page-head`, a `.toolbar`, a job's line and a timeline row is quiet. `button.icon.active` is tinted: its setting is on.
 - `button.danger` red text; in a `.toolbar` it is as quiet as its neighbours and turns red under the pointer. It asks before it acts.
-- Disabled is 50 % opacity with a progress cursor while the action runs.
+- Disabled is 50 % opacity with a not-allowed cursor; `aria-busy="true"` uses a progress cursor while an async action runs.
 
 ### Forms
 `.field` wraps one label, control and its `.field-hint` or `.field-error`. `.form-columns` is two columns on wide screens, one on phones. `.form-section` has a hairline above and an `h3`. `fieldset` and `legend` group checkboxes, radios and limit fields. `label.check` is a checkbox or radio with its text. `.check-row` lays those out inline.
