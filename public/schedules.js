@@ -44,8 +44,11 @@ const editor = scheduleEditor({ onSaved: (schedule) => split.choose(schedule.id)
 /** The schedule shown in the detail pane. */
 const chosen = () => schedules.find((s) => String(s.id) === split.selected);
 /** Refresh only the mounted schedule. Full refreshes also recheck its upcoming times after suspension.
- * @type {((full: boolean) => void) | undefined} */
+ * @type {((full: boolean, read?: import("./lib/api.js").FullRead | null) => void) | undefined} */
 let reloadDetail;
+/** Full-refresh handle active synchronously while `renderSchedules()` mounts a detail pane.
+ * @type {import("./lib/api.js").FullRead | null} */
+let detailFullRead = null;
 /** Includes the first reads if rendering the list replaces the mounted detail.
  * @type {Promise<void[]> | undefined} */
 let detailReady;
@@ -132,12 +135,12 @@ function renderDetail() {
     detailReads.cancel();
     reloadDetail = undefined;
     detailReady = undefined;
-    return s ? buildDetail(s) : [el("p", schedules.length ? "Choose a schedule" : "")];
+    return s ? buildDetail(s, detailFullRead) : [el("p", schedules.length ? "Choose a schedule" : "")];
   });
 }
 
-/** @param {any} s */
-function buildDetail(s) {
+/** @param {any} s @param {import("./lib/api.js").FullRead | null} [initialRead] */
+function buildDetail(s, initialRead = null) {
   const head = detailHead(s.name, `${s.repository} · ${s.workflow} @ ${s.ref}`, ...scheduleActions(s));
   const heroEl = el("div", undefined, "hero");
   heroEl.append(
@@ -179,11 +182,12 @@ function buildDetail(s) {
   let previewRead = 0;
   let historyRead = 0;
   let validUntil = 0;
-  async function preview() {
+  /** @param {import("./lib/api.js").FullRead | null} [fullRead] */
+  async function preview(fullRead = null) {
     const version = ++previewRead;
     validUntil = Infinity;
     try {
-      const result = await detailReads.get(`/api/cron-preview?${new URLSearchParams({ cron: s.cron, timezone: s.timezone })}`);
+      const result = await detailReads.get(`/api/cron-preview?${new URLSearchParams({ cron: s.cron, timezone: s.timezone })}`, fullRead);
       if (!result) return;
       const { next } = result;
       if (version !== previewRead || reloadDetail !== reload) return;
@@ -200,10 +204,11 @@ function buildDetail(s) {
     }
   }
 
-  async function history() {
+  /** @param {import("./lib/api.js").FullRead | null} [fullRead] */
+  async function history(fullRead = null) {
     const version = ++historyRead;
     try {
-      const result = await detailReads.get(`/api/occurrences?scheduleId=${s.id}&limit=8`);
+      const result = await detailReads.get(`/api/occurrences?scheduleId=${s.id}&limit=8`, fullRead);
       if (!result) return;
       const { occurrences } = result;
       if (version !== historyRead || reloadDetail !== reload) return;
@@ -216,13 +221,13 @@ function buildDetail(s) {
     }
   }
 
-  function reload(/** @type {boolean} */ full) {
-    const reads = [history()];
-    if (s.enabled && (full || Date.now() >= validUntil)) reads.push(preview());
+  function reload(/** @type {boolean} */ full, /** @type {import("./lib/api.js").FullRead | null} */ fullRead = null) {
+    const reads = [history(fullRead)];
+    if (s.enabled && (full || Date.now() >= validUntil)) reads.push(preview(fullRead));
     detailReady = Promise.all(reads);
   }
   reloadDetail = reload;
-  reload(true);
+  reload(true, initialRead);
   return [head, heroEl, recent, ...(s.enabled ? [upcoming] : []), block("Details", undefined, facts)];
 }
 
@@ -233,13 +238,18 @@ function renderSchedules() {
   split.render();
 }
 
-/** @param {import("./lib/api.js").Change[]} [changes] */
-async function load(changes) {
-  ({ schedules } = await api("GET", "/api/schedules"));
+/** @param {import("./lib/api.js").Change[]} [changes] @param {boolean} [_fresh] @param {import("./lib/api.js").FullRead | null} [read] */
+async function load(changes, _fresh, read = null) {
+  ({ schedules } = await api("GET", "/api/schedules", undefined, { read }));
   const previous = reloadDetail;
-  renderSchedules();
+  detailFullRead = read;
+  try {
+    renderSchedules();
+  } finally {
+    detailFullRead = null;
+  }
   if (reloadDetail && previous === reloadDetail) {
-    if (!changes) reloadDetail(true);
+    if (!changes) reloadDetail(true, read);
     else if (changes.some((c) => c.resource === "attempts" && (!c.id || c.id === chosen()?.id))) reloadDetail(false);
   }
 }

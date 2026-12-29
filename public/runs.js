@@ -111,7 +111,7 @@ function render() {
   $("runs-unavailable").textContent = `GitHub did not answer for ${plural(unavailable.length, "repository", "repositories")}`;
   const list = $("run-list");
   list.ariaBusy = String(!runs);
-  show(list, [repository, shown, split.selected, Boolean(runs)], () => (!runs ? skeletonItems(6) : shown.map((r) => (split.link(runItem(r, !repository).a, r.id).parentElement ?? ""))));
+  show(list, [repository, shown, split.selected, Boolean(runs), filters.params()], () => (!runs ? skeletonItems(6) : shown.map((r) => (split.link(runItem(r, !repository).a, r.id).parentElement ?? ""))));
   renderDetail();
 }
 
@@ -231,8 +231,9 @@ function settle() {
 
 /** Read the list again, and the chosen run. True while anything shown can still change.
  * @param {import("./lib/api.js").Change[]} [changes]
- * @param {boolean} [fresh] Have the server read GitHub rather than answer with what it saved. */
-async function read(changes, fresh) {
+ * @param {boolean} [fresh] Have the server read GitHub rather than answer with what it saved.
+ * @param {import("./lib/api.js").FullRead | null} [fullRead] */
+async function read(changes, fresh, fullRead = null) {
   const listed = repository;
   const current = () => listed === repository;
   const one = async (/** @type {string} */ id, replacement = false) => {
@@ -242,7 +243,7 @@ async function read(changes, fresh) {
     if (!replacement && detail && "run" in detail && detail.jobs && String(detail.run.id) === id && changes?.every((c) =>
       (c.resource === "runs" || c.resource === "run") && ((c.id && String(c.id) !== id) || (c.repository && !sameName(c.repository, from)))
     )) return;
-    const next = await detailReads.get(`/api/runs/${id}?${new URLSearchParams({ repository: from })}`)
+    const next = await detailReads.get(`/api/runs/${id}?${new URLSearchParams({ repository: from })}`, fullRead)
       .catch((err) => ({ error: err.message, retryable: err.retryable }));
     if (!next || !current() || id !== split.selected) return;
     retryReason = "";
@@ -268,7 +269,7 @@ async function read(changes, fresh) {
   if (!detailOnly) {
     // A failure for a repository the page has since left is not this page's news; that happens when the remembered
     // repository is gone and the fresh list picks another.
-    const list = await listReads.get(`/api/runs?${new URLSearchParams({ ...(listed && { repository: listed }), ...(fresh && { fresh: "1" }) })}`).catch((err) => {
+    const list = await listReads.get(`/api/runs?${new URLSearchParams({ ...(listed && { repository: listed }), ...(fresh && { fresh: "1" }) })}`, fullRead).catch((err) => {
       if (!current()) return null;
       checking = false;
       showChecked($("runs-checked"), checkedAt, checking);

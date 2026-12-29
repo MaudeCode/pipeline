@@ -7,7 +7,7 @@ import { $, button, transition } from "./elements.js";
 /** Whether the detail pane sits beside the list, so something should always be showing in it. */
 const wide = () => getComputedStyle(document.documentElement).getPropertyValue("--single-pane").trim() !== "1";
 
-/** The page's split, for the parts of a pane that need it without being handed it. @type {{ back: string, up?: () => Up | null, choose(id: null): void } | null} */
+/** The page's split, for the parts of a pane that need it without being handed it. @type {{ back: string, up?: () => Up | null, canPop(): boolean, choose(id: null): void } | null} */
 let page = null;
 
 /** The way out of something opened inside a detail pane, back to that pane. @typedef {{ label: string, go: () => void }} Up */
@@ -15,7 +15,16 @@ let page = null;
 /** The button that returns one level: to the detail pane from something opened inside it, else to the list. The list is on screen beside a wide pane, so there only the first of these shows. */
 export const backButton = () => {
   const up = page?.up?.();
-  return button(up?.label ?? page?.back ?? "Back", "arrow-left", async () => up ? up.go() : page?.choose(null), up ? "quiet back up" : "quiet back");
+  return button(
+    up?.label ?? page?.back ?? "Back",
+    "arrow-left",
+    async () => {
+      if (up) up.go();
+      else if (page?.canPop()) history.back();
+      else page?.choose(null);
+    },
+    up ? "quiet back up" : "quiet back",
+  );
 };
 
 /** The narrowest list, and the least room its detail keeps beside it. */
@@ -55,12 +64,14 @@ function resizable(split) {
     const up = () => {
       grip.classList.remove("dragging");
       grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
       // A tap that dragged nothing chose no width, so the stylesheet's stays in charge.
       if (moved) keep("list.width", list.getBoundingClientRect().width);
     };
     grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", up, { once: true });
-    grip.addEventListener("pointercancel", up, { once: true });
+    grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
   });
   grip.addEventListener("dblclick", () => (keep("list.width", null), set(null)));
 }
@@ -78,11 +89,36 @@ export function splitPage({ param, back, render, changed, params, up }) {
   /** @type {string | null} */
   let selected = new URLSearchParams(location.search).get(param);
 
-  /** Keep the URL on the choice, so a reload or shared link opens it. @param {boolean} [push] add a history entry, so Back returns to the list on a phone */
-  function syncUrl(push = false) {
+  /** List entry URLs seen in this document, keyed by their `railList` token, so Back only pops when the previous entry still holds this list's URL. @type {Map<string, string>} */
+  const listUrls = new Map();
+
+  /** Remove detail-navigation flags when updating a list entry in place so a list entry never claims to be a pushed detail. @param {any} state */
+  function listState(state) {
+    if (!state || (!("railDetail" in state) && !("railFrom" in state))) return state;
+    const { railDetail: _, railFrom: __, ...rest } = state;
+    return Object.keys(rest).length ? rest : null;
+  }
+
+  /** The URL of the list view for the current filters. */
+  function listUrl() {
+    const url = new URL(location.href);
+    url.search = new URLSearchParams(params?.(null)).toString();
+    return url.href;
+  }
+
+  /** Keep the URL on the choice, so a reload or shared link opens it. @param {boolean} [push] add a history entry, so Back returns to the list on a phone @param {string} [railFrom] */
+  function syncUrl(push = false, railFrom) {
     const url = new URL(location.href);
     url.search = new URLSearchParams({ ...params?.(selected), ...(selected ? { [param]: selected } : {}) }).toString();
-    if (url.href !== location.href) history[push ? "pushState" : "replaceState"](push ? { ...history.state, railDetail: true } : history.state, "", url);
+    if (push && selected !== null) {
+      const { railList: _, railFrom: __, ...base } = history.state ?? {};
+      const state = railFrom ? { ...base, railDetail: true, railFrom } : { ...base, railDetail: true };
+      if (url.href !== location.href) history.pushState(state, "", url);
+      return;
+    }
+    const state = selected === null ? listState(history.state) : history.state;
+    if (url.href !== location.href || state !== history.state) history.replaceState(state, "", url);
+    if (selected === null && state?.railList) listUrls.set(state.railList, url.href);
   }
 
   /** A newly chosen item starts at its top; beside the list the detail pane scrolls on its own, and it is the same element from one item to the next. */
@@ -107,16 +143,29 @@ export function splitPage({ param, back, render, changed, params, up }) {
   /** @param {string | number | null} id @param {boolean} [push] @param {boolean} [animate] false when the list itself is changing under an open control, such as its filter */
   function choose(id, push = false, animate = true) {
     const before = selected;
+    /** @type {string | undefined} */
+    let railFrom;
+    if (push && id !== null && before === null) {
+      const from = String(history.state?.railList ?? crypto.randomUUID());
+      railFrom = from;
+      if (history.state?.railList !== from) history.replaceState({ ...history.state, railList: from }, "");
+      listUrls.set(from, location.href);
+    }
     selected = id === null ? null : String(id);
     if (selected !== before) toTop();
     changed?.(selected, false);
-    syncUrl(push);
+    syncUrl(push, railFrom);
     // Into an item from the list, or back out to it, is a slide where one pane shows at a time; between items, a fade.
     if (animate) transition(draw, selected === null ? "back" : before === null ? "forward" : undefined);
     else draw();
   }
 
-  page = { back, up, choose };
+  page = {
+    back,
+    up,
+    canPop: () => Boolean(history.state?.railDetail && history.state?.railFrom && listUrls.get(history.state.railFrom) === listUrl()),
+    choose,
+  };
   resizable($("split"));
 
   /** The items the page last settled against, in list order. @type {(string | number)[]} */

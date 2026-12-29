@@ -15,15 +15,16 @@ import { dispatchItem } from "./ui/timeline.js";
  * @param {(rows: any[]) => void} choices
  * @param {import("./lib/api.js").Change[]} [changes]
  * @param {ReturnType<typeof readGroup>} [reads]
+ * @param {import("./lib/api.js").FullRead | null} [read]
  */
-export async function historyPage(values, limit, choices, changes, reads = readGroup()) {
+export async function historyPage(values, limit, choices, changes, reads = readGroup(), read = null) {
   if (!changes || changes.some((c) => c.resource === "schedules")) {
-    const { schedules } = await api("GET", "/api/schedules");
+    const { schedules } = await api("GET", "/api/schedules", undefined, { read });
     choices(schedules);
   }
   const { schedule, repository, outcome } = values;
   const query = new URLSearchParams({ limit: String(limit), ...(schedule && { scheduleId: schedule }), ...(repository && { repository }), ...(outcome && { outcome }) });
-  const result = await reads.get(`/api/occurrences?${query}`);
+  const result = await reads.get(`/api/occurrences?${query}`, read);
   if (!result) return null;
   return schedule === values.schedule && repository === values.repository && outcome === values.outcome ? result.occurrences : null;
 }
@@ -32,6 +33,8 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
   const PAGE = 100;
   const MAX_LIMIT = 500; // The API's ceiling.
   let limit = PAGE;
+  /** Higher limit requested by "Show older dispatches", committed only once the read succeeds. @type {number | null} */
+  let requestedLimit = null;
   /** The dispatches last read, which the search box narrows without asking again. @type {any[]} */
   let occurrences = [];
 
@@ -64,6 +67,7 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
       if (key === "q") return renderHistory();
       reads.cancel();
       limit = PAGE;
+      requestedLimit = null;
       filterError = "";
       changingFilter = true;
       renderHistory();
@@ -114,9 +118,11 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
     }
   };
 
-  /** @param {import("./lib/api.js").Change[]} [changes] */
-  const load = async (changes) => {
-    const next = await historyPage(filters.values, limit, renderChoices, changes, reads).catch((error) => {
+  /** @param {import("./lib/api.js").Change[]} [changes] @param {boolean} [_fresh] @param {import("./lib/api.js").FullRead | null} [read] */
+  const load = async (changes, _fresh, read = null) => {
+    const targetLimit = requestedLimit ?? limit;
+    requestedLimit = null;
+    const next = await historyPage(filters.values, targetLimit, renderChoices, changes, reads, read).catch((error) => {
       if (changingFilter || filterError) {
         changingFilter = false;
         filterError = error.message;
@@ -125,6 +131,7 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
       throw error;
     });
     if (!next) return;
+    limit = targetLimit;
     changingFilter = false;
     filterError = "";
     occurrences = next;
@@ -148,7 +155,7 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
   renderHistory();
   $("history-more").append(
     button("Show older dispatches", "chevrons-down", async () => {
-      limit = Math.min(limit + 200, MAX_LIMIT);
+      requestedLimit = Math.min(limit + 200, MAX_LIMIT);
       await refresh([{ resource: "history" }]);
     }),
   );

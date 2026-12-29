@@ -157,8 +157,9 @@ function renderTokens() {
   split.render();
 }
 
-async function load() {
-  ({ tokens } = await api("GET", "/api/tokens"));
+/** @param {import("./lib/api.js").Change[]} [_changes] @param {boolean} [_fresh] @param {import("./lib/api.js").FullRead | null} [read] */
+async function load(_changes, _fresh, read = null) {
+  ({ tokens } = await api("GET", "/api/tokens", undefined, { read }));
   renderTokens();
 }
 

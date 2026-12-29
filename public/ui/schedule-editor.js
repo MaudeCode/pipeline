@@ -23,6 +23,7 @@ export function scheduleEditor({ onSaved }) {
   let editingId = null;
   let repositoryLoad = 0;
   let defaultZone = "UTC";
+  let timezoneEdited = false;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let previewTimer;
   let previewSeq = 0;
@@ -40,7 +41,11 @@ export function scheduleEditor({ onSaved }) {
     if (!name.value.trim()) name.value = workflowPicker.input.value;
   });
   const refPicker = new Combobox("ref");
-  const timezonePicker = new Combobox("timezone", () => previewCron());
+  const timezonePicker = new Combobox("timezone", () => {
+    timezoneEdited = true;
+    previewCron();
+  });
+  timezonePicker.input.addEventListener("input", () => (timezoneEdited = true));
 
   /** Fill the workflow and ref pickers for the selected repository, keeping the given values. @param {string} workflow @param {string} ref */
   async function loadRepositoryOptions(workflow, ref) {
@@ -101,6 +106,10 @@ export function scheduleEditor({ onSaved }) {
     if (browser !== "UTC") first.push({ value: "UTC", label: "UTC", detail: "" });
     const rest = zones.filter((z) => z !== browser && z !== "UTC").map((z) => ({ value: z, label: z, detail: "" }));
     timezonePicker.setOptions([...first, ...rest], true);
+    if (/** @type {HTMLDialogElement} */ ($("editor")).open && editingId === null && !timezoneEdited && timezonePicker.value !== defaultZone) {
+      timezonePicker.value = defaultZone;
+      previewCron();
+    }
   }
 
   /** Write the builder's expression into the cron field, and show only the controls the mode uses. */
@@ -192,6 +201,7 @@ export function scheduleEditor({ onSaved }) {
     /** Open the editor for a new schedule or an existing one. @param {any} [s] */
     open(s) {
       editingId = s?.id ?? null;
+      timezoneEdited = false;
       $("editor-heading").textContent = s ? `Edit ${s.name}` : "New schedule";
       dialog.open((form) => {
         if (s) {
