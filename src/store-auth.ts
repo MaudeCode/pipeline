@@ -95,7 +95,11 @@ export class AuthStore {
 
   /** End a session the provider refused, unless it is no longer `was` or is being renewed. True when it ended. */
   async endRefusedSession(idHash: string, was: string, now: number): Promise<boolean> {
-    return (await this.core.run("DELETE FROM sessions WHERE id_hash = ? AND identity = ? AND renewing_until <= ?", idHash, was, now)) === 1;
+    return (await this.core.write(
+      [{ resource: "sessions", key: idHash, by: this.core.copy }],
+      "DELETE FROM sessions WHERE id_hash = ? AND identity = ? AND renewing_until <= ?",
+      idHash, was, now,
+    )) === 1;
   }
 
   /** Move a live session's expiry out to `expiresAt`, unless it already runs past `unless`. True when it moved. */
@@ -104,7 +108,7 @@ export class AuthStore {
   }
 
   async deleteSession(idHash: string): Promise<void> {
-    await this.core.run("DELETE FROM sessions WHERE id_hash = ?", idHash);
+    await this.core.write([{ resource: "sessions", key: idHash, by: this.core.copy }], "DELETE FROM sessions WHERE id_hash = ?", idHash);
   }
 
   // API tokens: every read and write below sees only unrevoked tokens.

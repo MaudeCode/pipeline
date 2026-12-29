@@ -54,6 +54,19 @@ const COPY_LIFE_MS = 45_000;
 /** A schedule's fields, for comparing with a validated body. */
 const fieldsOf = ({ name, repository, workflow, ref, inputs, cron, timezone }: ScheduleRow): ScheduleFields => ({ name, repository, workflow, ref, inputs, cron, timezone });
 
+/** Reject cross-origin or same-site browser form POSTs while allowing direct same-origin and non-browser callers. */
+function requireSameOrigin(req: Request, url: URL, publicUrl: string | null): void {
+  const fetchSite = req.headers.get("sec-fetch-site");
+  if (fetchSite !== null && fetchSite !== "same-origin" && fetchSite !== "none") {
+    throw new HttpError(403, { error: "Cross-origin request rejected" });
+  }
+  const origin = req.headers.get("origin");
+  const publicOrigin = publicUrl ? new URL(publicUrl).origin : null;
+  if (origin !== null && origin !== url.origin && origin !== publicOrigin) {
+    throw new HttpError(403, { error: "Cross-origin request rejected" });
+  }
+}
+
 /** The only API routes an API token can reach; `authorize` then decides what it may do there. */
 const TOKEN_ROUTES = new Set([
   "GET relay", "POST relay/replay",
@@ -190,7 +203,16 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   await heedLimits();
   const scheduler = new Scheduler(store, github, now, log);
   const oidc = config.oidc && new Oidc(config.oidc, config.cookieSecure, now, log, store);
-  const auth = new Auth(config.operatorToken, config.cookieSecure, now, store, config.sessionMs, oidc ? (...args) => oidc.recheck(...args) : undefined);
+  const publicUrl = config.publicUrl ?? config.oidc?.publicUrl ?? config.cowtail?.publicUrl ?? null;
+  const auth = new Auth(
+    config.operatorToken,
+    config.cookieSecure,
+    now,
+    store,
+    config.sessionMs,
+    oidc ? (...args) => oidc.recheck(...args) : undefined,
+    (hash) => events?.endSessionStreams(hash),
+  );
   if (config.oidc) log.addSecret(config.oidc.clientSecret);
   // Everything comes from this server, except profile pictures, which the identity provider serves.
   const CONTENT_SECURITY_POLICY = `default-src 'self'; img-src 'self'${oidc ? ` ${oidc.origin}` : ""}; frame-ancestors 'none'; form-action 'self'; base-uri 'none'`;
@@ -1580,6 +1602,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     // The manual-login URL: both ways to sign in, without starting single sign-on.
     if (method === "GET" && path === "/login") return pages.page("login");
     if (method === "POST" && path === "/login") {
+      requireSameOrigin(req, url, publicUrl);
       const form = await req.formData().catch(() => null);
       const token = form?.get("token");
       if (typeof token === "string" && auth.checkToken(token)) {
@@ -1630,6 +1653,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       return new Response(signedInDocument(result.returnTo), { status: 200, headers });
     }
     if (method === "POST" && path === "/logout") {
+      requireSameOrigin(req, url, publicUrl);
       const headers = await auth.endSession(req);
       if (oidc) headers.append("Set-Cookie", oidc.clearLoginCookie());
       headers.set("Location", "/");

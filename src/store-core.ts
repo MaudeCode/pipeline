@@ -24,7 +24,7 @@ export type Outcome = StoreOutcome | DeploymentOutcome;
  * `seen` is the event stream's revision after what happened: an answer whose request arrived no earlier shows it already.
  * An entry with `by` is news from the copy it names for the others, and pages are not told of it.
  */
-export type Change = { resource: string; repository?: string; id?: number; seen?: string; by?: string };
+export type Change = { resource: string; repository?: string; id?: number; key?: string; seen?: string; by?: string };
 
 /** How many of the log's entries are kept. A page that last heard of an older one reads everything. */
 export const CHANGES_KEPT = 10_000;

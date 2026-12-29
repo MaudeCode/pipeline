@@ -1,5 +1,6 @@
 import type { RecentWrites } from "./answers";
-import type { Auth, Principal } from "./auth";
+import { CHECKED_MS, ProviderUnavailable, type Auth, type Principal } from "./auth";
+import { DatabaseUnavailable } from "./database";
 import type { GitHubClient } from "./github";
 import { authorize, encoder, HttpError, json, WRITTEN } from "./http";
 import { SAVED_KINDS, type Change, type SavedKind, type Store } from "./store";
@@ -11,7 +12,7 @@ const PUBLIC_STREAMS_PER_PEER = 4;
 const PUBLIC_STREAM_LIFETIME_MS = 5 * 60_000;
 
 // Only scoped operator streams receive record identifiers. Public feeds get a refresh signal alone.
-type Stream = { tokenId: number | null; change(scoped: string, changes: Change[] | null): void; end(): void };
+type Stream = { tokenId: number | null; sessionHash: string | null; change(scoped: string, changes: Change[] | null): void; end(): void };
 
 type EventsDeps = {
   store: Store;
@@ -72,6 +73,7 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
     detach();
     await heedLimits();
     endTokenStreams();
+    endSessionStreams();
   }
 
   /** What of the log pages are told. */
@@ -92,6 +94,7 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
       for (const change of logged ?? []) {
         await hear(change);
         if (change.resource === "tokens" && change.id !== undefined) endTokenStreams(change.id);
+        if (change.resource === "sessions") endSessionStreams(change.key);
       }
       const changes = forPages(logged);
       const review = !changes || changes.some((c) => c.resource === "attempts" || c.resource === "schedules") ? await reviewBadge() : null;
@@ -115,11 +118,17 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
     for (const s of streams) if (s.tokenId !== null && (tokenId === undefined || s.tokenId === tokenId)) s.end();
   }
 
+  /** Ending or revoking an operator session ends its open streams here and on sibling copies. */
+  function endSessionStreams(sessionHash?: string): void {
+    for (const s of streams) if (s.sessionHash !== null && (sessionHash === undefined || s.sessionHash === sessionHash)) s.end();
+  }
+
   async function events(req: Request, principal: Principal | { kind: "changelog"; repository: string; peer: string }): Promise<Response> {
     const url = new URL(req.url);
     const scoped = principal.kind === "operator" && url.searchParams.get("scoped") === "1";
     // A browser that reconnects by itself sends the last `id` it got, with the address it first asked for.
     const since = entryOf(req.headers.get("last-event-id") ?? url.searchParams.get("since"));
+    const sessionHash = principal.kind === "operator" && principal.via === "session" ? auth.sessionHash(req) : null;
     let end: (() => void) | undefined;
     const open = async () => {
       if (principal.kind === "changelog") {
@@ -141,9 +150,11 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
           const event = (name: string, data: unknown) => `event: ${name}\n${scoped ? `id: ${revision()}\n` : ""}data: ${data}\n\n`;
           const refresh = event("refresh", "{}");
           let heartbeat: ReturnType<typeof setInterval> | undefined;
+          let sessionCheck: ReturnType<typeof setInterval> | undefined;
           let expiry: ReturnType<typeof setTimeout> | undefined;
           const stream: Stream = {
             tokenId: principal.kind === "token" ? principal.token.id : null,
+            sessionHash,
             change: (data, changes) => {
               if (principal.kind === "changelog") {
                 if (!changes || changes.some(c => c.resource === "changelog" && c.repository === principal.repository)) send(refresh);
@@ -153,6 +164,7 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
               if (!streams.delete(stream)) return;
               publicPeers.delete(stream);
               clearInterval(heartbeat);
+              clearInterval(sessionCheck);
               clearTimeout(expiry);
               req.signal.removeEventListener("abort", stream.end);
               try {
@@ -169,6 +181,19 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
             expiry = setTimeout(stream.end, PUBLIC_STREAM_LIFETIME_MS);
           }
           heartbeat = setInterval(() => send(": ping\n\n"), HEARTBEAT_MS);
+          if (sessionHash !== null) {
+            let checkingSession = false;
+            sessionCheck = setInterval(() => {
+              if (checkingSession) return;
+              checkingSession = true;
+              void auth.verifySession(sessionHash)
+                .then((ok) => { if (!ok) stream.end(); })
+                .catch((err) => {
+                  if (!(err instanceof ProviderUnavailable) && !(err instanceof DatabaseUnavailable)) stream.end();
+                })
+                .finally(() => { checkingSession = false; });
+            }, CHECKED_MS);
+          }
           req.signal.addEventListener("abort", stream.end);
           send("retry: 3000\n\n" + (principal.kind === "changelog" ? refresh : sync ? event("sync", JSON.stringify(sync)) : ""));
           if (ended || req.signal.aborted) stream.end();
@@ -181,11 +206,13 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
       // so even refused connections never queue behind a change-log read.
       const body = await (principal.kind === "changelog" ? open() : inStep(open));
       if (!body) return json({ error: "Too many connections" }, 429, { "Cache-Control": "no-store", "Retry-After": "30" });
-      // A token changed after it was judged and before its stream was there to end is judged again.
+      // A credential changed after it was judged and before its stream was there to end is judged again.
       if (principal.kind === "token") {
         const again = await auth.authenticate(req);
         if (!again) throw new HttpError(401, { error: "Authentication required" });
         authorize(again, "read");
+      } else if (principal.kind === "operator" && principal.via === "session") {
+        if (!sessionHash || !(await auth.verifySession(sessionHash))) throw new HttpError(401, { error: "Authentication required" });
       }
       return new Response(body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
     } catch (err) {
@@ -200,5 +227,5 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
     for (const s of [...streams]) s.end();
   }
 
-  return { revision, publish, installedChanged, events, endStreams };
+  return { revision, publish, installedChanged, events, endSessionStreams, endStreams };
 }

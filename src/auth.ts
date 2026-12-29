@@ -15,7 +15,7 @@ const TOKEN_TOUCH_MS = 60_000;
 
 /** How long before the provider's tokens expire they are renewed, and how long its last word on an account stands. */
 const RENEW_BEFORE_MS = 30_000;
-const CHECKED_MS = 60_000;
+export const CHECKED_MS = 60_000;
 /** How long one process alone may renew a session's tokens. The provider takes each refresh token once. */
 const RENEWAL_CLAIM_MS = 30_000;
 /** How long a request waits for the tokens another process is getting, and how often it looks. */
@@ -78,6 +78,7 @@ export class Auth {
     private store: Store,
     private sessionMs: number,
     private recheck?: Recheck,
+    private onSessionEnded?: (hash: string) => void,
   ) {
     this.expected = digest(operatorToken);
   }
@@ -86,18 +87,20 @@ export class Auth {
     return timingSafeEqual(digest(candidate), this.expected);
   }
 
-  async identity(req: Request): Promise<Identity | null> {
+  sessionHash(req: Request): string | null {
     const id = readCookie(req, SESSION_COOKIE);
-    const stored = id && (await this.store.getSession(digestHex(id), this.now()));
+    return id ? digestHex(id) : null;
+  }
+
+  async identity(req: Request): Promise<Identity | null> {
+    const hash = this.sessionHash(req);
+    const stored = hash && (await this.store.getSession(hash, this.now()));
     if (!stored) return null;
     const { provider: _provider, ...identity } = JSON.parse(stored) as Session;
     return identity;
   }
 
-  private async verifiedSession(req: Request): Promise<boolean> {
-    const id = readCookie(req, SESSION_COOKIE);
-    if (!id) return false;
-    const hash = digestHex(id);
+  async verifySession(hash: string): Promise<boolean> {
     const running = this.checking.get(hash);
     if (running) return running;
     const read = await this.read(hash);
@@ -108,13 +111,19 @@ export class Auth {
     return check;
   }
 
+  private async verifiedSession(req: Request): Promise<boolean> {
+    const hash = this.sessionHash(req);
+    return hash ? this.verifySession(hash) : false;
+  }
+
   /** Whether a session stands, or what to ask the provider with first. */
   private async read(hash: string): Promise<boolean | Due> {
     const stored = await this.store.getSession(hash, this.now());
     if (!stored) return false;
     const session = JSON.parse(stored) as Session;
-    if (session.method !== "oidc" || !session.provider) return true;
+    if (session.method !== "oidc") return true;
     if (!this.recheck) return false;
+    if (!session.provider) return true;
     const renew = session.provider.tokenExpires <= this.now() + RENEW_BEFORE_MS;
     if (!renew && session.provider.checked + CHECKED_MS > this.now()) return true;
     return { stored, session, provider: session.provider, recheck: this.recheck, renew };
@@ -133,7 +142,10 @@ export class Auth {
         const { allowed, stored } = await this.ask(hash, read, until);
         if (allowed) return true;
         // Refused with tokens another process has replaced says nothing about the session, which is then read again.
-        if (await this.store.endRefusedSession(hash, stored, this.now())) return false;
+        if (await this.store.endRefusedSession(hash, stored, this.now())) {
+          this.onSessionEnded?.(hash);
+          return false;
+        }
       }
       await Bun.sleep(RENEWAL_POLL_MS);
     }
@@ -216,8 +228,11 @@ export class Auth {
   }
 
   async endSession(req: Request): Promise<Headers> {
-    const id = readCookie(req, SESSION_COOKIE);
-    if (id) await this.store.deleteSession(digestHex(id));
+    const hash = this.sessionHash(req);
+    if (hash) {
+      await this.store.deleteSession(hash);
+      this.onSessionEnded?.(hash);
+    }
     return this.sessionHeaders(this.cookie("", 0), false);
   }
 }
