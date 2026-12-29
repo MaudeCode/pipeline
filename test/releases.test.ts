@@ -845,6 +845,21 @@ test("releaseState reads at most one workflow blob when release.yml is absent an
   expect(h.fake.blobRequests).toHaveLength(1);
 });
 
+test("releaseState skips a non-dispatchable Release workflow in favor of a later dispatchable Release workflow without reading unrelated blobs", async () => {
+  h = await harness();
+  const pushOnly = { name: "Release", path: ".github/workflows/tag-release.yml", content: "name: Release\non: push\n" };
+  const publish = { ...TAG_LAST_RELEASE, path: ".github/workflows/publish.yml" };
+  h.fake.setWorkflows(repository, [
+    pushOnly,
+    publish,
+    { name: "CI", path: ".github/workflows/ci.yml", content: "name: CI\non: push\n" },
+    { name: "Nightly", path: ".github/workflows/nightly.yml", content: "name: Nightly\non: schedule\n" },
+  ]);
+
+  expect((await state()).body.mode).toBe("dispatch");
+  expect(h.fake.blobRequests).toHaveLength(2);
+});
+
 test("releaseState fetches repository metadata, version tags, and workflow directory in parallel", async () => {
   h = await harness();
   h.fake.setWorkflows(repository, [TAG_LAST_RELEASE]);

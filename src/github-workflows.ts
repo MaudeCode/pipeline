@@ -136,16 +136,25 @@ export class GitHubWorkflows {
     return this.workflowListing("release-workflow", target.fullName, async () => {
       const files = await this.workflowDirectory(target);
       if (!files.length) return null;
-      // One file is read: release.yml, or the workflow GitHub itself lists as active under the name Release. The
-      // directory can hold anything a collaborator pushed, so it is never read through to find one.
-      const releasePath = `.github/workflows/${WORKFLOWS.release}`;
-      const path = files.some((f) => f.path === releasePath)
-        ? releasePath
-        : (await this.activeWorkflows(target)).find((w) => w.name === "Release" && files.some((f) => f.path === w.path))?.path;
-      const candidate = path && files.find((f) => f.path === path);
-      if (!candidate) return null;
-      const definition = await this.workflowFile(target, candidate.sha);
-      return definition.release ? { file: candidate.path.split("/").pop()!, rebuild: definition.rebuild, buildIntent: definition.buildIntent } : null;
+      // One file is read: release.yml, or the first active dispatchable workflow GitHub lists under the name Release.
+      // The directory can hold anything a collaborator pushed, so unrelated workflow files are never read.
+      const releaseFile = files.find((f) => f.path === `.github/workflows/${WORKFLOWS.release}`);
+      if (releaseFile) {
+        const definition = await this.workflowFile(target, releaseFile.sha);
+        return definition.release ? { file: WORKFLOWS.release, rebuild: definition.rebuild, buildIntent: definition.buildIntent } : null;
+      }
+      const candidates = (await this.activeWorkflows(target))
+        .filter((w) => w.name === "Release")
+        .map((w) => files.find((f) => f.path === w.path))
+        .filter((f): f is { path: string; sha: string } => f !== undefined);
+      for (const candidate of candidates) {
+        const definition = await this.workflowFile(target, candidate.sha);
+        if (!definition.dispatch) continue;
+        return definition.release
+          ? { file: candidate.path.split("/").pop()!, rebuild: definition.rebuild, buildIntent: definition.buildIntent }
+          : null;
+      }
+      return null;
     });
   }
 
