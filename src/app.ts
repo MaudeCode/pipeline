@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { ALL_RUNS_LIMIT, asksFresh, createAnswers, RUNS_LIMIT } from "./answers";
+import { ALL_RUNS_LIMIT, asksFresh, createAnswers, RecentWrites, RUNS_LIMIT } from "./answers";
 import { checkAppleKey, observeApple } from "./apple";
 import { Auth, ProviderUnavailable, SESSION_COOKIE, mintTokenSecret, type Principal } from "./auth";
 import { matches, workflowAuth, type BuildRun } from "./builds";
@@ -160,7 +160,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   const webhookSecret = (await store.getWebhook())?.secret;
   if (webhookSecret) log.addSecret(webhookSecret);
   /** When each repository was last written to through Pipeline: a tag or a dispatch. */
-  const writtenAt = new Map<string, number>();
+  const writtenAt = new RecentWrites(now);
 
   let answers!: ReturnType<typeof createAnswers>;
   let events!: Awaited<ReturnType<typeof createEvents>>;
@@ -169,7 +169,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   const github = new GitHubClient({
     ...config.github, timeoutMs: config.dispatchTimeoutMs, deadline, now, log,
     async onWrite(repository) {
-      writtenAt.set(repository.toLowerCase(), now());
+      writtenAt.note(repository);
       // What GitHub did stands whether or not this can be noted, and its answer must reach whoever asked for it.
       try {
         await store.record([{ resource: WRITTEN, repository, by: store.copy }]);
@@ -386,7 +386,6 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     store,
     github,
     auth,
-    now,
     writtenAt,
     heedLimits,
     applyConnections,
@@ -517,6 +516,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
           await deliverCleanups(store, config, send, now, deadline);
         }
         await saveUsage();
+        writtenAt.prune();
         await store.dropExpired(now());
         await relay?.refresh();
         await monitoring;
@@ -1204,6 +1204,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       if (method === "DELETE") {
         // By stored name, so a repository the App was removed from can still be taken off the list.
         if (!(await store.removeReleaseRepository(repository))) throw new HttpError(404, { error: "That repository is not on the list" });
+        webhookWorker.clearFailure(repository);
         return json({ repositories: await store.listReleaseRepositories() });
       }
       return null;

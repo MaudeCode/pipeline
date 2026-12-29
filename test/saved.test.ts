@@ -278,3 +278,26 @@ test("releases are decided on what GitHub says, not on the saved copy", async ()
   expect(patchRequests).toContain(`GET /repos/${repository}/git/matching-refs/tags/v`);
   expect(h.fake.taggedCommit(repository, "v1.0.2")).toBeNull();
 });
+
+test("removing a failing repository from Releases clears its re-read failure backoff", async () => {
+  const deliverRun = await listed();
+  await get(RUNS);
+  // First failure records the repository in `failing` with an immediate retry (`now()`).
+  h.fake.refusedReads.add(`/repos/${repository}/actions/runs`);
+  await deliverRun(1);
+  await h.app.drain();
+
+  // Removing from Releases must clear `failing` so a later failure starts fresh rather than backing off a full minute.
+  expect((await h.call("DELETE", `/api/release-repositories?repository=${repository}`)).status).toBe(200);
+  await h.tick();
+  await h.app.drain();
+
+  // With `failing` cleared before the tick above, that failure was treated as a first failure (`now()`), so the very
+  // next tick (without advancing the clock by a minute) retries immediately instead of waiting out the minute backoff.
+  h.fake.refusedReads.delete(`/repos/${repository}/actions/runs`);
+  const retried = await asked(async () => {
+    await h.tick();
+    await h.app.drain();
+  });
+  expect(retried).toContain(`GET /repos/${repository}/actions/runs`);
+});

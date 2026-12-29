@@ -1,9 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { ConfigError, loadConfig } from "../src/config";
-import { MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
+import { FakeGitHub } from "../src/fake-github";
+import { GitHubClient } from "../src/github";
+import { GitHubTransport } from "../src/github-transport";
+import { Logger } from "../src/log";
+import { Clock, MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
 
 let h: Harness;
-afterEach(() => h?.cleanup());
+let fake: FakeGitHub | undefined;
+afterEach(async () => {
+  await h?.cleanup();
+  fake?.stop();
+  fake = undefined;
+});
 
 const dispatchTokens = () => h.fake.tokenRequests.filter((t) => t.permissions?.actions === "write");
 const listingTokens = () => h.fake.tokenRequests.filter((t) => t.permissions.metadata === "read");
@@ -175,4 +184,153 @@ test.each(["actions/runs", "actions/workflows/nightly.yml/runs"])("%s links to t
   expect(next.status).toBe(200);
   expect(next.headers.has("link")).toBe(false);
   expect(await next.json()).toMatchObject({ total_count: 2, workflow_runs: [{ id: first }] });
+});
+
+function standaloneClient(repositories: string[] = REPOS) {
+  const clock = new Clock("2026-11-02T12:00:00Z");
+  const server = (fake = FakeGitHub.start(repositories, clock.now));
+  const registered: Array<{ value: string | undefined; expiresAt: number | undefined }> = [];
+  const log = new Logger(() => {}, clock.now);
+  const addSecret = log.addSecret.bind(log) as (value: string | undefined, expiresAt?: number) => void;
+  (log as { addSecret: (value: string | undefined, expiresAt?: number) => void }).addSecret = (value, expiresAt) => {
+    registered.push({ value, expiresAt });
+    addSecret(value, expiresAt);
+  };
+  const opts = {
+    apiUrl: server.url,
+    appId: server.appId,
+    privateKey: server.privateKeyPem,
+    tagSigner: null,
+    async onWrite() {},
+    async onLimit() {},
+    timeoutMs: 10_000,
+    now: clock.now,
+    log,
+  };
+  return { clock, server, registered, opts, github: new GitHubClient(opts) };
+}
+
+test("appJwt and accessToken register ephemeral secrets with bounded expiry", async () => {
+  const { clock, server, registered, github } = standaloneClient([REPOS[0]]);
+  await github.listWorkflows(REPOS[0]);
+
+  const expectedJwtExpiry = (Math.floor(clock.now() / 1000) + 600) * 1000;
+  const expectedTokenExpiry = clock.now() + server.tokenTtlMs + 60_000;
+
+  const jwtCalls = registered.filter((r) => r.value?.startsWith("eyJ"));
+  const tokenCalls = registered.filter((r) => r.value?.startsWith("ghs_"));
+  expect(jwtCalls.length).toBeGreaterThan(0);
+  expect(tokenCalls.length).toBeGreaterThan(0);
+  for (const call of jwtCalls) expect(call.expiresAt).toBe(expectedJwtExpiry);
+  for (const call of tokenCalls) expect(call.expiresAt).toBe(expectedTokenExpiry);
+});
+
+test("workflow-blob cache evicts least-recently-used entries past 1,024", async () => {
+  const { clock, server, github } = standaloneClient([REPOS[0]]);
+  const workflow = (i: number) => ({
+    name: `Workflow ${i}`,
+    path: `.github/workflows/w-${i}.yml`,
+    content: `name: W${i}\non: workflow_dispatch\njobs: {}\n`,
+  });
+
+  server.setWorkflows(REPOS[0], Array.from({ length: 1_024 }, (_, i) => workflow(i)));
+  await github.listWorkflows(REPOS[0]);
+  expect(server.blobRequests).toHaveLength(1_024);
+
+  // Touch workflow 0 so it becomes most recently used and workflow 1 becomes least recently used.
+  clock.advance(MINUTE);
+  server.requests.length = 0;
+  server.setWorkflows(REPOS[0], [workflow(0)]);
+  await github.listWorkflows(REPOS[0]);
+  expect(server.blobRequests).toHaveLength(0);
+
+  // Adding a 1,025th distinct blob evicts workflow 1 (LRU), keeping workflow 0.
+  clock.advance(MINUTE);
+  server.requests.length = 0;
+  server.setWorkflows(REPOS[0], [workflow(1_024)]);
+  await github.listWorkflows(REPOS[0]);
+  expect(server.blobRequests).toHaveLength(1);
+
+  // Requesting workflow 0 and workflow 1 again fetches only evicted workflow 1.
+  clock.advance(MINUTE);
+  server.requests.length = 0;
+  server.setWorkflows(REPOS[0], [workflow(0), workflow(1)]);
+  await github.listWorkflows(REPOS[0]);
+  expect(server.blobRequests).toHaveLength(1);
+});
+
+test("expired tokens are swept on mint", async () => {
+  const { clock, server, github } = standaloneClient(REPOS);
+  const wf = { name: "CI", path: ".github/workflows/ci.yml", content: "name: CI\non: workflow_dispatch\njobs: {}\n" };
+  server.setWorkflows(REPOS[0], [wf]);
+  server.setWorkflows(REPOS[1], [wf]);
+
+  // Mint a contents:read token for REPOS[0] (repo-scoped) and hold its next 401 response in flight.
+  await github.listWorkflows(REPOS[0]);
+  server.revokeTokens({ contents: "read" });
+  const hold = server.holdNext(`/repos/${REPOS[0]}/contents/.github/workflows`);
+  clock.advance(MINUTE);
+  const stale = github.listWorkflows(REPOS[0]).catch((err) => err);
+  await hold.captured;
+
+  // Advance past REPOS[0]'s 60-minute token expiry; minting REPOS[1]'s token must sweep the expired REPOS[0] token.
+  clock.advance(60 * MINUTE);
+  await github.listWorkflows(REPOS[1]);
+  const repoBContentsTokens = () =>
+    server.tokenRequests.filter((t) => t.permissions?.contents === "read" && t.repositories?.[0] === "web").length;
+  expect(repoBContentsTokens()).toBe(1);
+
+  // When the expired REPOS[0] token's late 401 lands, it must no longer be in this.tokens and must not evict REPOS[1]'s fresh token.
+  hold.release();
+  expect(await stale).toMatchObject({ status: 401 });
+
+  clock.advance(MINUTE);
+  await github.listWorkflows(REPOS[1]);
+  expect(repoBContentsTokens()).toBe(1);
+});
+
+test("expired listings are swept on insert", async () => {
+  const { clock, opts } = standaloneClient(REPOS);
+  const transport = new GitHubTransport(opts);
+  const t0 = clock.now();
+  await transport.listing("workflow-directory", REPOS[0], async () => []);
+  expect(transport.listingLoadedAt("workflow-directory", REPOS[0])).toBe(t0);
+
+  clock.advance(30_000);
+  const t1 = clock.now();
+  await transport.listing("workflow-directory", REPOS[1], async () => []);
+
+  // At t0 + 60_000, REPOS[0] is expired while REPOS[1] is still valid; inserting a new listing sweeps REPOS[0].
+  clock.advance(30_000);
+  await transport.listing("refs", "example-org/fresh", async () => []);
+  expect(transport.listingLoadedAt("workflow-directory", REPOS[0])).toBeUndefined();
+  expect(transport.listingLoadedAt("workflow-directory", REPOS[1])).toBe(t1);
+});
+
+test("a late 401 from an already-replaced token does not evict its replacement", async () => {
+  const { clock, server, github } = standaloneClient([REPOS[0]]);
+  const run1 = server.addRun({ repository: REPOS[0], workflow: "ci.yml", ref: "main", status: "completed", conclusion: "success", createdAt: 0 }).id;
+  const run2 = server.addRun({ repository: REPOS[0], workflow: "ci.yml", ref: "main", status: "completed", conclusion: "success", createdAt: 0 }).id;
+
+  const actionsReadTokens = () => server.tokenRequests.filter((t) => t.permissions?.actions === "read").length;
+  await github.getRun(REPOS[0], run1);
+  expect(actionsReadTokens()).toBe(1);
+
+  // Revoke token 1 on the server and hold the resulting 401 in flight.
+  server.revokeTokens({ actions: "read" });
+  const hold = server.holdNext(`/repos/${REPOS[0]}/actions/runs/${run1}`);
+  const stale = github.getRun(REPOS[0], run1).catch((err) => err);
+  await hold.captured;
+
+  // Enter the 5-minute refresh margin (still before expiry) so run2 mints and stores replacement token 2.
+  clock.advance(56 * MINUTE);
+  await github.getRun(REPOS[0], run2);
+  expect(actionsReadTokens()).toBe(2);
+
+  // Delivering the late 401 from token 1 must not evict token 2.
+  hold.release();
+  expect(await stale).toMatchObject({ status: 401 });
+
+  await github.getRun(REPOS[0], run2);
+  expect(actionsReadTokens()).toBe(2);
 });

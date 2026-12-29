@@ -10,7 +10,30 @@ export const RUNS_LIMIT = 30;
 /** Across every repository: how many runs are listed. */
 export const ALL_RUNS_LIMIT = 50;
 /** After a start, how long GitHub's lists may take to show its run. Until then an answer without it is not taken for idle. */
-const START_SHOWS_MS = 2 * 60_000;
+export const START_SHOWS_MS = 2 * 60_000;
+
+/** Tracks when each repository was last written to through Pipeline, pruning entries older than `START_SHOWS_MS`. */
+export class RecentWrites {
+  private at = new Map<string, number>();
+
+  constructor(private now: () => number) {}
+
+  note(repository: string): void {
+    const at = this.now();
+    this.prune(at);
+    this.at.set(repository.toLowerCase(), at);
+  }
+
+  recent(repository: string): boolean {
+    return this.now() - (this.at.get(repository.toLowerCase()) ?? -Infinity) < START_SHOWS_MS;
+  }
+
+  prune(at = this.now()): void {
+    for (const [key, written] of this.at) {
+      if (at - written >= START_SHOWS_MS) this.at.delete(key);
+    }
+  }
+}
 
 /** An answer about a repository as it is saved. */
 export type Answer = { checkedAt: string };
@@ -25,7 +48,7 @@ type AnswersDeps = {
   github: GitHubClient;
   log: Logger;
   now: () => number;
-  writtenAt: Map<string, number>;
+  writtenAt: RecentWrites;
   webhooksWork: () => Promise<boolean>;
   publish: () => Promise<void>;
   readRelease: (repository: string, checkedAt: string) => Promise<AnswerResult>;
@@ -76,7 +99,7 @@ export function createAnswers({
       const { active, settling, ...answer } = kind === "runs" ? await readRuns(repository, checkedAt) : await readRelease(repository, checkedAt);
       // Another copy's news of a change overtakes this read too, and may not have been heard yet.
       if (!store.alone) await publish();
-      const started = now() - (writtenAt.get(repository.toLowerCase()) ?? -Infinity) < START_SHOWS_MS;
+      const started = writtenAt.recent(repository);
       await store.remember(source, kind, repository, answer, { active: active || started, outdated: settling || overtaken.has(read) });
       return answer;
     };
