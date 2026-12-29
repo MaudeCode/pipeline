@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { holdRoute } from "./browser-helpers.mjs";
+import { holdRoute, required } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 
 /** Verify every visible `section.block` in `scope` links `aria-labelledby` to its own `<h3>` with unique IDs.
@@ -32,7 +32,7 @@ async function assertBlocksLabelled(page, scope, label) {
 /** Verify nested-control isolation in `<details>` (Runs jobs and repositoryPicker), valid `.versions` Custom radio
  * keyboard/pointer behavior, and table/landmark ARIA across Tokens, History, Runs, and Releases.
  * @param {import("./browser-helpers.mjs").Demo} demo */
-export async function checkInteractiveControls({ engine, origin, page, atRest }) {
+export async function checkInteractiveControls({ engine, origin, page, h, atRest }) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await trackReads(page);
 
@@ -187,4 +187,216 @@ export async function checkInteractiveControls({ engine, origin, page, atRest })
   assert.equal(historyAria.historyLabelledBy, "history-heading", `${engine}: #history must keep aria-labelledby="history-heading"`);
   assert.equal(historyAria.chipsRole, "group", `${engine}: .filter-chips must carry role="group"`);
   assert.equal(historyAria.chipsLabel, "Active filters", `${engine}: .filter-chips must keep aria-label="Active filters"`);
+
+  // 5. Sidebar nav badge SR text (no aria-label hiding .nav-count) and rail .brand accessible name + h1.
+  const navCheck = await page.evaluate(() => {
+    const links = [...document.querySelectorAll(".side nav a")];
+    const historyLink = document.querySelector('.side nav a[href="/history"]');
+    const badge = historyLink?.querySelector(".nav-count");
+    const sr = badge?.querySelector(".sr-only");
+    return {
+      anyAriaLabel: links.some((a) => a.hasAttribute("aria-label")),
+      allTitled: links.length > 0 && links.every((a) => Boolean(a.getAttribute("title")?.trim())),
+      srText: sr?.textContent ?? null,
+      historyText: historyLink?.textContent ?? "",
+    };
+  });
+  assert.equal(navCheck.anyAriaLabel, false, `${engine}: .side nav a must not set redundant aria-label that hides .nav-count`);
+  assert.equal(navCheck.allTitled, true, `${engine}: .side nav a must keep title for Duo rail and tooltips`);
+  assert.equal(navCheck.srText, " waiting for review", `${engine}: .nav-count must include sr-only review label`);
+  assert.match(navCheck.historyText, /History\s+\d+\s+waiting for review/, `${engine}: History nav link text must announce link name and live review count cleanly`);
+
+  await page.setViewportSize({ width: 951, height: 585 });
+  await page.goto(origin + "/");
+  await page.locator("#schedule-list a").first().waitFor();
+  const railBrand = await page.evaluate(() => {
+    const brand = document.querySelector(".side .brand");
+    const h1 = brand?.querySelector("h1");
+    return {
+      side: document.documentElement.dataset.side,
+      title: brand?.getAttribute("title") ?? null,
+      h1Display: h1 ? getComputedStyle(h1).display : null,
+    };
+  });
+  assert.equal(railBrand.side, "rail", `${engine}: 951px viewport renders sidebar as rail`);
+  assert.equal(railBrand.title, "Pipeline", `${engine}: .brand carries title="Pipeline"`);
+  assert.notEqual(railBrand.h1Display, "none", `${engine}: rail .brand h1 must use sr-only clipping, not display: none`);
+  assert.equal(await page.getByRole("link", { name: "Pipeline" }).count(), 1, `${engine}: rail .brand exposes accessible link name "Pipeline"`);
+  assert.equal(await page.getByRole("heading", { level: 1, name: "Pipeline" }).count(), 1, `${engine}: rail page retains an accessible <h1>`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // 6. Schedules: no aria-live on #detail, skeleton aria-busy, tooltips, and active vs revoked creator token links.
+  const cronHold = await holdRoute(page, "**/api/cron-preview*");
+  const occHold = await holdRoute(page, "**/api/occurrences*");
+  await page.goto(origin + "/");
+  await page.locator("#detail .block ol.rows").waitFor();
+  await Promise.all([cronHold.route, occHold.route]);
+  assert.equal(await page.locator("#detail").getAttribute("aria-live"), null, `${engine}: Schedules #detail must not set aria-live`);
+  assert.equal(await page.locator("#detail .block ol.rows").getAttribute("aria-busy"), "true", `${engine}: Schedules upcomingList sets aria-busy="true" while loading`);
+  assert.equal(await page.locator("#detail ol.timeline").getAttribute("aria-busy"), "true", `${engine}: Schedules timeline sets aria-busy="true" while loading`);
+  await Promise.all([cronHold.release(), occHold.release()]);
+  await page.locator('#detail .block ol.rows[aria-busy="false"]').waitFor();
+  await page.locator('#detail ol.timeline[aria-busy="false"]').waitFor();
+
+  const scheduleTitles = await page.evaluate(() => {
+    const row = [...document.querySelectorAll("#schedule-list a")].find((a) => a.textContent?.includes("API nightly"));
+    const h2 = document.querySelector("#detail .detail-title h2");
+    const sub = document.querySelector("#detail .detail-title .sub");
+    return {
+      rowTitle: row?.getAttribute("title") ?? "",
+      h2Text: h2?.textContent?.trim() ?? "",
+      h2Title: h2?.getAttribute("title") ?? "",
+      subText: sub?.textContent?.trim() ?? "",
+      subTitle: sub?.getAttribute("title") ?? "",
+    };
+  });
+  assert(scheduleTitles.rowTitle.includes("API nightly") && scheduleTitles.rowTitle.includes("example-org/api"), `${engine}: Schedule row title includes full row identity`);
+  assert.equal(scheduleTitles.h2Title, scheduleTitles.h2Text, `${engine}: Schedules detailHead h2 sets full text in title`);
+  assert.equal(scheduleTitles.subTitle, scheduleTitles.subText, `${engine}: Schedules detailHead .sub sets full text in title`);
+
+  await page.locator("#schedule-list a", { hasText: "Web smoke test" }).click();
+  await page.locator("#detail .detail-title h2", { hasText: "Web smoke test" }).waitFor();
+  const activeCreatorHref = required(await page.locator('#detail dl.facts div:has(> dt:text-is("Created by")) dd a').getAttribute("href"));
+  assert.match(activeCreatorHref, /^\/tokens\?token=\d+$/, `${engine}: Active creator token links directly via /tokens?token=<id>`);
+  await page.locator('#detail dl.facts div:has(> dt:text-is("Created by")) dd a').click();
+  await page.locator("#detail .detail-title h2", { hasText: "nightly-bot" }).waitFor();
+  const tokenTitles = await page.evaluate(() => {
+    const row = [...document.querySelectorAll("#token-list a")].find((a) => a.textContent?.includes("nightly-bot"));
+    const h2 = document.querySelector("#detail .detail-title h2");
+    const sub = document.querySelector("#detail .detail-title .sub");
+    return {
+      rowTitle: row?.getAttribute("title") ?? "",
+      h2Title: h2?.getAttribute("title") ?? "",
+      subTitle: sub?.getAttribute("title") ?? "",
+    };
+  });
+  assert(tokenTitles.rowTitle.includes("nightly-bot") && tokenTitles.rowTitle.includes("permission"), `${engine}: Token row title includes full row identity`);
+  assert.equal(tokenTitles.h2Title, "nightly-bot", `${engine}: Tokens detailHead h2 sets title`);
+  assert(tokenTitles.subTitle.startsWith("Created "), `${engine}: Tokens detailHead .sub sets title`);
+
+  const createdTok = await h.call("POST", "/api/tokens", { name: "ephemeral-creator", permissions: { create: true }, repositories: null, limits: {} });
+  const tempSched = await h.call("POST", "/api/schedules", {
+    name: "Revoked creator check", repository: "example-org/api", workflow: "nightly.yml", ref: "main", inputs: {}, cron: "0 4 * * *", timezone: "UTC",
+  }, { authorization: `Bearer ${createdTok.body.secret}` });
+  try {
+    await h.call("DELETE", `/api/tokens/${createdTok.body.token.id}`);
+    await page.goto(`${origin}/?schedule=${tempSched.body.schedule.id}`);
+    await page.locator("#detail .detail-title h2", { hasText: "Revoked creator check" }).waitFor();
+    const revokedCreator = await page.locator('#detail dl.facts div:has(> dt:text-is("Created by")) dd').evaluate((dd) => ({
+      text: dd.textContent?.trim() ?? "",
+      links: dd.querySelectorAll("a").length,
+    }));
+    assert.equal(revokedCreator.links, 0, `${engine}: Revoked creator token must render plain text without a dead link`);
+    assert.equal(revokedCreator.text, "Token ephemeral-creator (revoked)", `${engine}: Revoked creator token text`);
+  } finally {
+    await h.call("DELETE", `/api/schedules/${tempSched.body.schedule.id}`);
+  }
+
+  // 7. Runs: no aria-live on #detail, loading detailHead aria-busy + heading, decorative job dot, tooltips, .sr-only spacing, and Commit link.
+  const webRun = required(h.fake.runs.find((r) => r.repository === "example-org/web"));
+  await page.evaluate(() => localStorage.removeItem("runs.view"));
+  const runsListHold = await holdRoute(page, "**/api/runs?repository=*");
+  const runDetailHold = await holdRoute(page, `**/api/runs/${webRun.id}*`);
+  await page.goto(`${origin}/runs?repository=example-org/web&run=${webRun.id}`);
+  await page.locator("#detail .detail-head").waitFor();
+  assert.equal(await page.locator("#detail").getAttribute("aria-live"), null, `${engine}: Runs #detail must not set aria-live`);
+  const loadingHead = await page.locator("#detail .detail-head").evaluate((head) => ({
+    ariaBusy: head.getAttribute("aria-busy"),
+    h2Text: head.querySelector("h2")?.textContent?.trim() ?? "",
+  }));
+  assert.equal(loadingHead.ariaBusy, "true", `${engine}: Runs loading detailHead sets aria-busy="true"`);
+  assert(loadingHead.h2Text.length > 0, `${engine}: Runs loading detailHead h2 has non-empty accessible loading text`);
+  await Promise.all([runsListHold.release(), runDetailHold.release()]);
+  await page.locator("#detail .job").first().waitFor();
+  await readsFinished(page);
+  const loadedRun = (await h.call("GET", `/api/runs/${webRun.id}?repository=example-org/web`)).body.run;
+
+  const runsA11y = await page.evaluate(() => {
+    const head = document.querySelector("#detail .detail-head");
+    const h2 = head?.querySelector("h2");
+    const sub = head?.querySelector(".sub");
+    const row = document.querySelector("#run-list a");
+    const jobSummary = document.querySelector("#detail .job summary");
+    const jobDot = jobSummary?.querySelector(".dot");
+    const jobStrong = jobSummary?.querySelector("strong");
+    const stepRow = document.querySelector("#detail .job .rows li");
+    const stepSr = stepRow?.querySelector(".sr-only");
+    const stepLabel = stepRow?.querySelector(".label");
+    const commitLink = document.querySelector('#detail dl.facts div:has(> dt) dd a[target="_blank"]');
+    return {
+      headBusy: head?.getAttribute("aria-busy"),
+      h2Title: h2?.getAttribute("title") ?? "",
+      subTitle: sub?.getAttribute("title") ?? "",
+      rowTitle: row?.getAttribute("title") ?? "",
+      jobSummarySrCount: jobSummary?.querySelectorAll(".sr-only").length ?? -1,
+      jobDotHidden: jobDot?.getAttribute("aria-hidden"),
+      jobStrongTitle: jobStrong?.getAttribute("title") ?? "",
+      stepSrText: stepSr?.textContent ?? "",
+      stepLabelText: stepLabel?.textContent?.trim() ?? "",
+      stepLabelTitle: stepLabel?.getAttribute("title") ?? "",
+      commitHref: commitLink?.getAttribute("href") ?? "",
+      commitRel: commitLink?.getAttribute("rel") ?? "",
+    };
+  });
+  assert.equal(runsA11y.headBusy, "false", `${engine}: Runs detailHead sets aria-busy="false" once loaded`);
+  assert(runsA11y.h2Title.length > 0, `${engine}: Runs detailHead h2 sets title`);
+  assert(runsA11y.subTitle.includes(" · "), `${engine}: Runs detailHead .sub sets separated full text in title`);
+  assert(runsA11y.rowTitle.includes("example-org/web"), `${engine}: runItem title includes workflow and repository`);
+  assert.equal(runsA11y.jobSummarySrCount, 0, `${engine}: jobSection decorative dot must not duplicate badge status in .sr-only`);
+  assert.equal(runsA11y.jobDotHidden, "true", `${engine}: jobSection decorative dot is aria-hidden`);
+  assert(runsA11y.jobStrongTitle.length > 0, `${engine}: jobSection job name sets title`);
+  assert(runsA11y.stepSrText.endsWith(" "), `${engine}: toneDot .sr-only includes trailing whitespace separator`);
+  assert.equal(runsA11y.stepLabelTitle, runsA11y.stepLabelText, `${engine}: job step .label sets full text in title`);
+  assert(runsA11y.commitHref.endsWith(`/example-org/web/commit/${loadedRun.sha}`), `${engine}: Runs Commit fact links to GitHub commit (${runsA11y.commitHref})`);
+  assert.equal(runsA11y.commitRel, "noopener noreferrer", `${engine}: Runs Commit link uses externalLink rel`);
+
+  // 8. Releases: #d-hero aria-busy, !tag All runs link, row/commit/header tooltips, markEl spacing, and remove settling.
+  await page.evaluate(() => localStorage.removeItem("releases.views"));
+  const releaseHold = await holdRoute(page, "**/api/releases?repository=acme-labs*");
+  await page.goto(origin + "/releases?repository=acme-labs/docs");
+  await releaseHold.route;
+  assert.equal(await page.locator("#d-hero").getAttribute("aria-busy"), "true", `${engine}: Releases #d-hero sets aria-busy="true" while loading`);
+  await releaseHold.release();
+  await page.locator('#d-hero[aria-busy="false"]').waitFor();
+  await readsFinished(page);
+
+  await page.goto(origin + "/releases?repository=acme-labs/site");
+  await page.locator("#d-runs a").first().waitFor();
+  await readsFinished(page);
+
+  const releasesCheck = await page.evaluate(() => {
+    const siteRow = [...document.querySelectorAll("#release-list a")].find((a) => a.textContent?.includes("site"));
+    const mobileName = [...document.querySelectorAll("#release-list a .name")].find((n) => n.textContent?.includes("mobile"));
+    const allRuns = document.querySelector('#d-runs a[href="/runs?repository=acme-labs%2Fsite"]');
+    const commitLabel = document.querySelector("#d-commits .rows .label");
+    const h2 = document.querySelector("#d-head h2");
+    const sub = document.querySelector("#d-head .sub");
+    return {
+      siteRowTitle: siteRow?.getAttribute("title") ?? "",
+      mobileMarkSr: mobileName?.querySelector(".mark .sr-only")?.textContent ?? "",
+      hasAllRunsWhenUntagged: Boolean(allRuns?.checkVisibility()),
+      commitLabelText: commitLabel?.textContent?.trim() ?? "",
+      commitLabelTitle: commitLabel?.getAttribute("title") ?? "",
+      h2Title: h2?.getAttribute("title") ?? "",
+      subTitle: sub?.getAttribute("title") ?? "",
+    };
+  });
+  assert(releasesCheck.siteRowTitle.includes("site") && releasesCheck.siteRowTitle.includes("acme-labs"), `${engine}: Release row title includes repository name and owner`);
+  assert(releasesCheck.mobileMarkSr.startsWith(" "), `${engine}: markEl .sr-only includes leading whitespace separator`);
+  assert.equal(releasesCheck.hasAllRunsWhenUntagged, true, `${engine}: Releases keeps "All runs" link visible when !tag`);
+  assert.equal(releasesCheck.commitLabelTitle, releasesCheck.commitLabelText, `${engine}: Unreleased commit .label sets full text in title`);
+  assert.equal(releasesCheck.h2Title, "site", `${engine}: Releases detailHead h2 sets title`);
+  assert(releasesCheck.subTitle.includes("acme-labs"), `${engine}: Releases detailHead .sub sets title`);
+
+  // Removing a repository on a wide screen settles immediately onto the next remaining repository.
+  await page.getByRole("button", { name: "Remove from Releases" }).click();
+  await page.locator("#ask[open]").waitFor();
+  await page.locator("#ask-submit", { hasText: "Remove" }).click();
+  await page.waitForFunction(() => {
+    const repo = new URL(location.href).searchParams.get("repository");
+    return Boolean(repo && repo !== "acme-labs/site");
+  });
+  await readsFinished(page);
+  assert.equal(await page.locator("#detail").evaluate((el) => el.classList.contains("idle")), false, `${engine}: Removing a release repository settles wide pane onto the next repository instead of idle`);
+  assert.equal(await page.locator("#release").isVisible(), true, `${engine}: Next repository detail is visible after removal`);
 }

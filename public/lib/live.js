@@ -45,14 +45,26 @@ function updateReview({ reviewCount, reviewTitle }) {
   if (reviewCount === undefined) return;
   const link = document.querySelector('.side nav a[href="/history"]');
   if (!link) return;
-  const badge = link.querySelector(".nav-count");
+  const badge = /** @type {HTMLElement | null} */ (link.querySelector(".nav-count"));
   if (!reviewCount) badge?.remove();
-  else if (badge?.textContent !== String(reviewCount)) {
-    const node = badge ?? document.createElement("b");
-    node.className = "nav-count";
-    node.setAttribute("title", reviewTitle ?? "");
-    node.textContent = String(reviewCount);
-    if (!badge) link.append(node);
+  else {
+    const count = String(reviewCount);
+    const srText = " waiting for review";
+    const title = reviewTitle ?? "";
+    if (badge?.dataset.count !== count || badge?.textContent !== `${count}${srText}` || badge?.getAttribute("title") !== title) {
+      const node = badge ?? document.createElement("b");
+      node.className = "nav-count";
+      node.dataset.count = count;
+      node.setAttribute("title", title);
+      const sr = document.createElement("span");
+      sr.className = "sr-only";
+      sr.textContent = srText;
+      node.replaceChildren(count, sr);
+      if (!badge) {
+        if (link.lastChild?.nodeType !== Node.TEXT_NODE || !link.lastChild.textContent?.endsWith(" ")) link.append(" ");
+        link.append(node);
+      }
+    }
   }
   onReview?.(reviewCount);
 }
@@ -276,7 +288,8 @@ function resume() {
  */
 export function start(load, review, detailRead) {
   onReview = review;
-  review?.(Number(document.querySelector('.side nav a[href="/history"] .nav-count')?.textContent ?? 0));
+  const navCount = /** @type {HTMLElement | null} */ (document.querySelector('.side nav a[href="/history"] .nav-count'));
+  review?.(Number.parseInt(navCount?.dataset.count ?? navCount?.textContent ?? "", 10) || 0);
   loadPage = load;
   paneRead = detailRead;
   startRail(async () => {

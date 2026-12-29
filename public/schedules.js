@@ -158,15 +158,19 @@ function buildDetail(s, initialRead = null) {
   fact("Repository", [repositoryLink(s.repository)]);
   fact("State", [badge(s.state)]);
   if (s.createdByToken) {
-    const tokenLink = el("a", s.createdByToken.name);
-    // Straight to that token: the list narrowed to its name, which beside the list opens it.
-    tokenLink.href = `/tokens?${new URLSearchParams({ q: s.createdByToken.name })}`;
-    fact("Created by", ["Token ", tokenLink, s.createdByToken.revoked ? " (revoked)" : ""]);
+    if (s.createdByToken.revoked) {
+      fact("Created by", [`Token ${s.createdByToken.name} (revoked)`]);
+    } else {
+      const tokenLink = el("a", s.createdByToken.name);
+      tokenLink.href = `/tokens?${new URLSearchParams({ token: String(s.createdByToken.id) })}`;
+      fact("Created by", ["Token ", tokenLink]);
+    }
   }
   if (Object.keys(s.inputs ?? {}).length) fact("Inputs", [el("pre", JSON.stringify(s.inputs, null, 2))], "wide");
 
   const upcoming = block("Upcoming");
   const upcomingList = el("ol", undefined, "rows");
+  upcomingList.ariaBusy = "true";
   upcomingList.append(...skeletonItems(3));
   upcoming.append(upcomingList);
 
@@ -174,6 +178,7 @@ function buildDetail(s, initialRead = null) {
   all.href = `/history?schedule=${s.id}`;
   const recent = block("Recent dispatches", all);
   const timeline = el("ol", undefined, "timeline compact");
+  timeline.ariaBusy = "true";
   timeline.append(...skeletonItems(3));
   const empty = el("p", "No dispatches yet", "muted small");
   empty.hidden = true;
@@ -192,6 +197,7 @@ function buildDetail(s, initialRead = null) {
       const { next } = result;
       if (version !== previewRead || reloadDetail !== reload) return;
       validUntil = next.length ? Date.parse(next[0]) : Infinity;
+      upcomingList.ariaBusy = "false";
       show(upcomingList, next, () => next.map((/** @type {string} */ t) => {
         const li = el("li");
         li.append(el("span", formatZoned(t, s.timezone)), relativeEl(t, true));
@@ -200,6 +206,7 @@ function buildDetail(s, initialRead = null) {
     } catch (err) {
       if (version !== previewRead || reloadDetail !== reload) return;
       validUntil = 0;
+      upcomingList.ariaBusy = "false";
       show(upcomingList, String(err), () => [el("li", /** @type {Error} */ (err).message, "error")]);
     }
   }
@@ -213,10 +220,12 @@ function buildDetail(s, initialRead = null) {
       const { occurrences } = result;
       if (version !== historyRead || reloadDetail !== reload) return;
       empty.hidden = occurrences.length > 0;
+      timeline.ariaBusy = "false";
       show(timeline, occurrences, () => occurrences.map((/** @type {any} */ o) => dispatchItem(o, { compact: true })));
     } catch (err) {
       if (version !== historyRead || reloadDetail !== reload) return;
       empty.hidden = true;
+      timeline.ariaBusy = "false";
       show(timeline, String(err), () => [el("li", /** @type {Error} */ (err).message, "error")]);
     }
   }

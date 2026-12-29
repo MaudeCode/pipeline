@@ -159,10 +159,10 @@ export function createPages(deps: PagesDeps) {
           : [],
     );
     const links = entries.map(
-      // The name is on the link itself, so it survives the narrow widths where the stylesheet hides the label.
-      ([path, label, icon, symbol, isCurrent, isSettings]) => `<a href="${path}" aria-label="${label}" title="${label}" data-symbol="${symbol}"${isSettings ? ` data-settings-root="${settingsPaths}"` : ""}${isCurrent ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-${icon}"></use></svg><span>${path === "/feature-flags" ? "Flags" : label}</span>${path === "/history" && reviewCount ? `<b class="nav-count" title="${reviewTitle}">${reviewCount}</b>` : ""}</a>`,
+      // Keep title for the Duo rail and hover; let the link's text and .nav-count supply its accessible name.
+      ([path, label, icon, symbol, isCurrent, isSettings]) => `<a href="${path}" title="${label}" data-symbol="${symbol}"${isSettings ? ` data-settings-root="${settingsPaths}"` : ""}${isCurrent ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-${icon}"></use></svg><span>${path === "/feature-flags" ? "Flags" : label}</span>${path === "/history" && reviewCount ? ` <b class="nav-count" data-count="${reviewCount}" title="${reviewTitle}">${reviewCount}<span class="sr-only"> waiting for review</span></b>` : ""}</a>`,
     );
-    return `<aside class="side"><a class="brand" href="/">${BRAND_ICON}<h1>${TITLE}</h1></a><nav aria-label="Pages">${links.join("")}</nav><div class="session" title="${escapeHtml(session.label)}"><span class="avatar">${avatar}</span><span class="who"><b>${escapeHtml(session.name)}</b><span>${escapeHtml(session.detail)}</span></span>${SIGN_OUT}<span id="version">${VERSION}</span>${SIDE_TOGGLE}</div></aside>`;
+    return `<aside class="side"><a class="brand" href="/" title="${TITLE}">${BRAND_ICON}<h1>${TITLE}</h1></a><nav aria-label="Pages">${links.join("")}</nav><div class="session" title="${escapeHtml(session.label)}"><span class="avatar">${avatar}</span><span class="who"><b>${escapeHtml(session.name)}</b><span>${escapeHtml(session.detail)}</span></span>${SIGN_OUT}<span id="version">${VERSION}</span>${SIDE_TOGGLE}</div></aside>`;
   }
 
   /**

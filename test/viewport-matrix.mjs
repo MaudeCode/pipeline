@@ -15,7 +15,7 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
   for (const path of paths) {
     await page.goto(origin + path);
     for (const sub of await links(".subnav > a")) if (!paths.includes(sub)) paths.push(sub);
-    const label = page.locator('nav [aria-current="page"] span');
+    const label = page.locator('nav [aria-current="page"] > span');
     assert(await label.isVisible(), `${engine} ${width} ${path}: current page must have a visible label`);
     const geometry = await page.evaluate(() => {
       const side = document.querySelector(".side");
@@ -57,7 +57,7 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
     if (tabBar) {
       assert(geometry.bar <= geometry.control + 20, `${engine} ${width} ${path}: enlarged navigation bar`);
       assert(Math.abs(bar.y + bar.height - height) <= 1, `${engine} ${width} ${path}: the tab bar sits at the bottom edge (${bar.y + bar.height} of ${height})`);
-      assert.equal(await page.locator(".side nav a span:visible").count(), tabs, `${engine} ${width} ${path}: every tab is labelled`);
+      assert.equal(await page.locator(".side nav a > span:visible").count(), tabs, `${engine} ${width} ${path}: every tab is labelled`);
       assert(await page.locator(".side nav a > span").evaluateAll(labels => labels.every(l => l.scrollWidth <= l.clientWidth)), `${engine} ${width} ${path}: a tab's label is cut short`);
       assert.equal(await page.locator(".side nav a svg").first().evaluate(el => el.getBoundingClientRect().width), 24, `${engine} ${width} ${path}: tab icons are 24 px`);
     } else {

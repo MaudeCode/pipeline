@@ -97,9 +97,9 @@ const split = splitPage({
   },
   back: "Back to releases",
   render,
-  changed() {
+  changed(id) {
     actions.resetSelection();
-    void refresh();
+    if (id !== null) void refresh();
   },
 });
 
@@ -351,7 +351,9 @@ function renderCommits(repository, v) {
           release.disabled = Boolean(actions.cutting) || !fresh();
           aside.append(release);
         }
-        li.append(el("span", c.message, "label"), aside);
+        const label = el("span", c.message, "label");
+        label.title = c.message;
+        li.append(label, aside);
         return li;
       }),
     );
@@ -387,7 +389,8 @@ function renderDetail() {
       async () => {
         if (!(await confirmAction({ title: `Remove ${repositoryName(repository)}?`, body: `${repository} leaves this page. Its tags and releases on GitHub stay as they are.`, action: "Remove", danger: true }))) return;
         ({ repositories } = await api("DELETE", `/api/release-repositories?${new URLSearchParams({ repository })}`));
-        split.choose(null);
+        if (split.selected === repository) split.choose(null);
+        await refresh();
       },
       "quiet danger",
     );
@@ -395,7 +398,9 @@ function renderDetail() {
   });
   showChecked(checked, v?.checkedAt, !unanswered && !read.has(repository));
 
-  show($("d-hero"), [repository, v?.latest, v?.unreleased, v?.defaultBranch, error], () => {
+  const heroNode = $("d-hero");
+  heroNode.ariaBusy = String(!v && !error);
+  show(heroNode, [repository, v?.latest, v?.unreleased, v?.defaultBranch, error], () => {
     if (!v && error) return [el("p", error, "error")];
     if (!v) return hero("Latest release", bone("w1"), [bone("w3")]);
     const since = v.unreleased ? `${plural(v.unreleased, "commit")} on ${v.defaultBranch} since` : `${v.defaultBranch} is released`;
@@ -443,9 +448,9 @@ function renderDetail() {
     // running or failed comes before the latest release.
     const attempt = waitingRelease ? null : v.attempt;
     const tag = waitingRelease ? waitingRelease.tag : (attempt?.tag ?? v.latest?.tag);
-    if (!tag) return [];
     const all = el("a", "All runs");
     all.href = `/runs?${new URLSearchParams({ repository })}`;
+    if (!tag) return [...block("Runs", all).children, el("p", "No release runs yet", "muted small")];
     const runs = attempt ? [attempt.run] : waitingRelease ? [] : v.runs;
     const list = el("ul", undefined, "pick-list flush");
     list.append(...runs.map((/** @type {any} */ run) => runItem(run).li));
