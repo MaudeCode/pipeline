@@ -196,13 +196,20 @@ export function postgres(url: string): Database {
     const { promise: answer, resolve } = Promise.withResolvers<boolean>();
     const timer = setTimeout(() => resolve(false), WAIT_MS);
     const channel = `${CHANNEL}_${crypto.randomUUID()}`;
+    let done = false;
+    let unlistened = false;
+    let listening: ReturnType<SQL["listen"]> | undefined;
     try {
-      const listening = bell.listen(channel, () => resolve(true));
-      const rung = listening.then(() => connected(() => db.notify(channel))).then(() => answer);
+      listening = bell.listen(channel, () => resolve(true));
+      const rung = listening.then(() => (done ? false : connected(() => db.notify(channel)).then(() => answer)));
+      rung.catch(() => {});
       if (!(await Promise.race([rung, answer]))) throw new Error(UNHEARD);
+      unlistened = true;
       await (await listening).unlisten();
     } finally {
+      done = true;
       clearTimeout(timer);
+      if (!unlistened) void listening?.then((sub) => sub.unlisten(), () => {}).catch(() => {});
     }
   }
 
