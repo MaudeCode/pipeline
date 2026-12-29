@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { required } from "./browser-helpers.mjs";
+import { holdRoute, required, setVisibility, waitForEvents } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 import { within } from "./harness";
 import { checkLiveRetry } from "./live-retry.mjs";
@@ -14,7 +14,7 @@ export async function checkLiveEvents({ engine, origin, context, h, schedule }) 
     live.on("request", request => {
       if (new URL(request.url()).pathname === "/api/schedules") reads.push(request.url());
     });
-    const connected = live.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
+    const connected = waitForEvents(live);
     await live.goto(origin + "/");
     await connected;
     const initial = `Connected ${engine}`;
@@ -22,8 +22,7 @@ export async function checkLiveEvents({ engine, origin, context, h, schedule }) 
     await live.getByRole("link").filter({ hasText: initial }).waitFor();
     assert.equal(reads.length, 1, "opening a stream at the first-view revision needs no extra read");
     reads.length = 0;
-    const token = await h.call("POST", "/api/tokens", { name: `Live ${engine}`, repositories: null });
-    assert.equal(token.status, 201);
+    const token = await h.issueToken({ name: `Live ${engine}` });
     const name = `Live schedule ${engine}`;
     await h.call("PUT", `/api/schedules/${schedule.id}`, { ...schedule, name });
     await live.getByRole("link").filter({ hasText: name }).waitFor();
@@ -33,7 +32,7 @@ export async function checkLiveEvents({ engine, origin, context, h, schedule }) 
     reads.length = 0;
     const stopped = h.app;
     await h.restart();
-    const again = live.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
+    const again = waitForEvents(live);
     stopped.endStreams();
     await again;
     await h.call("PUT", `/api/schedules/${schedule.id}`, schedule);
@@ -45,7 +44,7 @@ export async function checkLiveEvents({ engine, origin, context, h, schedule }) 
     const missed = `Missed ${engine}`;
     await h.call("PUT", `/api/schedules/${schedule.id}`, { ...schedule, name: missed });
     await live.locator("#status", { hasText: "Read interrupted" }).waitFor();
-    const reconnected = live.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
+    const reconnected = waitForEvents(live);
     h.app.endStreams();
     await live.locator("#live-status", { hasText: "Reconnecting" }).waitFor();
     assert.equal(await live.locator("#status").textContent(), "Read interrupted");
@@ -53,22 +52,16 @@ export async function checkLiveEvents({ engine, origin, context, h, schedule }) 
     await live.getByRole("link").filter({ hasText: missed }).waitFor();
     assert.equal(await live.locator("#status").textContent(), "");
     await live.locator("#live-status").waitFor({ state: "hidden" });
-    await h.call("DELETE", `/api/tokens/${token.body.token.id}`);
+    await h.call("DELETE", `/api/tokens/${token.id}`);
     await h.call("PUT", `/api/schedules/${schedule.id}`, schedule);
 
     // Abort a pending refresh, then deliver both return signals for the same restored page.
     await live.getByRole("link").filter({ hasText: schedule.name }).waitFor();
-    const held = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
     // A one-shot route disables Chromium interception asynchronously just as
     // the restored page asks for the same URL. Keep routing stable across both.
-    let interrupt = true;
-    await live.route("**/api/schedules", route => {
-      if (!interrupt) return route.continue();
-      interrupt = false;
-      held.resolve(route);
-    });
-    await live.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    const interrupted = await within(held.promise, "the schedule refresh before pagehide", 30_000);
+    const held = await holdRoute(live, "**/api/schedules", { keepRouting: true });
+    await setVisibility(live);
+    const interrupted = await within(held.route, "the schedule refresh before pagehide", 30_000);
     const cancelled = live.waitForEvent("requestfailed", request => request === interrupted.request());
     await live.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
     await interrupted.abort().catch(() => {});
@@ -163,10 +156,9 @@ export async function checkLiveRefreshes({ origin, browser, context, page, h, sc
       }
       await route.fulfill({ contentType: "application/json", ...responses.get(url) });
     });
-    const held = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
-    await batch.route("**/api/releases?repository=example-org%2Fweb", route => held.resolve(route), { times: 1 });
+    const held = await holdRoute(batch, "**/api/releases?repository=example-org%2Fweb");
     await batch.goto(origin + "/releases?repository=example-org/api");
-    const slow = await held.promise;
+    const slow = await held.route;
     await batch.locator("#cut-button:not([disabled])").waitFor();
     const selected = batch.locator('#release-list [aria-current="true"]');
     await selected.evaluate(a => a.dataset.kept = "1");
@@ -180,7 +172,7 @@ export async function checkLiveRefreshes({ origin, browser, context, page, h, sc
     assert.equal(await batch.evaluate(() => window.releaseWrites), 1);
     await Promise.all([
       batch.waitForResponse(r => new URL(r.url()).pathname === "/api/releases"),
-      batch.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))),
+      setVisibility(batch),
     ]);
     await readsFinished(batch);
     assert.equal(await batch.evaluate(() => window.releaseWrites), 1, "identical reads do not rewrite the cache");
@@ -209,9 +201,7 @@ export async function checkLiveRefreshes({ origin, browser, context, page, h, sc
   }
   // Renaming a token must preserve the owner's repository grant.
   {
-    const issued = await h.call("POST", "/api/tokens", { name: "Mobile owner", permissions: { flagOwner: true }, repositories: ["example-org/mobile"] });
-    assert.equal(issued.status, 201);
-    const id = issued.body.token.id;
+    const { id } = await h.issueToken({ name: "Mobile owner", permissions: { flagOwner: true }, repositories: ["example-org/mobile"] });
     await page.goto(origin + "/tokens?token=" + id);
     await page.getByRole("button", { name: "Edit", exact: true }).click();
     await page.locator("#f-name").fill("Build owner");

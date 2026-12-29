@@ -58,11 +58,8 @@ const TOOLS: Record<string, "read" | "destructive" | undefined> = {
   add_release_repository: undefined,
 };
 
-async function issue(permissions: object = {}, repositories: string[] | null = null, name = "agent") {
-  const res = await h.call("POST", "/api/tokens", { name, permissions, repositories });
-  expect(res.status).toBe(201);
-  return { id: res.body.token.id as number, secret: res.body.secret as string };
-}
+const issue = (permissions: object = {}, repositories: string[] | null = null, name = "agent") =>
+  h.issueToken({ name, permissions, repositories });
 
 /** An SDK client on the current protocol, which has no `initialize` handshake. */
 async function connect(secret: string) {
@@ -91,17 +88,6 @@ async function legacy(secret: string, message: object) {
 }
 
 const INITIALIZE = { method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } } };
-
-const decoder = new TextDecoder();
-/** Whether the open event stream reports a change, skipping the comments it opens with. */
-async function sawChange(reader: ReadableStreamDefaultReader<Uint8Array>) {
-  const timeout = Bun.sleep(1_000).then(() => null);
-  for (;;) {
-    const chunk = await Promise.race([reader.read(), timeout]);
-    if (!chunk || chunk.done) return false;
-    if (decoder.decode(chunk.value).includes("event: change")) return true;
-  }
-}
 
 test("startup refuses a tool outside the token routes", () => {
   const log = new Logger(() => {});
@@ -234,7 +220,7 @@ describe("the current protocol", () => {
     h = await harness({ demo: true });
     const repository = "example-org/web";
     const grant = async (permissions: object) =>
-      connect((await h.call("POST", "/api/tokens", { name: crypto.randomUUID(), permissions, repositories: [repository] })).body.secret);
+      connect((await issue(permissions, [repository], crypto.randomUUID())).secret);
     const owner = await grant({ flagOwner: true });
     const reader = await grant({ release: true });
     expect((await tool(owner, "list_flag_repositories")).json()).toEqual({ repositories: [] });
@@ -370,8 +356,7 @@ describe("the endpoint", () => {
     h = await harness();
     const revoked = await issue();
     expect((await h.call("DELETE", `/api/tokens/${revoked.id}`)).status).toBe(204);
-    const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
-    const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+    const { cookie } = await h.signIn();
 
     const refused: Record<string, string>[] = [{}, bearer(`gsch_${"x".repeat(43)}`), bearer(revoked.secret), { cookie }];
     for (const headers of refused) {
@@ -482,13 +467,11 @@ describe("live updates", () => {
       // A token's first use writes lastUsedAt, which is a change of its own. Get that out of the way.
       await h.call("GET", "/api/meta", undefined, bearer(secret));
       await h.tick();
-      const stream = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: bearer(secret) }));
-      const reader = stream.body!.getReader();
+      const events = await h.openEvents({ scoped: false, token: secret });
 
       await create(secret, FIELDS);
 
-      expect(await sawChange(reader)).toBe(true);
-      await reader.cancel();
+      expect((await events.next("a change event from MCP"))?.event).toBe("change");
     });
   }
 });

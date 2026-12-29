@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, REPOS, deliver, harness, requestsDuring, tickAndDrain, type EventStream, type Harness } from "./harness";
 
 let h: Harness;
-let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+let stream: EventStream | undefined;
 afterEach(async () => {
-  await reader?.cancel();
-  reader = undefined;
+  stream = undefined;
   await h?.cleanup();
 });
 
@@ -18,15 +17,11 @@ const webhook = async () => {
   return { badge: badge.label, working, found: catchUp?.found };
 };
 /** The scheduler loop runs once, and what it finds to read again is read. */
-async function tick() {
-  await h.tick();
-  await h.app.drain();
-}
+const tick = () => tickAndDrain(h);
 /** How often each repository's release was read while `work` ran: a read starts with its default branch's head. */
 async function checks(work: () => Promise<unknown>) {
-  const before = h.fake.requests.length;
-  await work();
-  return REPOS.map((r) => h.fake.requests.slice(before).filter((request) => request === `GET /repos/${r}/commits/main`).length);
+  const requests = await requestsDuring(h.fake, work);
+  return REPOS.map((r) => requests.filter((request) => request === `GET /repos/${r}/commits/main`).length);
 }
 const nextCatchUp = () => {
   h.clock.advance(15 * MINUTE);
@@ -60,9 +55,7 @@ test("a release that ships while Pipeline is stopped is in the saved copy after 
   await h.restart();
   expect(await webhook()).toMatchObject({ badge: "Catching up", working: false });
   await tick();
-  const asked = h.fake.requests.length;
-  expect((await get(release(api))).latest.tag).toBe("v1.1.0");
-  expect(h.fake.requests).toHaveLength(asked);
+  expect(await requestsDuring(h.fake, async () => expect((await get(release(api))).latest.tag).toBe("v1.1.0"))).toEqual([]);
   expect(await webhook()).toEqual({ badge: "Working", working: true, found: "1 failed delivery. What it was about was read again." });
 });
 
@@ -180,9 +173,9 @@ test.each<[string, string, () => Promise<unknown>]>([
 });
 
 /** What an open page hears next. */
-const heard = async () => JSON.parse(new TextDecoder().decode((await reader!.read()).value).split("data: ")[1]!);
+const heard = () => stream!.nextJson();
 async function listen() {
-  reader = (await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }))).body!.getReader();
+  stream = await h.openEvents();
 }
 
 test.each<[string, () => Promise<unknown>]>([

@@ -4,6 +4,25 @@ import { RUN_TITLES } from "./projection";
 
 export const blobSha = (content: string) => createHash("sha1").update(content).digest("hex");
 
+export type DeferredGate = {
+  enter(): void;
+  captured: Promise<void>;
+  resume: Promise<void>;
+  release(): void;
+};
+
+/** Two-phase promise gate: tests await `captured` to know a request arrived, then call `release()` to let it proceed. */
+export function deferredGate(): DeferredGate {
+  const captured = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  return {
+    enter: captured.resolve,
+    captured: captured.promise,
+    resume: resume.promise,
+    release: resume.resolve,
+  };
+}
+
 /** Injected response for the next dispatch (or token) request. */
 export type Fault =
   | { kind: "status"; status: number; body?: unknown; headers?: Record<string, string> }
@@ -164,12 +183,11 @@ export class FakeGitHub {
   }
   /** Delay a captured response independently of later requests, for out-of-order delivery. */
   holdNext(path: string) {
-    const captured = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    this.held.set(path, { captured: captured.resolve, resume: resume.promise });
-    return { captured: captured.promise, release: resume.resolve };
+    const gate = deferredGate();
+    this.held.set(path, gate);
+    return { captured: gate.captured, release: gate.release };
   }
-  private held = new Map<string, { captured(): void; resume: Promise<void> }>();
+  private held = new Map<string, DeferredGate>();
   /** Whether it was granted Contents: write as well, which creating tags needs. */
   contentsWriteGranted = true;
   /** When set, creating a tag ref is refused with this message, as a tag ruleset would. */
@@ -715,7 +733,7 @@ export class FakeGitHub {
       if (hold) this.held.delete(path);
       const response = await this.handle(req);
       if (hold) {
-        hold.captured();
+        hold.enter();
         await hold.resume;
       }
       if (req.method === "GET" && response.ok && path.startsWith("/repos/")) {

@@ -11,6 +11,7 @@ import { $ } from "bun";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHmac } from "node:crypto";
 import { FakeGitHub, TAG_LAST_RELEASE } from "../src/fake-github";
+import { openEvents, signIn, type SseFrame } from "../test/harness";
 
 const [image, scenario, given] = process.argv.slice(2);
 const { POSTGRES_CONTAINER: postgres, CONTAINER_DATABASE_URL } = process.env;
@@ -177,15 +178,14 @@ class OpenPage {
   private async follow(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       try {
-        const res = await fetch(`${site}/api/events?scoped=1&since=${encodeURIComponent(this.revision)}`, { headers: { cookie }, signal });
-        if (res.ok) {
-          let text = "";
-          const decoder = new TextDecoder();
-          for await (const chunk of res.body!) {
-            const parts = (text += decoder.decode(chunk, { stream: true })).split("\n\n");
-            text = parts.pop()!;
-            for (const part of parts) this.event(part);
-          }
+        const stream = await openEvents({
+          url: `${site}/api/events?scoped=1&since=${encodeURIComponent(this.revision)}`,
+          cookie,
+          signal,
+          allowError: true,
+        });
+        if (stream.response.ok) {
+          for await (const frame of stream) this.event(frame);
         }
       } catch {
         // Dropped, as a browser sees it when a copy dies.
@@ -196,11 +196,10 @@ class OpenPage {
     }
   }
 
-  private event(part: string): void {
-    const name = part.match(/^event: (.+)$/m)?.[1];
-    if (!name) return;
-    const data = JSON.parse(part.match(/^data: (.+)$/m)![1]!);
-    if (!data.changes || (name === "change" && data.previous !== this.revision)) this.gaps.push(part);
+  private event(frame: SseFrame): void {
+    if (!frame.event || frame.data === undefined) return;
+    const data = JSON.parse(frame.data);
+    if (!data.changes || (frame.event === "change" && data.previous !== this.revision)) this.gaps.push(frame.raw);
     this.revision = data.revision;
     this.heard.push(...(data.changes ?? []));
     this.connected = true;
@@ -309,9 +308,7 @@ async function previous(): Promise<[string, string]> {
 async function begin(from: string, version: string) {
   await start(from, version);
   await start(from, version);
-  const login = await fetch(`${site}/login`, { method: "POST", body: new URLSearchParams({ token: TOKEN }), redirect: "manual" });
-  check(login.status === 303, `signing in is accepted (${login.status})`);
-  cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+  ({ cookie } = await signIn({ url: site, token: TOKEN }));
   const answers = [await get("/api/schedules"), await get("/api/schedules")];
   check(answers[0]!.copy !== answers[1]!.copy, "both copies know the session one of them started");
   const pages = answers.map((a) => new OpenPage(a.revision!));

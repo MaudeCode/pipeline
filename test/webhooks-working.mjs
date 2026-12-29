@@ -1,7 +1,8 @@
+import { holdRoute, installPausedClock, setVisibility, signInPage, waitForEvents } from "./browser-helpers.mjs";
 import { trackReads, readsFinished } from "./browser-reads.mjs";
 import assert from "node:assert/strict";
 import { DEMO_REPOSITORIES, tagList } from "../src/fake-github";
-import { deliver, harness, OPERATOR_TOKEN, within } from "./harness";
+import { deliver, harness, tickAndDrain, within } from "./harness";
 
 const MINUTE = 60_000;
 const WORKER = /** @type {string} */ (DEMO_REPOSITORIES.at(-1));
@@ -16,15 +17,10 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => h.app.fetch(req) });
   const origin = `http://localhost:${server.port}`;
   const context = await browser.newContext({ colorScheme: "dark" });
-  const loop = async () => {
-    await h.tick();
-    await h.app.drain();
-  };
+  const loop = () => tickAndDrain(h);
   try {
     const page = await context.newPage();
-    await page.goto(`${origin}/login`);
-    await page.locator("#token").fill(OPERATOR_TOKEN);
-    await Promise.all([page.waitForURL(`${origin}/`), page.getByRole("button", { name: "Sign in", exact: true }).click()]);
+    await signInPage(page, origin);
 
     /** The page says this, at every size. @param {string} state @param {string} badge @param {string | null} found */
     const says = async (state, badge, found) => {
@@ -49,7 +45,7 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
     await page.getByRole("button", { name: "Hide secret" }).click();
     assert.equal(await secretInput.getAttribute("type"), "password", "Hide secret masks the webhook secret again");
     h.fake.allEventsAt = 0;
-    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))); // back from the App's settings
+    await setVisibility(page); // back from the App's settings
     await says("working", "Working", "1 failed delivery");
 
     // Idle pages. Their clock stands still, so what they ask for is what a timer had them ask.
@@ -59,10 +55,8 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
       const tab = await context.newPage();
       try {
         await trackReads(tab);
-        const now = Date.now();
-        await tab.clock.install({ time: new Date(now) });
-        await tab.clock.pauseAt(new Date(now + 1_000));
-        await Promise.all([tab.waitForResponse((r) => new URL(r.url()).pathname === "/api/events"), tab.goto(origin + path)]);
+        await installPausedClock(tab);
+        await Promise.all([waitForEvents(tab), tab.goto(origin + path)]);
         await tab.locator(".checked", { hasText: "Checked" }).waitFor();
         await readsFinished(tab);
         let reads = 0;
@@ -89,12 +83,11 @@ export async function checkWebhooksWorking(browser, sizes, shot) {
     for (const [path, read] of /** @type {const} */ ([["/releases?repository=example-org/api", "/api/releases"], ["/runs?repository=acme-labs/docs", "/api/runs"]])) {
       await idle(path, read, async (tab, asked) => {
         assert.equal(await asked(10 * MINUTE), 0, `${path}: an idle page that is told of every change asks nothing`);
-        const retry = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
-        await tab.route("**/api/events*", (route) => retry.resolve(route), { times: 1 });
+        const retry = await holdRoute(tab, "**/api/events*");
         h.app.endStreams();
         await tab.locator("#live-status", { hasText: "Reconnecting" }).waitFor({ state: "attached" });
         assert(await asked(MINUTE, true) > 0, `${path}: without its stream it asks within a minute`);
-        const route = await within(retry.promise, `${path} to retry its event stream`, 30_000);
+        const route = await within(retry.route, `${path} to retry its event stream`, 30_000);
         await route.continue();
         await tab.locator("#live-status").waitFor({ state: "detached" });
         await readsFinished(tab);

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { OPERATOR_TOKEN } from "./harness";
+
+export const SCHEDULER_RAIL_SCRIPT = readFileSync(new URL("../ios/Scheduler/SchedulerRail.js", import.meta.url), "utf8");
 
 /**
  * @typedef {object} Demo
@@ -50,17 +53,135 @@ export function retainedAfterRefresh(page, selector) {
   }, selector);
 }
 
+/** Submit the operator token on `/login` and wait for the redirect to `/`.
+ * @param {import("playwright-core").Page} page @param {string} origin
+ * @param {{ token?: string, holdEvents?: boolean, waitForDetail?: boolean }} [opts] */
+export async function signInPage(page, origin, opts = {}) {
+  const { token = OPERATOR_TOKEN, holdEvents = false, waitForDetail = false } = opts;
+  if (holdEvents) await page.route("**/api/events*", () => {});
+  // With Pocket ID configured a fresh browser goes to the provider; the manual-login URL keeps the operator token.
+  await page.goto(`${origin}/login`);
+  await page.locator("#token").fill(token);
+  await Promise.all([page.waitForURL(`${origin}/`), page.getByRole("button", { name: "Sign in", exact: true }).click()]);
+  if (waitForDetail) {
+    // WebKit can still be selecting the default schedule and loading its detail after the login redirect.
+    await page.waitForFunction(() => document.querySelector("#schedule-list a[aria-current]") && !document.querySelector("#detail .skeleton"));
+  }
+}
+
 /** Sign in with the operator token on a page whose real event stream is held pending.
  * @param {import("playwright-core").Page} page @param {string} origin */
-export async function signInDemoPage(page, origin) {
-  // Hold the real event stream pending: return must refresh even before it reconnects.
-  await page.route("**/api/events*", () => {});
-  // With Pocket ID configured a fresh browser goes to the provider; the manual-login URL keeps the operator token.
-  await page.goto(origin + "/login");
-  await page.locator("#token").fill(OPERATOR_TOKEN);
-  await Promise.all([page.waitForURL(origin + "/"), page.getByRole("button", { name: "Sign in", exact: true }).click()]);
-  // WebKit can still be selecting the default schedule and loading its detail after the login redirect.
-  await page.waitForFunction(() => document.querySelector("#schedule-list a[aria-current]") && !document.querySelector("#detail .skeleton"));
+export function signInDemoPage(page, origin) {
+  return signInPage(page, origin, { holdEvents: true, waitForDetail: true });
+}
+
+/** Wait for the page's `/api/events` EventSource response.
+ * @param {import("playwright-core").Page} page */
+export function waitForEvents(page) {
+  return page.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
+}
+
+/** Toggle `document.hidden` (when `visible` is given) and dispatch `visibilitychange`.
+ * @param {import("playwright-core").Page} page @param {boolean} [visible] */
+export function setVisibility(page, visible) {
+  return page.evaluate((shown) => {
+    if (shown !== undefined) {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => !shown });
+    }
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, visible);
+}
+
+/** Install Playwright's fake clock starting at `startMs` and pause it `pauseAfterMs` later.
+ * @param {import("playwright-core").Page} page @param {number} [startMs] @param {number} [pauseAfterMs] */
+export async function installPausedClock(page, startMs = Date.now(), pauseAfterMs = 1_000) {
+  await page.clock.install({ time: new Date(startMs) });
+  await page.clock.pauseAt(new Date(startMs + pauseAfterMs));
+}
+
+/** Intercept matching requests with a deterministic promise gate (no wall-clock waits).
+ * Resolves `route` with the first intercepted `Route`. With `{ holdAll: true }`, pauses all matching requests
+ * until `release()` is called, then continues them.
+ * @param {import("playwright-core").Page} page
+ * @param {string | RegExp | ((url: URL) => boolean)} url
+ * @param {{ keepRouting?: boolean, holdAll?: boolean }} [opts] */
+export async function holdRoute(page, url, opts = {}) {
+  const captured = /** @type {PromiseWithResolvers<import("playwright-core").Route>} */ (Promise.withResolvers());
+  const gate = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
+  let seen = false;
+  let released = false;
+  /** @type {import("playwright-core").Route | undefined} */
+  let currentRoute;
+  if (opts.holdAll) {
+    await page.route(url, async route => {
+      if (!seen) {
+        seen = true;
+        captured.resolve(route);
+      }
+      await gate.promise;
+      await route.continue().catch(() => {});
+    });
+  } else if (opts.keepRouting) {
+    await page.route(url, route => {
+      if (seen || released) return route.continue();
+      seen = true;
+      currentRoute = route;
+      captured.resolve(route);
+    });
+  } else {
+    await page.route(url, route => {
+      seen = true;
+      if (released) return route.continue();
+      currentRoute = route;
+      captured.resolve(route);
+    }, { times: 1 });
+  }
+  const release = async () => {
+    released = true;
+    gate.resolve();
+    if (!opts.holdAll && currentRoute) {
+      const route = currentRoute;
+      currentRoute = undefined;
+      await route.continue().catch(() => {});
+    }
+  };
+  return { route: captured.promise, release };
+}
+
+/** Read and parse the embedded `<script id="first-view">` JSON from the current page or a fetched `path`.
+ * @param {import("playwright-core").Page} page @param {string} [path] */
+export function firstView(page, path) {
+  return page.evaluate(async (target) => {
+    const doc = target
+      ? new DOMParser().parseFromString(await (await fetch(target)).text(), "text/html")
+      : document;
+    const text = doc.getElementById("first-view")?.textContent;
+    if (!text) throw new Error("Missing #first-view script");
+    return JSON.parse(text);
+  }, path);
+}
+
+/** Install the real `SchedulerRail.js` bridge inside a Playwright page with a mocked WebKit message handler.
+ * @param {import("playwright-core").Page} page @param {RailPosition | null} [position] */
+export async function installRailPage(page, position = null) {
+  await page.addInitScript({ content: `
+    window.webkit = { messageHandlers: { schedulerRail: { postMessage(state) {
+      if (state.position) window.railPosition = state.position;
+      else if (typeof state.refreshing === "boolean") window.refreshing = state.refreshing;
+      else window.railState = state;
+    } } } };
+    ${SCHEDULER_RAIL_SCRIPT}
+    window.schedulerDuo.activate(1, ${JSON.stringify(position)});
+  ` });
+}
+
+/** Evaluate the real `SchedulerRail.js` bridge in-process against a mocked WebKit message handler. */
+export function createRailBridge() {
+  /** @type {unknown[]} */
+  const messages = [];
+  const win = { webkit: { messageHandlers: { schedulerRail: { postMessage: (/** @type {unknown} */ message) => void messages.push(message) } } } };
+  const bridge = new Function("window", `${SCHEDULER_RAIL_SCRIPT}\nreturn window.schedulerDuo;`)(win);
+  return { bridge, messages };
 }
 
 /** Track recent navigations and page errors on a page so failures report where the page stopped.

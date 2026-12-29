@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { seedDemo } from "../src/demo";
-import { MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
+import { MINUTE, REPOS, deliver, harness, requestsDuring, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -87,13 +87,13 @@ test("runs of every workflow and event are listed newest first, and filter by wo
   expect(await ids("&limit=1")).toHaveLength(1);
 
   // Invalid workflow filters (including path traversal segments) are rejected before reaching GitHub.
-  const before = h.fake.requests.length;
-  for (const bad of ["..", ".", "../runs", "ci.yml/other", "not-a-workflow"]) {
-    const rejected = await runs(`&workflow=${encodeURIComponent(bad)}`);
-    expect([bad, rejected.status]).toEqual([bad, 400]);
-    expect(rejected.body.fields?.workflow).toBeTruthy();
-  }
-  expect(h.fake.requests).toHaveLength(before);
+  expect(await requestsDuring(h.fake, async () => {
+    for (const bad of ["..", ".", "../runs", "ci.yml/other", "not-a-workflow"]) {
+      const rejected = await runs(`&workflow=${encodeURIComponent(bad)}`);
+      expect([bad, rejected.status]).toEqual([bad, 400]);
+      expect(rejected.body.fields?.workflow).toBeTruthy();
+    }
+  })).toEqual([]);
   // Numeric workflow IDs remain valid.
   expect((await runs("&workflow=12345")).status).toBe(200);
 });
@@ -161,10 +161,8 @@ test("job log download refuses non-loopback HTTP redirects and never follows dow
 test("API tokens need the runs permission and stay inside their repositories", async () => {
   h = await harness();
   const run = h.fake.addRun({ repository: REPOS[1], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.t });
-  const issue = async (name: string, permissions: object) => {
-    const res = await h.call("POST", "/api/tokens", { name, permissions, repositories: [REPOS[0]] });
-    return { authorization: `Bearer ${res.body.secret}` };
-  };
+  const issue = async (name: string, permissions: object) =>
+    (await h.issueToken({ name, permissions, repositories: [REPOS[0]] })).headers;
   const none = await issue("none", { read: "all" });
   const reader = await issue("reader", { runs: true });
   for (const path of [`/api/runs?repository=${REPOS[0]}`, `/api/runs/${run.id}?repository=${REPOS[0]}`, `/api/jobs/${run.id * 10 + 1}/log?repository=${REPOS[0]}`]) {
@@ -206,9 +204,7 @@ test("with no repository, the newest runs of every reachable repository are list
   expect(all.body.unavailable).toEqual([]);
 
   // Nothing is running, so within the minute GitHub is not asked again; after it, a new run shows.
-  const asked = h.fake.requests.length;
-  await h.call("GET", "/api/runs");
-  expect(h.fake.requests).toHaveLength(asked);
+  expect(await requestsDuring(h.fake, () => h.call("GET", "/api/runs"))).toEqual([]);
   const latest = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "in_progress", conclusion: null, createdAt: h.clock.t });
   h.clock.advance(MINUTE);
   expect((await h.call("GET", "/api/runs")).body.runs[0].id).toBe(latest.id);
@@ -218,8 +214,8 @@ test("with no repository, the newest runs of every reachable repository are list
   expect((await h.call("GET", "/api/runs")).body.runs[0].active).toBe(false);
 
   // A token sees only its repositories.
-  const secret = (await h.call("POST", "/api/tokens", { name: "one", permissions: { runs: true }, repositories: [REPOS[1]] })).body.secret;
-  const scoped = await h.call("GET", "/api/runs", undefined, { authorization: `Bearer ${secret}` });
+  const { headers } = await h.issueToken({ name: "one", permissions: { runs: true }, repositories: [REPOS[1]] });
+  const scoped = await h.call("GET", "/api/runs", undefined, headers);
   expect(scoped.body.runs.map((r: { repository: string }) => r.repository)).toEqual([REPOS[1]]);
 });
 
@@ -247,10 +243,8 @@ test("uninstalling a repository returns 404 immediately instead of serving cache
     expect((await h.call("POST", "/api/release-repositories", { repository })).status).toBe(201);
     h.fake.addRun({ repository, workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.t });
   }
-  const issue = async (name: string, repositories: string[] | null) => {
-    const res = await h.call("POST", "/api/tokens", { name, permissions: { runs: true, release: true }, repositories });
-    return { authorization: `Bearer ${res.body.secret}` };
-  };
+  const issue = async (name: string, repositories: string[] | null) =>
+    (await h.issueToken({ name, permissions: { runs: true, release: true }, repositories })).headers;
   const wildcard = await issue("all-repos", null);
   const explicit = await issue("listed-repos", [REPOS[0], REPOS[1]]);
 

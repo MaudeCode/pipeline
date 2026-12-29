@@ -45,8 +45,7 @@ test("the operator can discover flags outside Releases and trace a retired featu
   expect((await h.call("GET", path + "/repositories")).body).toEqual({ repositories: [api] });
   const retired = await read(api, "&featureId=reader");
   expect(retired.activity.map((a: any) => a.at)).toEqual([new Date(h.clock.t).toISOString(), first]);
-  const token = await h.call("POST", "/api/tokens", { name: "release", permissions: { release: true }, repositories: [web] });
-  const headers = { authorization: "Bearer " + token.body.secret };
+  const { headers } = await h.issueToken({ name: "release", permissions: { release: true }, repositories: [web] });
   expect((await h.call("GET", path + "/repositories", undefined, headers)).body).toEqual({ repositories: [] });
 });
 
@@ -110,12 +109,11 @@ test("a repository decision changes only future build audiences and never change
 test("a hold stops a delegated token until it is lifted, and the operator chooses builds directly without a reason", async () => {
   await setup();
   await enroll();
-  const { body } = await h.call("POST", "/api/tokens", { name: "owner", permissions: { flagOwner: true }, repositories: null });
+  const { headers: delegated } = await h.issueToken({ name: "owner", permissions: { flagOwner: true } });
   const send = (action: string, revision: number, headers?: Record<string, string>) => {
     const { reason: _, ...write } = change(action, revision);
     return h.call("POST", path + "/decision", write, headers);
   };
-  const delegated = { authorization: `Bearer ${body.secret}` };
   expect((await send("hold", 1)).status).toBe(400);
   await decide("hold", 1);
   expect((await send("internal", 2, delegated)).status).toBe(409);

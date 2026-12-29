@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { waitForEvents } from "./browser-helpers.mjs";
 
 /** Interrupt a real connection and hold the automatic reconnect until Retry. The Retry action must keep that document alive.
  * @param {import("playwright-core").BrowserContext} context @param {string} origin @param {() => void} disconnect */
 export async function checkLiveRetry(context, origin, disconnect) {
   const tab = await context.newPage();
   try {
-    const connected = () => tab.waitForResponse(r => new URL(r.url()).pathname === "/api/events");
+    const connected = () => waitForEvents(tab);
     await Promise.all([connected(), tab.goto(origin)]);
     await tab.locator("#new-schedule").evaluate(node => node.dataset.kept = "1");
     let allow = false;

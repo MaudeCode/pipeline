@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type GenerateKeyPairResult } from "jose";
+import { deferredGate, type DeferredGate } from "../src/fake-github";
 
 export type FakeUser = { sub: string; name?: string; email?: string; picture?: string; groups?: string[] };
 
@@ -32,7 +33,7 @@ export class FakeOidc {
   userInfoUnavailable = false;
   /** Requests to renew a session's tokens, granted or not. */
   renewals = 0;
-  private held = new Map<string, { captured(): void; resume: Promise<void> }>();
+  private held = new Map<string, DeferredGate>();
   private static keys?: Promise<[GenerateKeyPairResult, GenerateKeyPairResult]>;
   private signing!: CryptoKey;
   private foreign!: CryptoKey;
@@ -66,10 +67,9 @@ export class FakeOidc {
 
   /** Leave the next request to `path` unread until released; those after it are answered. */
   holdNext(path: string) {
-    const captured = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    this.held.set(path, { captured: captured.resolve, resume: resume.promise });
-    return { captured: captured.promise, release: resume.resolve };
+    const gate = deferredGate();
+    this.held.set(path, gate);
+    return { captured: gate.captured, release: gate.release };
   }
 
   /** End every session at the provider, as its administrator can. */
@@ -108,7 +108,7 @@ export class FakeOidc {
     const path = new URL(req.url).pathname;
     const held = this.held.get(path);
     this.held.delete(path);
-    held?.captured();
+    held?.enter();
     await held?.resume;
     if (path === "/.well-known/openid-configuration") {
       return Response.json({

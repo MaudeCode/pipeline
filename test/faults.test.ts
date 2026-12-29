@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { Fault } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, harness, onServer, within, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, harness, onServer, requestsDuring, within, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -70,10 +70,9 @@ describe("ambiguous dispatch outcomes", () => {
     h.clock.advance(2 * MINUTE);
     h.fake.faults.dispatch.push({ kind: "status", status: 429, headers: { "retry-after": "3600" }, body: { message: "API rate limit exceeded" } });
     await h.call("POST", `/api/schedules/${limited.id}/trigger`);
-    const before = h.fake.requests.length;
-    await h.tick();
+    const requests = await requestsDuring(h.fake, () => h.tick());
     expect((await h.history(followed.id))[0].latestAttempt.workflow.status).toBe("completed");
-    expect(h.fake.requests.slice(before).filter((r) => r.includes("example-org/api"))).toEqual([]);
+    expect(requests.filter((r) => r.includes("example-org/api"))).toEqual([]);
   });
 
   test("a sole run on another ref is not linked", async () => {

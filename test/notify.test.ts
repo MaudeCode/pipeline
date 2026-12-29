@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, requestsDuring, type Harness } from "./harness";
 
 const COWTAIL = { COWTAIL_URL: "https://cowtail.example.com/", COWTAIL_TOKEN: "cts_source-token-0123456789", PUBLIC_URL: "https://scheduler.example.com" };
 
@@ -230,10 +230,9 @@ describe("Cowtail notifications", () => {
       h.clock.advance(2 * MINUTE);
       await h.tick();
     }
-    const before = h.fake.requests.length;
     h.clock.advance(2 * MINUTE);
-    await h.tick();
-    expect(h.fake.requests.slice(before).filter((r) => r.includes("promote-production.yml"))).toEqual([]);
+    const requests = await requestsDuring(h.fake, () => h.tick());
+    expect(requests.filter((r) => r.includes("promote-production.yml"))).toEqual([]);
     expect(posts).toHaveLength(1);
   });
 

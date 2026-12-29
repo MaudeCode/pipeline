@@ -1,13 +1,10 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, REPOS, deliver, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, REPOS, deliver, firstView, harness, requestsDuring, tickAndDrain, type Harness } from "./harness";
 
 let h: Harness;
-let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 afterEach(async () => {
   jest.useRealTimers();
-  await reader?.cancel();
-  reader = undefined;
   await h?.cleanup();
 });
 
@@ -16,18 +13,14 @@ const RELEASE = `/api/releases?repository=${repository}`;
 const RUNS = `/api/runs?repository=${repository}`;
 const get = async (path: string) => (await h.call("GET", path)).body;
 /** What a page arrives with. */
-const embedded = async (path: string) => JSON.parse((await h.call("GET", path)).text.match(/<script id="first-view"[^>]*>(.*?)<\/script>/s)![1]!).known;
+const embedded = async (path: string) => firstView((await h.call("GET", path)).text).known;
 const latest = async () => (await embedded("/releases"))[repository]?.latest.tag;
 const addRun = (status = "completed", name: string = repository) =>
   h.fake.addRun({ repository: name, workflow: "ci.yml", event: "push", ref: "main", status, conclusion: status === "completed" ? "success" : null, createdAt: h.clock.now() });
 const ids = (answer: { runs: { id: number }[] }) => answer.runs.map((r) => r.id);
 const listReads = (from = 0) => h.fake.requests.slice(from).filter((r) => r === `GET /repos/${repository}/actions/runs`).length;
 /** What GitHub was asked while `work` ran. */
-async function asked(work: () => Promise<unknown>) {
-  const before = h.fake.requests.length;
-  await work();
-  return h.fake.requests.slice(before);
-}
+const asked = (work: () => Promise<unknown>) => requestsDuring(h.fake, work);
 
 /** v1.0.0 and a commit since, on the Releases page, with the webhook set up. Returns a delivery about a run. */
 async function listed(workflows = [TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, DEPLOY_STAGING, PROMOTE_PRODUCTION]) {
@@ -53,8 +46,7 @@ test("a release that ships with no page open is on the next Releases page, which
   await deliverRun(run.id);
   await h.app.drain();
   h.clock.advance(15_000);
-  await h.tick();
-  await h.app.drain();
+  await tickAndDrain(h);
   expect(await asked(async () => expect(await latest()).toBe("v1.1.0"))).toEqual([]);
 });
 
@@ -82,8 +74,7 @@ test("a delivery the server had no time to act on is acted on after a restart", 
   await h.app.close();
   await h.restart();
   expect(ids(await embedded(`/runs?repository=${repository}`))).toEqual([]);
-  await h.tick();
-  await h.app.drain();
+  await tickAndDrain(h);
   expect(ids(await embedded(`/runs?repository=${repository}`))).toEqual([run.id]);
 });
 
@@ -91,12 +82,12 @@ test("opening Releases again within a minute asks GitHub nothing while installed
   await listed();
   await get("/api/meta");
   const first = await get(RELEASE);
-  const { secret } = (await h.call("POST", "/api/tokens", { name: "agent", permissions: { release: true }, repositories: [repository] })).body;
+  const { headers } = await h.issueToken({ permissions: { release: true }, repositories: [repository] });
   h.clock.advance(MINUTE - 1);
   const requests = await asked(async () => {
     await h.call("GET", "/releases");
     expect(await get(RELEASE)).toEqual(first);
-    expect((await h.call("GET", RELEASE, undefined, { authorization: `Bearer ${secret}` })).body).toEqual(first);
+    expect((await h.call("GET", RELEASE, undefined, headers)).body).toEqual(first);
   });
   expect(requests).toEqual([]);
 
@@ -107,7 +98,7 @@ test("opening Releases again within a minute asks GitHub nothing while installed
   h.clock.advance(MINUTE - 1);
   const afterExpiry = await asked(async () => {
     expect(await get(RELEASE)).toEqual(refreshed);
-    expect((await h.call("GET", RELEASE, undefined, { authorization: `Bearer ${secret}` })).body).toEqual(refreshed);
+    expect((await h.call("GET", RELEASE, undefined, headers)).body).toEqual(refreshed);
   });
   expect(afterExpiry.some((r) => r.startsWith("GET /repos/"))).toBe(false);
   expect(afterExpiry).toContain("GET /installation/repositories");
@@ -139,8 +130,8 @@ test("a token never gets a saved answer about a repository outside its list", as
   await listed();
   await get(RELEASE);
   await get(RUNS);
-  const { secret } = (await h.call("POST", "/api/tokens", { name: "elsewhere", permissions: { release: true, runs: true }, repositories: [REPOS[1]] })).body;
-  for (const path of [RELEASE, RUNS]) expect([path, (await h.call("GET", path, undefined, { authorization: `Bearer ${secret}` })).status]).toEqual([path, 404]);
+  const { headers } = await h.issueToken({ name: "elsewhere", permissions: { release: true, runs: true }, repositories: [REPOS[1]] });
+  for (const path of [RELEASE, RUNS]) expect([path, (await h.call("GET", path, undefined, headers)).status]).toEqual([path, 404]);
 });
 
 test("without a webhook an answer is at most a minute old, or ten seconds while something runs", async () => {
@@ -205,9 +196,8 @@ test("an open page is told once per re-read, when the new copy is there to read"
   const deliverRun = await listed();
   await get(RUNS);
   await get(RELEASE);
-  const stream = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
-  reader = stream.body!.getReader();
-  await reader.read();
+  const stream = await h.openEvents();
+  await stream.next();
   const runs = [addRun(), addRun()];
   for (const { id } of runs) await deliverRun(id);
   await h.app.drain();
@@ -215,8 +205,7 @@ test("an open page is told once per re-read, when the new copy is there to read"
 
   const told: { resource: string; id?: number }[][] = [];
   while (!told.at(-1)?.some((c) => c.resource === "schedules")) {
-    const frames = new TextDecoder().decode((await reader.read()).value).split("\n\n").filter(Boolean);
-    told.push(...frames.map((frame) => JSON.parse(frame.split("data: ")[1]!).changes));
+    told.push((await stream.nextJson()).changes);
   }
   const about = told.filter((changes) => changes.some((c) => c.resource === "runs"));
   const [first, second] = runs.map(({ id }) => ({ resource: "runs", repository, id }));
@@ -252,10 +241,7 @@ test("a re-read GitHub refuses keeps the saved copy, waits out a rate limit, and
   h.fake.faults.repositories.push({ kind: "status", status: 429, headers: { "retry-after": "60" }, body: { message: "API rate limit exceeded" } });
   await deliverRun(run.id);
   await h.app.drain();
-  const pass = async () => {
-    await h.tick();
-    await h.app.drain();
-  };
+  const pass = () => tickAndDrain(h);
   expect(await asked(pass)).toEqual([]);
   expect(ids(await embedded("/runs"))).toEqual([]);
   h.clock.advance(MINUTE);
@@ -300,15 +286,11 @@ test("removing a failing repository from Releases clears its re-read failure bac
 
   // Removing from Releases must clear `failing` so a later failure starts fresh rather than backing off a full minute.
   expect((await h.call("DELETE", `/api/release-repositories?repository=${repository}`)).status).toBe(200);
-  await h.tick();
-  await h.app.drain();
+  await tickAndDrain(h);
 
   // With `failing` cleared before the tick above, that failure was treated as a first failure (`now()`), so the very
   // next tick (without advancing the clock by a minute) retries immediately instead of waiting out the minute backoff.
   h.fake.refusedReads.delete(`/repos/${repository}/actions/runs`);
-  const retried = await asked(async () => {
-    await h.tick();
-    await h.app.drain();
-  });
+  const retried = await asked(() => tickAndDrain(h));
   expect(retried).toContain(`GET /repos/${repository}/actions/runs`);
 });

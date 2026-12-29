@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { required } from "./browser-helpers.mjs";
+import { installPausedClock, required, setVisibility } from "./browser-helpers.mjs";
 
 /** @param {import("./browser-helpers.mjs").Demo} demo */
 export async function checkRelay({ page, origin, h, engine }) {
@@ -22,14 +22,12 @@ export async function checkRelay({ page, origin, h, engine }) {
 
 /** @param {import("./browser-helpers.mjs").Demo} demo */
 export async function checkRelayPages({ page, origin, h }) {
-  const clock = Date.now();
-  await page.clock.install({ time: new Date(clock) });
-  await page.clock.pauseAt(new Date(clock + 5000));
+  await installPausedClock(page, Date.now(), 5_000);
   await page.goto(origin + "/webhook");
   await page.locator("#relay-stats").getByText(/1 failed/).waitFor();
   // The harness holds the stream pending. A visible return starts following.
   h.fake.relay.extraFailures = 50;
-  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await setVisibility(page);
   const rows = page.locator("#relay-failures li");
   await page.getByRole("button", { name: "Load more failures" }).click();
   await rows.nth(50).waitFor();

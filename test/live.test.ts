@@ -1,33 +1,14 @@
 import { pages } from "./assets";
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { CHANGES_KEPT } from "../src/store";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, TEST_ORIGIN, within, type Harness } from "./harness";
+import { MINUTE, POSTGRES, REPOS, deliver, firstView, harness, requestsDuring, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
-let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
 afterEach(async () => {
   jest.useRealTimers();
-  await reader?.cancel();
-  reader = undefined;
-  while (readers.length) await readers.pop()!.cancel();
   await h?.cleanup();
 });
 
-const decoder = new TextDecoder();
-/** A read started before a quiet tick must still be pending once that tick has published. */
-async function next(): Promise<string> {
-  const chunk = await within(reader!.read(), "the next event stream chunk");
-  return decoder.decode(chunk.value);
-}
-
-/** The data a page arrives with; a stored name that closed the script element would leave "<" in it. */
-function firstView(html: string) {
-  const embedded = html.match(/<script id="first-view" type="application\/json">(.*?)<\/script>/s)?.[1];
-  expect(embedded).toBeString();
-  expect(embedded).not.toContain("<");
-  return JSON.parse(embedded!);
-}
 const names = (list: { name: string }[]) => list.map((x) => x.name);
 
 test("first paint after an upgrade retains releases through a failed refresh and replaces them on success", async () => {
@@ -41,9 +22,7 @@ test("first paint after an upgrade retains releases through a failed refresh and
   await h.sql("ALTER TABLE page_snapshots DROP COLUMN checked_at; ALTER TABLE page_snapshots DROP COLUMN marked_at; ALTER TABLE page_snapshots DROP COLUMN active; ALTER TABLE webhook DROP COLUMN catch_up;");
   await h.rewindSqlite(13);
   await h.restart({ PIPELINE_VERSION: "2.0.0" });
-  const before = h.fake.requests.length;
-  expect(await latest()).toBe("v1.4.0");
-  expect(h.fake.requests).toHaveLength(before);
+  expect(await requestsDuring(h.fake, async () => expect(await latest()).toBe("v1.4.0"))).toEqual([]);
   h.fake.contentsGranted = false;
   expect((await h.call("GET", path)).status).toBeGreaterThanOrEqual(400);
   expect(await latest()).toBe("v1.4.0");
@@ -280,13 +259,13 @@ describe("the /history filter", () => {
 
 test("/tokens arrives with tokens embedded, without secrets or hashes, and stored text can't break out; signed out it is the login page", async () => {
   h = await harness();
-  const created = await h.call("POST", "/api/tokens", { name: "</script><img src=x onerror=alert(1)>$`", permissions: { read: "own" }, repositories: null });
+  const created = await h.issueToken({ name: "</script><img src=x onerror=alert(1)>$`", permissions: { read: "own" } });
   const [{ token_hash: hash }] = await h.sql("SELECT token_hash FROM api_tokens") as [{ token_hash: string }];
 
   const page = await h.call("GET", "/tokens");
   expect(page.status).toBe(200);
-  expect(firstView(page.text).tokens).toEqual([created.body.token]);
-  expect(page.text).not.toContain(created.body.secret);
+  expect(firstView(page.text).tokens).toEqual([created.token]);
+  expect(page.text).not.toContain(created.secret);
   expect(page.text).not.toContain(hash);
 
   const signedOut = await h.app.fetch(new Request(`${TEST_ORIGIN}/tokens`));
@@ -383,35 +362,27 @@ test.each(pages)("the scripts %s loads are served, including what they import", 
 
 test("operator streams carry scoped changes, token streams stay opaque", async () => {
   h = await harness();
-  const created = await h.call("POST", "/api/tokens", { name: "agent", permissions: { read: "own" }, repositories: [REPOS[1]] });
+  const created = await h.issueToken({ permissions: { read: "own" }, repositories: [REPOS[1]] });
   const initial = firstView((await h.call("GET", "/")).text);
-  const open = async (secret: string) => (await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, {
-    headers: { authorization: `Bearer ${secret}` },
-  }))).body!.getReader();
-  reader = await open(OPERATOR_TOKEN);
-  const parse = (chunk: string) => JSON.parse(chunk.split("data: ")[1]!);
-  const greeting = await next();
-  expect(greeting).toContain("event: sync");
-  expect(parse(greeting).revision).toBe(initial.revision);
-  const restricted = await open(created.body.secret);
-  try {
-    expect(decoder.decode((await restricted.read()).value)).toBe("retry: 3000\n\n");
-    await h.tick();
-    expect(parse(await next()).changes).toEqual([{ resource: "tokens" }]);
-    await restricted.read();
-    const s = await h.createSchedule();
-    const event = parse(await next());
-    expect(event.previous).not.toBe(initial.revision);
-    expect(event.changes).toContainEqual({ resource: "schedules", id: s.id });
-    expect(decoder.decode((await restricted.read()).value)).toMatch(/^event: change\ndata: [0-9]+\n\n$/);
-    await h.call("POST", `/api/schedules/${s.id}/trigger`);
-    const triggered = parse(await next());
-    expect(triggered.previous).toBe(event.revision);
-    expect(triggered.changes).toContainEqual({ resource: "attempts", id: s.id });
-    expect(triggered.changes).toContainEqual({ resource: "runs", repository: REPOS[0] });
-  } finally {
-    await restricted.cancel();
-  }
+  const events = await h.openEvents();
+  const greeting = await events.next();
+  expect(greeting?.event).toBe("sync");
+  expect(JSON.parse(greeting!.data!).revision).toBe(initial.revision);
+  const restricted = await h.openEvents({ token: created.secret });
+  expect((await restricted.nextFrame())?.raw).toBe("retry: 3000\n\n");
+  await h.tick();
+  expect((await events.nextJson()).changes).toEqual([{ resource: "tokens" }]);
+  await restricted.next();
+  const s = await h.createSchedule();
+  const event = await events.nextJson();
+  expect(event.previous).not.toBe(initial.revision);
+  expect(event.changes).toContainEqual({ resource: "schedules", id: s.id });
+  expect((await restricted.next())?.raw).toMatch(/^event: change\ndata: [0-9]+\n\n$/);
+  await h.call("POST", `/api/schedules/${s.id}/trigger`);
+  const triggered = await events.nextJson();
+  expect(triggered.previous).toBe(event.revision);
+  expect(triggered.changes).toContainEqual({ resource: "attempts", id: s.id });
+  expect(triggered.changes).toContainEqual({ resource: "runs", repository: REPOS[0] });
 });
 
 test("revisions go on after a restart, and a page that reconnects is told exactly what it missed", async () => {
@@ -419,11 +390,10 @@ test("revisions go on after a restart, and a page that reconnects is told exactl
   const revision = async () => firstView((await h.call("GET", "/")).text).revision as string;
   /** What a page that last heard `since` is told on connecting; undefined says to read everything. */
   const missed = async (since: string, headers: Record<string, string> = {}) => {
-    const url = `${TEST_ORIGIN}/api/events?scoped=1&since=${encodeURIComponent(since)}`;
-    const stream = (await h.app.fetch(new Request(url, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}`, ...headers } }))).body!.getReader();
-    const greeting = decoder.decode((await stream.read()).value);
-    await stream.cancel();
-    return JSON.parse(greeting.split("data: ")[1]!).changes;
+    const stream = await h.openEvents({ since, headers });
+    const greeting = await stream.nextJson();
+    await stream.close();
+    return greeting.changes;
   };
   const first = await revision();
   const { id } = await h.createSchedule();
@@ -461,9 +431,8 @@ test("review totals follow unknown attempts and return to zero without reloading
   h = await harness();
   const a = await h.createSchedule();
   const b = await h.createSchedule({ repository: REPOS[1] });
-  const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
-  reader = res.body!.getReader();
-  const count = async () => JSON.parse((await next()).split("data: ")[1]!).reviewCount;
+  const events = await h.openEvents();
+  const count = async () => (await events.nextJson()).reviewCount;
   expect(await count()).toBe(0);
   const ids = [];
   for (const schedule of [a, b]) {
@@ -480,15 +449,14 @@ test("review totals follow unknown attempts and return to zero without reloading
 
 test("an open event stream is told about API writes and scheduler ticks that change something, and nothing else", async () => {
   h = await harness({ start: "2026-11-02T12:00:30Z" });
-  const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
-  expect(res.headers.get("content-type")).toBe("text/event-stream");
-  reader = res.body!.getReader();
-  expect(await next()).toBe("retry: 3000\n\n");
+  const events = await h.openEvents({ scoped: false });
+  expect(events.response.headers.get("content-type")).toBe("text/event-stream");
+  expect((await events.nextFrame())?.raw).toBe("retry: 3000\n\n");
 
   await h.createSchedule({ cron: "* * * * *" });
-  expect(await next()).toStartWith("event: change\n");
+  expect((await events.next())?.event).toBe("change");
 
-  const change = next();
+  const change = events.next();
   await h.tick(); // nothing is due yet
   h.clock.advance(10_000);
   await h.tick(); // nor ten seconds on: a tick with nothing to do writes nothing
@@ -497,23 +465,22 @@ test("an open event stream is told about API writes and scheduler ticks that cha
 
   h.clock.advance(MINUTE);
   await h.tick(); // the minute's occurrence is dispatched
-  expect(await change).toStartWith("event: change\n");
+  expect((await change)?.event).toBe("change");
 });
 
 test("an open event stream learns of a token's new last-used time at the next tick", async () => {
   h = await harness();
-  const created = await h.call("POST", "/api/tokens", { name: "agent", repositories: null });
-  const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
-  reader = res.body!.getReader();
-  await next(); // the retry line
-  const change = next();
+  const created = await h.issueToken();
+  const events = await h.openEvents({ scoped: false });
+  await events.nextFrame(); // the retry line
+  const change = events.next();
 
   await h.tick();
   expect(Bun.peek.status(change)).toBe("pending");
 
-  await h.call("GET", "/api/meta", undefined, { authorization: `Bearer ${created.body.secret}` });
+  await h.call("GET", "/api/meta", undefined, created.headers);
   await h.tick();
-  expect(await change).toStartWith("event: change\n");
+  expect((await change)?.event).toBe("change");
 });
 
 test("the event stream requires the operator credential", async () => {
@@ -523,63 +490,41 @@ test("the event stream requires the operator credential", async () => {
 
 test("an operator session event stream ends on logout without affecting other sessions, and ends on session expiry", async () => {
   h = await harness();
-  const signIn = async () => {
-    const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
-    expect(res.status).toBe(303);
-    return res.headers.get("set-cookie")!.split(";")[0]!;
-  };
   const openSession = async (cookie: string) => {
-    const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { cookie } }));
-    expect(res.status).toBe(200);
-    const stream = res.body!.getReader();
-    readers.push(stream);
-    const sync = await within(stream.read(), "initial session stream sync");
-    expect(sync.done).toBe(false);
-    expect(decoder.decode(sync.value)).toContain("event: sync");
+    const stream = await h.openEvents({ cookie });
+    expect((await stream.next("initial session stream sync"))?.event).toBe("sync");
     return stream;
   };
 
-  const firstCookie = await signIn();
-  const secondCookie = await signIn();
+  const { cookie: firstCookie } = await h.signIn();
+  const { cookie: secondCookie } = await h.signIn();
   const first = await openSession(firstCookie);
   const second = await openSession(secondCookie);
 
   // Confirm both streams are alive and receiving scoped events before logout.
   await h.createSchedule({ name: "BeforeLogout" });
-  expect(decoder.decode((await within(first.read(), "first stream event")).value)).toContain("event: change");
-  expect(decoder.decode((await within(second.read(), "second stream event")).value)).toContain("event: change");
+  expect((await first.next("first stream event"))?.event).toBe("change");
+  expect((await second.next("second stream event"))?.event).toBe("change");
 
   // Logging out the first session closes its stream immediately with no further change events.
   const out = await h.app.fetch(new Request(`${TEST_ORIGIN}/logout`, { method: "POST", headers: { cookie: firstCookie } }));
   expect(out.status).toBe(303);
   await h.createSchedule({ name: "AfterLogout" });
-  expect((await within(first.read(), "logged-out stream to close")).done).toBe(true);
+  expect(await first.next("logged-out stream to close")).toBeNull();
   // The other operator session's stream stays open and receives the new change.
-  let secondChunk = "";
-  while (!secondChunk.includes("schedules")) {
-    const nextChunk = await within(second.read(), "second stream event after first logout");
-    expect(nextChunk.done).toBe(false);
-    secondChunk += decoder.decode(nextChunk.value);
+  let secondEvent = await second.next("second stream event after first logout");
+  while (secondEvent && !secondEvent.data?.includes("schedules")) {
+    secondEvent = await second.next("second stream event after first logout");
   }
-  expect(secondChunk).toContain("event: change");
+  expect(secondEvent?.event).toBe("change");
 
   // A session that expires while its SSE stream is open closes on the periodic 60s liveness check.
-  const expectClosed = async (stream: ReadableStreamDefaultReader<Uint8Array>, label: string) => {
-    const chunks: string[] = [];
-    for (;;) {
-      const nextChunk = await within(stream.read(), label);
-      if (nextChunk.done) return chunks;
-      const text = decoder.decode(nextChunk.value);
-      expect(text).not.toContain("event:");
-      chunks.push(text);
-    }
-  };
   jest.useFakeTimers();
-  const expiringCookie = await signIn();
+  const { cookie: expiringCookie } = await h.signIn();
   const expiring = await openSession(expiringCookie);
   await h.createSchedule({ name: "BeforeExpiry" });
-  expect(decoder.decode((await within(expiring.read(), "expiring stream alive")).value)).toContain("event: change");
+  expect((await expiring.next("expiring stream alive"))?.event).toBe("change");
   h.clock.advance(31 * 24 * 60 * MINUTE);
   jest.advanceTimersByTime(MINUTE);
-  await expectClosed(expiring, "expired session stream to close");
+  expect(await expiring.next("expired session stream to close")).toBeNull();
 });

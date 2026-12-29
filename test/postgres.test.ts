@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { TAG_LAST_RELEASE } from "../src/fake-github";
-import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, postgresErrorServer, TEST_ORIGIN, within, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, emptyDatabase, harness, postgresErrorServer, requestsDuring, TEST_ORIGIN, within, type Harness } from "./harness";
 
 let h: Harness | undefined;
 const after: (() => unknown)[] = [];
@@ -240,30 +240,14 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
   type Copy = Awaited<ReturnType<typeof copies>>[number];
 
   /** An open page: what it is told on connecting, and then as it comes. */
-  async function open({ app }: Copy, since = "", token = OPERATOR_TOKEN) {
-    const res = await app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1&since=${encodeURIComponent(since)}`, { headers: { authorization: `Bearer ${token}` } }));
-    expect(res.status).toBe(200);
-    const reader = res.body!.getReader();
-    after.push(() => reader.cancel());
-    const waiting: any[] = [];
-    let buffer = "";
-    async function read(): Promise<any> {
-      while (!waiting.length) {
-        const { done, value } = await reader.read();
-        if (done) return null;
-        buffer += new TextDecoder().decode(value);
-        const events = buffer.split("\n\n");
-        buffer = events.pop()!;
-        waiting.push(...events.flatMap((event) => event.match(/^data: (.*)$/m)?.[1] ?? []).map((data) => JSON.parse(data)));
-      }
-      return waiting.shift();
-    }
-    const next = () => within(read(), "a change on the other copy's event stream");
+  async function open(copy: Copy, since = "", token = OPERATOR_TOKEN) {
+    const stream = await copy.openEvents({ since, token });
+    const next = () => stream.nextJson("a change on the other copy's event stream");
     /** Collect through the named change, or through closure for a revoked token. */
     async function collect(resource?: string) {
       const events = [];
       for (;;) {
-        const event = await read();
+        const event = await next();
         if (!event) {
           if (resource) throw new Error(`Stream closed before ${resource} changed`);
           return events;
@@ -280,7 +264,7 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
   }
   const told = (events: any[], resource: string) => events.flatMap((e) => e.changes).filter((c) => c.resource === resource);
   /** A change through a copy that nothing else in a test makes. */
-  const last = ({ call }: Copy) => call("POST", "/api/tokens", { name: "last", repositories: null });
+  const last = (copy: Copy) => copy.issueToken({ name: "last" });
 
   test("a delivery to one has a page on the other told once", async () => {
     const [a, b] = await copies();
@@ -407,35 +391,25 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
 
   test("a token revoked through one loses its open stream on the other", async () => {
     const [a, b] = await copies();
-    const { token, secret } = (await a.call("POST", "/api/tokens", { name: "agent", repositories: null, permissions: { read: "all" } })).body;
+    const { id, secret } = await a.issueToken({ permissions: { read: "all" } });
     const stream = await open(b, "", secret);
-    await a.call("DELETE", `/api/tokens/${token.id}`);
+    await a.call("DELETE", `/api/tokens/${id}`);
     await stream.closed();
   });
 
   test("an operator session signed out on one copy loses its open stream on the other without receiving later changes", async () => {
     const [a, b] = await copies();
-    const signedIn = await a.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
-    expect(signedIn.status).toBe(303);
-    const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+    const { cookie } = await a.signIn();
 
-    const res = await b.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { cookie } }));
-    expect(res.status).toBe(200);
-    const reader = res.body!.getReader();
-    after.push(() => reader.cancel());
-    const decoder = new TextDecoder();
-    expect(decoder.decode((await within(reader.read(), "initial sync")).value)).toContain("event: sync");
+    const stream = await b.openEvents({ cookie });
+    expect((await stream.next("initial sync"))?.event).toBe("sync");
 
     await h!.createSchedule({ name: "BeforeCrossCopyLogout" });
-    expect(decoder.decode((await within(reader.read(), "change before logout")).value)).toContain("event: change");
+    expect((await stream.next("change before logout"))?.event).toBe("change");
 
     expect((await a.app.fetch(new Request(`${TEST_ORIGIN}/logout`, { method: "POST", headers: { cookie } }))).status).toBe(303);
     await h!.createSchedule({ name: "AfterCrossCopyLogout" });
-    for (;;) {
-      const chunk = await within(reader.read(), "cross-copy logged-out stream to close");
-      if (chunk.done) break;
-      expect(decoder.decode(chunk.value)).not.toContain("event:");
-    }
+    expect(await stream.next("cross-copy logged-out stream to close")).toBeNull();
   });
 
   test("a rate limit one meets stops the other's requests for that installation until it ends, and no others", async () => {
@@ -446,9 +420,7 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
     const { id } = await h!.createSchedule();
     h!.fake.faults.dispatch.push({ kind: "status", status: 429, headers: { "retry-after": "120" }, body: { message: "API rate limit exceeded" } });
     await a.call("POST", `/api/schedules/${id}/trigger`);
-    const before = h!.fake.requests.length;
-    expect(await refs(repository)).toBe(502);
-    expect(h!.fake.requests).toHaveLength(before);
+    expect(await requestsDuring(h!.fake, async () => expect(await refs(repository)).toBe(502))).toEqual([]);
     expect(await refs(other)).toBe(200);
     h!.clock.advance(2 * MINUTE);
     expect(await refs(repository)).toBe(200);
