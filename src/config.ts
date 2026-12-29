@@ -28,6 +28,8 @@ export type Config = {
   cowtail: CowtailConfig | null;
   cleanupToken?: string;
   kanvil: { url: string; token: string } | null;
+  /** External base URL from PUBLIC_URL when valid, without a trailing slash; null when unset. */
+  publicUrl: string | null;
   /** Pocket ID (or any OIDC provider) sign-in; null when OIDC_ISSUER_URL is unset. */
   oidc: OidcConfig | null;
   relay: { host: string; publicUrl?: string; token: string; ca: string; ports: [number, number] } | null;
@@ -136,14 +138,15 @@ function service(env: Env, errors: string[], name: "COWTAIL" | "KANVIL") {
   return { url: url.origin + url.pathname.replace(/\/$/, ""), token };
 }
 
+function loadPublicUrl(env: Env): string | null {
+  const publicUrl = parseUrl(env.PUBLIC_URL?.trim());
+  return publicUrl && isSecureOrLoopback(publicUrl) ? publicUrl.origin + publicUrl.pathname.replace(/\/$/, "") : null;
+}
+
 function loadCowtail(env: Env, errors: string[]): CowtailConfig | null {
   const cowtail = service(env, errors, "COWTAIL");
   if (!cowtail) return null;
-  const publicUrl = parseUrl(env.PUBLIC_URL?.trim());
-  return {
-    ...cowtail,
-    publicUrl: publicUrl && isSecureOrLoopback(publicUrl) ? publicUrl.origin + publicUrl.pathname.replace(/\/$/, "") : null,
-  };
+  return { ...cowtail, publicUrl: loadPublicUrl(env) };
 }
 
 /** `NAME` or the contents of the file named by `NAME_FILE`. */
@@ -246,6 +249,7 @@ export function loadConfig(env: Env = process.env): Config {
     apple: fakeGitHub ? [] : loadApple(env, errors),
     cleanupToken: secret(env, "KANVIL_CLEANUP_TOKEN"),
     kanvil: service(env, errors, "KANVIL"),
+    publicUrl: loadPublicUrl(env),
     oidc: loadOidc(env, errors),
     github: {
       apiUrl: (env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/$/, ""),

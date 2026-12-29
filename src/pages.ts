@@ -41,7 +41,8 @@ export const DUO_USER_AGENT_PREFIX = "SchedulerDuo/";
 const TITLE = "Pipeline";
 export const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
+  // `same-origin` still omits Referer on cross-origin navigations while preserving Origin on same-origin form POSTs.
+  "Referrer-Policy": "same-origin",
 };
 
 /** A template in `public/`, read once: the files of a running build do not change. */

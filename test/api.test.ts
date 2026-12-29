@@ -50,6 +50,58 @@ describe("authentication", () => {
     h.clock.advance(30 * 24 * 60 * MINUTE);
     expect((await h.call("GET", "/api/schedules", undefined, fresh)).status).toBe(401);
   });
+
+  test("POST /login and POST /logout enforce same-origin headers and PUBLIC_URL without trusting forwarded headers", async () => {
+    h = await harness();
+    const login = (headers: Record<string, string> = {}) =>
+      h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", headers, body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+    const logout = (cookie: string, headers: Record<string, string> = {}) =>
+      h.app.fetch(new Request(`${TEST_ORIGIN}/logout`, { method: "POST", headers: { cookie, ...headers } }));
+
+    // Login and app pages use same-origin Referrer-Policy so browsers send a real Origin on form POSTs.
+    expect((await h.app.fetch(new Request(`${TEST_ORIGIN}/login`))).headers.get("referrer-policy")).toBe("same-origin");
+
+    // Same-origin and non-browser requests establish a session.
+    const signedIn = await login({ origin: TEST_ORIGIN, "sec-fetch-site": "same-origin" });
+    expect(signedIn.status).toBe(303);
+    const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+    const session = { authorization: "", cookie };
+    expect((await h.call("GET", "/api/schedules", undefined, session)).status).toBe(200);
+
+    // Cross-origin, same-site, opaque, and forged forwarded-header requests are rejected without side effects.
+    const rejectedHeaders: Record<string, string>[] = [
+      { origin: "http://sibling.pipeline.test" },
+      { origin: "https://evil.example" },
+      { origin: "null" },
+      { "sec-fetch-site": "cross-site" },
+      { "sec-fetch-site": "same-site" },
+      { origin: TEST_ORIGIN, "sec-fetch-site": "same-site" },
+      { origin: "https://evil.example", "sec-fetch-site": "same-origin" },
+      { origin: "https://pipeline.test", "x-forwarded-proto": "https", "x-forwarded-host": "pipeline.test" },
+    ];
+    for (const headers of rejectedHeaders) {
+      const badLogin = await login(headers);
+      expect([headers, badLogin.status, badLogin.headers.get("set-cookie")]).toEqual([headers, 403, null]);
+      const badLogout = await logout(cookie, headers);
+      expect([headers, badLogout.status, badLogout.headers.get("set-cookie")]).toEqual([headers, 403, null]);
+    }
+    expect((await h.call("GET", "/api/schedules", undefined, session)).status).toBe(200);
+
+    // Sec-Fetch-Site: none with matching Origin is allowed and revokes the session.
+    const signedOut = await logout(cookie, { origin: TEST_ORIGIN, "sec-fetch-site": "none" });
+    expect(signedOut.status).toBe(303);
+    expect((await h.call("GET", "/api/schedules", undefined, session)).status).toBe(401);
+
+    // PUBLIC_URL widens the accepted Origin to the configured public origin (even without OIDC or Cowtail).
+    await h.restart({ PUBLIC_URL: "https://pipeline.example.com/sub" });
+    const proxyLogin = await login({ origin: "https://pipeline.example.com", "sec-fetch-site": "same-origin" });
+    expect(proxyLogin.status).toBe(303);
+    const proxyCookie = proxyLogin.headers.get("set-cookie")!.split(";")[0]!;
+    expect((await logout(proxyCookie, { origin: "https://other.example.com" })).status).toBe(403);
+    expect((await h.call("GET", "/api/schedules", undefined, { authorization: "", cookie: proxyCookie })).status).toBe(200);
+    expect((await logout(proxyCookie, { origin: "https://pipeline.example.com", "sec-fetch-site": "same-origin" })).status).toBe(303);
+    expect((await h.call("GET", "/api/schedules", undefined, { authorization: "", cookie: proxyCookie })).status).toBe(401);
+  });
 });
 
 test("release pages share immutable first-paint assets and inline just the sprite markup", async () => {

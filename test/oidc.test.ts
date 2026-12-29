@@ -1,5 +1,5 @@
 import { clientAssets, pages } from "./assets";
-import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,12 +8,15 @@ import type { App } from "../src/app";
 import { ConfigError, loadConfig } from "../src/config";
 import { DatabaseUnavailable } from "../src/database";
 import { FakeOidc, type FakeUser, type TokenFault } from "./fake-oidc";
-import { MINUTE, OPERATOR_TOKEN, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, harness, TEST_ORIGIN, within, type Harness } from "./harness";
 
 let h: Harness;
 let idp: FakeOidc;
+const streams: ReadableStreamDefaultReader<Uint8Array>[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   setSystemTime();
+  while (streams.length) await streams.pop()!.cancel();
   await h?.cleanup();
   idp?.stop();
 });
@@ -205,6 +208,96 @@ describe("OIDC sign-in", () => {
     idp.groupsOverride = [];
     h.clock.advance(2 * MINUTE);
     expect((await browser("/api/meta", { cookie })).status).toBe(401);
+  });
+
+  test("a non-refreshable OIDC session is rejected immediately when OIDC is disabled, while operator-token sessions remain active", async () => {
+    await setup();
+    const { callback } = await signIn(ADA);
+    const oidcCookie = `gs_session=${cookieValue(setCookie(callback, "gs_session"))}`;
+    const tokenSignIn = await browser("/login", { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) });
+    const tokenCookie = `gs_session=${cookieValue(setCookie(tokenSignIn, "gs_session"))}`;
+
+    expect((await browser("/api/meta", { cookie: oidcCookie })).status).toBe(200);
+    expect(await (await browser("/", { cookie: oidcCookie })).text()).toContain("/schedules.js");
+
+    await h.restart({ OIDC_ISSUER_URL: "", OIDC_CLIENT_ID: "", OIDC_CLIENT_SECRET: "", OIDC_ALLOWED_GROUPS: "" });
+
+    expect((await browser("/api/meta", { cookie: oidcCookie })).status).toBe(401);
+    const page = await browser("/", { cookie: oidcCookie });
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('action="/login"');
+    expect(html).not.toContain('id="first-view"');
+    expect((await browser("/api/meta", { cookie: tokenCookie })).status).toBe(200);
+  });
+
+  test("an OIDC operator SSE stream closes on revocation, survives transient provider outages, and closes on periodic liveness recheck", async () => {
+    await setup();
+    idp.refreshable = true;
+    const decoder = new TextDecoder();
+    const openStream = async (cookie: string) => {
+      const res = await browser("/api/events?scoped=1", { cookie });
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      streams.push(reader);
+      const sync = await within(reader.read(), "OIDC stream initial sync");
+      expect(sync.done).toBe(false);
+      expect(decoder.decode(sync.value)).toContain("event: sync");
+      return reader;
+    };
+
+    const expectClosed = async (reader: ReadableStreamDefaultReader<Uint8Array>, label: string) => {
+      for (;;) {
+        const chunk = await within(reader.read(), label);
+        if (chunk.done) return;
+        expect(decoder.decode(chunk.value)).not.toContain("event:");
+      }
+    };
+
+    // 1. Revocation during Auth.check() / endRefusedSession() closes an open SSE stream immediately.
+    const first = await signIn(ADA);
+    const firstCookie = `gs_session=${cookieValue(setCookie(first.callback, "gs_session"))}`;
+    const firstStream = await openStream(firstCookie);
+    idp.groupsOverride = [];
+    h.clock.advance(2 * MINUTE);
+    expect((await browser("/api/meta", { cookie: firstCookie })).status).toBe(401);
+    await h.createSchedule({ name: "AfterOidcRevocation" });
+    await expectClosed(firstStream, "revoked OIDC stream to close");
+
+    // 2. Periodic 60s liveness check preserves the stream on ProviderUnavailable and closes it on refusal.
+    idp.groupsOverride = undefined;
+    const second = await signIn(ADA);
+    const secondCookie = `gs_session=${cookieValue(setCookie(second.callback, "gs_session"))}`;
+    jest.useFakeTimers();
+    const secondStream = await openStream(secondCookie);
+
+    const outageCheck = idp.holdNext("/userinfo");
+    idp.userInfoUnavailable = true;
+    h.clock.advance(2 * MINUTE);
+    jest.advanceTimersByTime(MINUTE);
+    await within(outageCheck.captured, "periodic check to query provider during outage");
+    // Joining the in-flight check guarantees the periodic timer's ProviderUnavailable settles before the next step.
+    const outageStatus = browser("/api/meta", { cookie: secondCookie });
+    outageCheck.release();
+    expect((await outageStatus).status).toBe(503);
+
+    await h.createSchedule({ name: "DuringOutage" });
+    let duringOutage = "";
+    while (!duringOutage.includes("event: change")) {
+      const chunk = await within(secondStream.read(), "stream stays open during provider outage");
+      expect(chunk.done).toBe(false);
+      duringOutage += decoder.decode(chunk.value);
+    }
+    expect(duringOutage).toContain("schedules");
+
+    const refusalCheck = idp.holdNext("/userinfo");
+    idp.userInfoUnavailable = false;
+    idp.groupsOverride = [];
+    h.clock.advance(2 * MINUTE);
+    jest.advanceTimersByTime(MINUTE);
+    await within(refusalCheck.captured, "periodic check to query provider for refusal");
+    refusalCheck.release();
+    await expectClosed(secondStream, "refused OIDC stream to close on periodic check");
   });
 
   test("a provider outage leaves operator-token sign-in available without losing the SSO session", async () => {

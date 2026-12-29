@@ -1,13 +1,16 @@
 import { pages } from "./assets";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { CHANGES_KEPT } from "../src/store";
 import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, harness, TEST_ORIGIN, within, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
 afterEach(async () => {
+  jest.useRealTimers();
   await reader?.cancel();
   reader = undefined;
+  while (readers.length) await readers.pop()!.cancel();
   await h?.cleanup();
 });
 
@@ -516,4 +519,67 @@ test("an open event stream learns of a token's new last-used time at the next ti
 test("the event stream requires the operator credential", async () => {
   h = await harness();
   expect((await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`))).status).toBe(401);
+});
+
+test("an operator session event stream ends on logout without affecting other sessions, and ends on session expiry", async () => {
+  h = await harness();
+  const signIn = async () => {
+    const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+    expect(res.status).toBe(303);
+    return res.headers.get("set-cookie")!.split(";")[0]!;
+  };
+  const openSession = async (cookie: string) => {
+    const res = await h.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { cookie } }));
+    expect(res.status).toBe(200);
+    const stream = res.body!.getReader();
+    readers.push(stream);
+    const sync = await within(stream.read(), "initial session stream sync");
+    expect(sync.done).toBe(false);
+    expect(decoder.decode(sync.value)).toContain("event: sync");
+    return stream;
+  };
+
+  const firstCookie = await signIn();
+  const secondCookie = await signIn();
+  const first = await openSession(firstCookie);
+  const second = await openSession(secondCookie);
+
+  // Confirm both streams are alive and receiving scoped events before logout.
+  await h.createSchedule({ name: "BeforeLogout" });
+  expect(decoder.decode((await within(first.read(), "first stream event")).value)).toContain("event: change");
+  expect(decoder.decode((await within(second.read(), "second stream event")).value)).toContain("event: change");
+
+  // Logging out the first session closes its stream immediately with no further change events.
+  const out = await h.app.fetch(new Request(`${TEST_ORIGIN}/logout`, { method: "POST", headers: { cookie: firstCookie } }));
+  expect(out.status).toBe(303);
+  await h.createSchedule({ name: "AfterLogout" });
+  expect((await within(first.read(), "logged-out stream to close")).done).toBe(true);
+  // The other operator session's stream stays open and receives the new change.
+  let secondChunk = "";
+  while (!secondChunk.includes("schedules")) {
+    const nextChunk = await within(second.read(), "second stream event after first logout");
+    expect(nextChunk.done).toBe(false);
+    secondChunk += decoder.decode(nextChunk.value);
+  }
+  expect(secondChunk).toContain("event: change");
+
+  // A session that expires while its SSE stream is open closes on the periodic 60s liveness check.
+  const expectClosed = async (stream: ReadableStreamDefaultReader<Uint8Array>, label: string) => {
+    const chunks: string[] = [];
+    for (;;) {
+      const nextChunk = await within(stream.read(), label);
+      if (nextChunk.done) return chunks;
+      const text = decoder.decode(nextChunk.value);
+      expect(text).not.toContain("event:");
+      chunks.push(text);
+    }
+  };
+  jest.useFakeTimers();
+  const expiringCookie = await signIn();
+  const expiring = await openSession(expiringCookie);
+  await h.createSchedule({ name: "BeforeExpiry" });
+  expect(decoder.decode((await within(expiring.read(), "expiring stream alive")).value)).toContain("event: change");
+  h.clock.advance(31 * 24 * 60 * MINUTE);
+  jest.advanceTimersByTime(MINUTE);
+  await expectClosed(expiring, "expired session stream to close");
 });

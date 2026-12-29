@@ -392,6 +392,31 @@ describe.if(Boolean(POSTGRES))("two copies on one Postgres database", () => {
     await stream.closed();
   });
 
+  test("an operator session signed out on one copy loses its open stream on the other without receiving later changes", async () => {
+    const [a, b] = await copies();
+    const signedIn = await a.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", body: new URLSearchParams({ token: OPERATOR_TOKEN }) }));
+    expect(signedIn.status).toBe(303);
+    const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+
+    const res = await b.app.fetch(new Request(`${TEST_ORIGIN}/api/events?scoped=1`, { headers: { cookie } }));
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    after.push(() => reader.cancel());
+    const decoder = new TextDecoder();
+    expect(decoder.decode((await within(reader.read(), "initial sync")).value)).toContain("event: sync");
+
+    await h!.createSchedule({ name: "BeforeCrossCopyLogout" });
+    expect(decoder.decode((await within(reader.read(), "change before logout")).value)).toContain("event: change");
+
+    expect((await a.app.fetch(new Request(`${TEST_ORIGIN}/logout`, { method: "POST", headers: { cookie } }))).status).toBe(303);
+    await h!.createSchedule({ name: "AfterCrossCopyLogout" });
+    for (;;) {
+      const chunk = await within(reader.read(), "cross-copy logged-out stream to close");
+      if (chunk.done) break;
+      expect(decoder.decode(chunk.value)).not.toContain("event:");
+    }
+  });
+
   test("a rate limit one meets stops the other's requests for that installation until it ends, and no others", async () => {
     const other = "other-org/tools";
     const [a, b] = await copies({ repositories: [repository, other] });
