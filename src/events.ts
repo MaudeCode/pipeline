@@ -143,9 +143,10 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
         if (change.resource === "sessions") endSessionStreams(change.key);
       }
       if (webhookChanged) await syncWebhookSecret();
-      const previous = revision();
-      published = newest;
-      if (streams.size === 0) return;
+      if (streams.size === 0) {
+        published = newest;
+        return;
+      }
       const changes = forPages(logged);
       let hasScoped = false;
       let hasOpaque = false;
@@ -153,14 +154,14 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
         if (s.kind === "scoped") hasScoped = true;
         else if (s.kind === "opaque") hasOpaque = true;
       }
-      let scopedBytes: Uint8Array | null = null;
-      if (hasScoped) {
-        const review = !changes || changes.some((c) => c.resource === "attempts" || c.resource === "schedules") ? await reviewBadge() : null;
-        const webhooks = await webhooksWork();
-        // Without `changes`, the log no longer had them all, and a page reads everything.
-        const scoped = JSON.stringify({ previous, revision: revision(), ...(changes && { changes }), webhooks, ...review });
-        scopedBytes = encoder.encode(`event: change\nid: ${revision()}\ndata: ${scoped}\n\n`);
-      }
+      const review = hasScoped && (!changes || changes.some((c) => c.resource === "attempts" || c.resource === "schedules")) ? await reviewBadge() : null;
+      const webhooks = hasScoped ? await webhooksWork() : false;
+      const previous = revision();
+      published = newest;
+      // Without `changes`, the log no longer had them all, and a page reads everything.
+      const scopedBytes = hasScoped
+        ? encoder.encode(`event: change\nid: ${revision()}\ndata: ${JSON.stringify({ previous, revision: revision(), ...(changes && { changes }), webhooks, ...review })}\n\n`)
+        : null;
       const opaqueBytes = hasOpaque && (!changes || changes.length)
         ? encoder.encode(`event: change\ndata: ${published}\n\n`)
         : null;

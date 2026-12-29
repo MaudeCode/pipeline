@@ -553,6 +553,13 @@ test("publish skips reviewBadge and webhooksWork when zero streams are connected
     expect((await stream.next("change"))?.event).toBe("change");
     expect(reviewSpy).toHaveBeenCalledTimes(1);
     expect(webhookSpy).toHaveBeenCalledTimes(1);
+
+    // A transient DB failure in webhooksWork must not advance published before broadcasting.
+    webhookSpy.mockRejectedValueOnce(new Error("transient webhook read failure"));
+    await h.createSchedule({ name: "RetryAfterPublishFailure" });
+    await h.tick();
+    const retried = await stream.nextJson("retried change after transient webhooksWork failure");
+    expect(retried.changes).toContainEqual(expect.objectContaining({ resource: "schedules" }));
   } finally {
     reviewSpy.mockRestore();
     webhookSpy.mockRestore();
