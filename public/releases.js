@@ -12,7 +12,7 @@ import { splitPage } from "./ui/split.js";
 import { block, detailHead, factList, hero } from "./ui/detail.js";
 import { api, following, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
 import { pageTitle, plural, repositoryName, repositoryOwner, runHref, sameName, when } from "./lib/format.js";
-import { $, badge, bone, button, el, externalLink, githubLink, relativeEl, show, showCount } from "./ui/elements.js";
+import { $, badge, bone, button, el, externalLink, githubLink, relativeEl, runBadge, show, showCount } from "./ui/elements.js";
 import { keyedList, pickItem, runItem, skeletonList } from "./ui/list.js";
 import { promotion, publicTag, releaseActions, waitMessage } from "./ui/release-actions.js";
 
@@ -290,7 +290,7 @@ function renderDetail() {
 
   show($("d-head"), [repository, v?.htmlUrl, v?.defaultBranch, Boolean(v), v?.patch?.afterDays], () => {
     // Its days are only known once the repository is read, so until then there is nothing to edit.
-    const patch = button(v?.patch ? `Automatic patch after ${plural(v.patch.afterDays, "day")}` : "Automatic patch release", "calendar-sync", async () => actions.openPatcher(repository), v?.patch ? "active" : "");
+    const patch = button(v?.patch ? `Automatic patch after ${plural(v.patch.afterDays, "day")}` : "Automatic patch release", "calendar-sync", async () => actions.openPatcher(repository), v?.patch ? "quiet active" : "quiet");
     patch.disabled = !v;
     const remove = button(
       "Remove from Releases",
@@ -300,7 +300,7 @@ function renderDetail() {
         ({ repositories } = await api("DELETE", `/api/release-repositories?${new URLSearchParams({ repository })}`));
         split.choose(null);
       },
-      "danger",
+      "quiet danger",
     );
     return [...detailHead(repositoryName(repository), `${repositoryOwner(repository)}${v ? ` · ${v.defaultBranch}` : ""}`, checked, ...(v ? [githubLink(v.htmlUrl)] : []), ...(repository === first.linked ? [] : [patch, remove])).children];
   });
@@ -326,20 +326,13 @@ function renderDetail() {
     }
     // How the latest release went, or a tag-last version on its way or failed; the badge opens that run.
     const run = v.attempt?.run ?? v.runs[0];
-    /** @param {any} item */
-    const runLink = (item, status = item.badge) => {
-      const link = el("a");
-      link.href = runHref(repository, item.id);
-      link.append(badge(status));
-      return link;
-    };
-    fact("Release run", [run ? runLink(run, releaseStatus(v)) : "—"]);
+    fact("Release run", [run ? runBadge(repository, run.id, releaseStatus(v)) : "—"]);
     const patch = !v.patch ? "Off" : v.patch.dueAt ? [el("code", v.next.patch), " ", relativeEl(v.patch.dueAt, true)] : `After ${plural(v.patch.afterDays, "day")}, from the first release`;
     fact("Automatic patch", [patch].flat(), v.patch ? "" : "muted");
     if (v.rebuild && v.latest) {
       const parts = /** @type {(Node | string)[]} */ ([el("code", v.rebuild.tag)]);
       const build = v.rebuild.run;
-      if (build) parts.push(" ", runLink(build));
+      if (build) parts.push(" ", runBadge(repository, build.id, build.badge));
       if (v.rebuild.available && !waitingRelease) {
         const publish = button("Publish new build", "refresh-cw", () => actions.cut(undefined, true), "quiet");
         publish.disabled = !fresh();
@@ -354,7 +347,7 @@ function renderDetail() {
       if (waitingPublic) {
         fact("Submission run", [waitMessage(waitingPublic)], "muted");
       } else {
-        if (submission) fact("Submission run", [el("code", tag), " ", runLink(submission.run)]);
+        if (submission) fact("Submission run", [el("code", tag), " ", runBadge(repository, submission.run.id, submission.run.badge)]);
         if (!submission?.run.active && !v.rebuild?.run?.active && !waitingRelease) {
           const submit = button(`${submission ? "Resubmit" : "Submit"} ${tag} for review`, null, () => actions.makePublic(repository, tag), "submit-build");
           submit.disabled = !fresh();

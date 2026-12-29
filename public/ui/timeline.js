@@ -2,8 +2,8 @@
 // One dispatch on a timeline.
 import { askFor, confirmAction } from "./confirm.js";
 import { api, refresh } from "../lib/api.js";
-import { runHref, TIME, when } from "../lib/format.js";
-import { agoEl, badge, button, el, toneDot } from "./elements.js";
+import { TIME, when } from "../lib/format.js";
+import { agoEl, badge, button, el, runBadge, toneDot } from "./elements.js";
 import { notify } from "./notify.js";
 
 /**
@@ -18,16 +18,13 @@ export function dispatchItem(o, { compact = false } = {}) {
   const li = el("li");
   // Once GitHub has a run, how that run went is what a person wants; until then, how the dispatch itself stands.
   const went = a?.workflow ?? o.summary;
-  const mark = badge(went);
-  mark.title = went.label;
   const state = el("span", undefined, "state");
-  if (a?.run) {
-    const run = el("a");
-    run.href = runHref(a.request.repository, a.run.id);
-    run.title = `${went.label} · run #${a.run.id}`;
-    run.append(mark, el("span", `, run #${a.run.id}`, "sr-only"));
-    state.append(run);
-  } else state.append(mark);
+  if (a?.run) state.append(runBadge(a.request.repository, a.run.id, went));
+  else {
+    const mark = badge(went);
+    mark.title = went.label;
+    state.append(mark);
+  }
   // Why it stands as it does, in one line: the whole of it is the tooltip, and a tap opens it in place.
   const why = [
     ...(compact ? [] : [o.repository]),
@@ -54,7 +51,7 @@ export function dispatchItem(o, { compact = false } = {}) {
         const { occurrence } = await api("POST", `/api/attempts/${a.id}/reconcile`);
         notify(occurrence.latestAttempt.run ? `Linked run #${occurrence.latestAttempt.run.id}` : "No unique matching run found", !occurrence.latestAttempt.run);
         await refresh();
-      }),
+      }, "quiet"),
     );
   }
   if (a?.needsReview) {
@@ -64,12 +61,12 @@ export function dispatchItem(o, { compact = false } = {}) {
         if (!value) return;
         await api("POST", `/api/attempts/${a.id}/resolve`, { outcome: "dispatched", runId: Number(value) });
         await refresh();
-      }),
+      }, "quiet"),
       button("Mark not dispatched", "ban", async () => {
         if (!(await confirmAction({ title: "Mark as not dispatched?", body: "This records that GitHub has no run for this dispatch. It is not retried by itself.", action: "Mark not dispatched" }))) return;
         await api("POST", `/api/attempts/${a.id}/resolve`, { outcome: "not_dispatched" });
         await refresh();
-      }),
+      }, "quiet"),
     );
   }
   // Under a day's heading the time of day is enough; in a schedule's own list, how long ago.

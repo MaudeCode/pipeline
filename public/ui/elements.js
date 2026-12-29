@@ -1,6 +1,6 @@
 // @ts-check
 // The smallest pieces every component is made of: elements, icons buttons, badges, placeholders, and updating without churn.
-import { ago, duration, relative, until, when } from "../lib/format.js";
+import { ago, duration, relative, runHref, until, when } from "../lib/format.js";
 import { notify } from "./notify.js";
 
 /** @param {string} id */
@@ -47,6 +47,15 @@ export function badge(b, { tag = "span", className = "" } = {}) {
   const node = el(tag, b.label, className ? `badge tone-${b.tone} ${className}` : `badge tone-${b.tone}`);
   if (tag === "button") /** @type {HTMLButtonElement} */ (node).type = "button";
   return node;
+}
+
+/** A status badge that opens a workflow run in Pipeline, with its label and run ID for hover and screen readers. @param {string} repository @param {number} runId @param {{label: string, tone: string}} status */
+export function runBadge(repository, runId, status) {
+  const link = el("a");
+  link.href = runHref(repository, runId);
+  link.title = `${status.label} · run #${runId}`;
+  link.append(badge(status), el("span", `, run #${runId}`, "sr-only"));
+  return link;
 }
 
 /**

@@ -57,12 +57,12 @@ function scheduleActions(s) {
       const { occurrence } = await api("POST", `/api/schedules/${s.id}/trigger`);
       notify(`${s.name}: ${occurrence.summary.label}`, occurrence.summary.tone === "error");
       await refresh();
-    }),
+    }, "quiet"),
     button(s.enabled ? "Pause" : "Resume", s.enabled ? "pause" : "play", async () => {
       await api("POST", `/api/schedules/${s.id}/${s.enabled ? "pause" : "resume"}`);
       await refresh();
-    }),
-    button("Edit", "pencil", async () => editor.open(s)),
+    }, "quiet"),
+    button("Edit", "pencil", async () => editor.open(s), "quiet"),
     button(
       "Delete",
       "trash-2",
@@ -73,7 +73,7 @@ function scheduleActions(s) {
         split.choose(null);
         await refresh();
       },
-      "danger",
+      "quiet danger",
     ),
   ];
 }

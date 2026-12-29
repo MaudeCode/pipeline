@@ -214,7 +214,7 @@ function renderDetail() {
   const message = retryReason && !idle && detail && "run" in detail ? `Showing the last update. ${retryReason}` : "";
   if (message !== warning) {
     if (message) notify(message, true);
-    else if ($("status").textContent === warning) notify("");
+    else if (document.getElementById("status")?.textContent === warning) notify("");
     warning = message;
   }
 }

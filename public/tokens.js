@@ -100,13 +100,13 @@ function renderDetail() {
 /** @param {any} t */
 function tokenDetails(t) {
   const actions = [
-    button("Edit", "pencil", async () => openEditor(t)),
+    button("Edit", "pencil", async () => openEditor(t), "quiet"),
     button("Regenerate", "rotate-ccw", async () => {
       if (!(await confirmAction({ title: `Regenerate ${t.name}?`, body: "Its current secret stops working at once. The new one is shown once.", action: "Regenerate", danger: true }))) return;
       const { token, secret } = await api("POST", `/api/tokens/${t.id}/regenerate`);
       showSecret(token.name, secret);
       await refresh();
-    }),
+    }, "quiet"),
     button(
       "Revoke",
       "ban",
@@ -117,7 +117,7 @@ function tokenDetails(t) {
         split.choose(null);
         await refresh();
       },
-      "danger",
+      "quiet danger",
     ),
   ];
   const used = el("div", undefined, "hero");

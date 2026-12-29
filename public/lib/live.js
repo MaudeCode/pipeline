@@ -1,6 +1,6 @@
 // @ts-check
 // Page lifecycle: SSE live updates, review-count sync, connection status banner, visibility/bfcache recovery, and adaptive polling.
-import { $, tick } from "../ui/elements.js";
+import { tick } from "../ui/elements.js";
 import { notify } from "../ui/notify.js";
 import { firstView } from "./cache.js";
 import { startRail } from "./duo.js";
@@ -218,7 +218,7 @@ export async function refresh(changes, fresh = false) {
   const pending = loadPage(changes, fresh).then(
     () => {
       if (generation.signal.aborted) return;
-      if (refreshError && $("status").textContent === refreshError) notify("");
+      if (refreshError && document.getElementById("status")?.textContent === refreshError) notify("");
       refreshError = "";
       if (synced && !refreshAgain && !queued.size) connection("");
     },

@@ -309,3 +309,169 @@ test("copyField({ masked: true }) masks by default, toggles visibility, and copi
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
   expect(toggle.children[0]?.children[0]?.getAttribute("href")).toBe("#i-eye");
 });
+
+test("runBadge() builds a linked run-status badge with tooltip and screen-reader run ID", async () => {
+  class FakeElement {
+    tagName: string;
+    className = "";
+    textContent = "";
+    href = "";
+    title = "";
+    children: FakeElement[] = [];
+    constructor(tag: string) {
+      this.tagName = tag;
+    }
+    append(...nodes: FakeElement[]) {
+      this.children.push(...nodes);
+    }
+  }
+
+  const fakeDocument = Object.assign(new EventTarget(), {
+    createElement: (tag: string) => new FakeElement(tag),
+  });
+
+  using _globals = browserGlobals(fakeDocument, {});
+  const elements = await import("../public/ui/elements.js") as Record<string, unknown>;
+  expect(typeof elements.runBadge).toBe("function");
+  const runBadge = elements.runBadge as (repository: string, runId: number, status: { label: string; tone: string }) => FakeElement;
+
+  const link = runBadge("example-org/api", 42, { label: "Succeeded", tone: "ok" });
+  expect(link.tagName).toBe("a");
+  expect(link.href).toBe("/runs?repository=example-org%2Fapi&run=42");
+  expect(link.title).toBe("Succeeded · run #42");
+  expect(link.children).toHaveLength(2);
+  expect(link.children[0]?.tagName).toBe("span");
+  expect(link.children[0]?.className).toBe("badge tone-ok");
+  expect(link.children[0]?.textContent).toBe("Succeeded");
+  expect(link.children[1]?.tagName).toBe("span");
+  expect(link.children[1]?.className).toBe("sr-only");
+  expect(link.children[1]?.textContent).toBe(", run #42");
+});
+
+test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses cleanly", async () => {
+  class FakeNode extends EventTarget {
+    tagName: string;
+    id = "";
+    className = "";
+    textContent = "";
+    title = "";
+    popover = "";
+    popoverOpen = false;
+    parentElement: FakeNode | null = null;
+    children: FakeNode[] = [];
+    attrs = new Map<string, string>();
+    constructor(tag: string) {
+      super();
+      this.tagName = tag;
+    }
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, value);
+    }
+    getAttribute(name: string) {
+      return this.attrs.get(name) ?? null;
+    }
+    append(...nodes: FakeNode[]) {
+      for (const node of nodes) {
+        if (node.parentElement) {
+          node.parentElement.children = node.parentElement.children.filter((c) => c !== node);
+        }
+        if (node.popoverOpen) node.popoverOpen = false;
+        node.parentElement = this;
+        this.children.push(node);
+      }
+    }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+      this.parentElement = null;
+      this.popoverOpen = false;
+    }
+    matches(selector: string) {
+      return selector === ":popover-open" ? this.popoverOpen : false;
+    }
+    showPopover() {
+      this.popoverOpen = true;
+    }
+    hidePopover() {
+      this.popoverOpen = false;
+    }
+  }
+
+  const body = new FakeNode("body");
+  let modals: FakeNode[] = [];
+  const observers: Array<{ callback: () => void; disconnected: boolean }> = [];
+  class FakeMutationObserver {
+    entry: { callback: () => void; disconnected: boolean };
+    constructor(callback: () => void) {
+      this.entry = { callback, disconnected: false };
+      observers.push(this.entry);
+    }
+    observe() {}
+    disconnect() {
+      this.entry.disconnected = true;
+    }
+  }
+
+  const fakeDocument = Object.assign(new EventTarget(), {
+    body,
+    createElement: (tag: string) => new FakeNode(tag),
+    getElementById: (id: string) => {
+      const find = (root: FakeNode): FakeNode | null => {
+        for (const child of root.children) {
+          if (child.id === id) return child;
+          const nested = find(child);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      return find(body);
+    },
+    querySelectorAll: (selector: string) => (selector === "dialog:modal" ? modals : []),
+  });
+
+  using _globals = browserGlobals(fakeDocument, { MutationObserver: FakeMutationObserver });
+  const { notify } = await import("../public/ui/notify.js");
+
+  try {
+    // Clearing before any notification does not create a mount.
+    notify("");
+    expect(fakeDocument.getElementById("status")).toBeNull();
+
+    // First notification lazily creates #status with popover and live-region semantics.
+    notify("Saved");
+    const status = fakeDocument.getElementById("status");
+    expect(status).not.toBeNull();
+    expect(status?.tagName).toBe("p");
+    expect(status?.popover).toBe("manual");
+    expect(status?.getAttribute("role")).toBe("status");
+    expect(status?.getAttribute("aria-live")).toBe("polite");
+    expect(status?.title).toBe("Dismiss");
+    expect(status?.textContent).toBe("Saved");
+    expect(status?.className).toBe("");
+    expect(status?.parentElement).toBe(body);
+    expect(status?.popoverOpen).toBe(true);
+
+    // Opening a modal dialog moves the active notification into the modal so clicks still reach it.
+    const dialog = new FakeNode("dialog");
+    body.append(dialog);
+    modals = [dialog];
+    observers.at(-1)?.callback();
+    expect(status?.parentElement).toBe(dialog);
+    expect(status?.popoverOpen).toBe(true);
+
+    // Closing the modal moves the active notification back to document.body and keeps it open.
+    modals = [];
+    observers.at(-1)?.callback();
+    expect(status?.parentElement).toBe(body);
+    expect(status?.popoverOpen).toBe(true);
+
+    // Clicking #status dismisses it cleanly while keeping the live region attached with empty text.
+    status?.dispatchEvent(new Event("click"));
+    expect(status?.textContent).toBe("");
+    expect(status?.popoverOpen).toBe(false);
+    expect(status?.parentElement).toBe(body);
+    expect(observers.at(-1)?.disconnected).toBe(true);
+  } finally {
+    notify("");
+  }
+});

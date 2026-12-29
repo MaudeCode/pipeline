@@ -129,7 +129,7 @@ function relayPanel() {
     ],
     onChange: draw,
   });
-  tools.prepend(button("Refresh Relay", "refresh-cw", () => load()));
+  tools.prepend(button("Refresh Relay", "refresh-cw", () => load(), "quiet"));
   stats.append(bone("w1"));
 
   function draw() {
