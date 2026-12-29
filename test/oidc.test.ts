@@ -280,6 +280,52 @@ describe("OIDC sign-in", () => {
     expect((await browser("/api/meta", { cookie })).status).toBe(401);
   });
 
+  test("recovers from an early UserInfo 401 by refreshing tokens once without losing the session", async () => {
+    await setup();
+    idp.refreshable = true;
+    const { callback } = await signIn(ADA);
+    const cookie = `gs_session=${cookieValue(setCookie(callback, "gs_session"))}`;
+
+    // Advance past CHECKED_MS (1 min) but well before tokenExpires - 30 s (4 m 30 s) so !read.renew.
+    idp.expireAccessTokens();
+    h.clock.advance(2 * MINUTE);
+    expect((await browser("/api/meta", { cookie })).status).toBe(200);
+    expect(idp.renewals).toBe(1);
+    expect((await h.sql("SELECT COUNT(*) AS n FROM sessions"))[0]!.n).toBe(1);
+
+    // Rotated tokens persisted cleanly and continue working across the next normal renewal.
+    h.clock.advance(5 * MINUTE);
+    expect((await browser("/api/meta", { cookie })).status).toBe(200);
+    expect(idp.renewals).toBe(2);
+  });
+
+  test.each(["revoked refresh token", "missing allowed groups", "rejected refreshed access token"] as const)(
+    "revokes the session after early UserInfo 401 when forced renewal fails (%s)",
+    async (failure) => {
+      await setup();
+      idp.refreshable = true;
+      const { callback } = await signIn(ADA);
+      const cookie = `gs_session=${cookieValue(setCookie(callback, "gs_session"))}`;
+
+      if (failure === "revoked refresh token") {
+        idp.endSessions();
+      } else if (failure === "missing allowed groups") {
+        idp.expireAccessTokens();
+        idp.groupsOverride = [];
+      } else {
+        idp.rejectUserInfo = true;
+      }
+
+      h.clock.advance(2 * MINUTE);
+      expect((await browser("/api/meta", { cookie })).status).toBe(401);
+      expect(idp.renewals).toBe(1);
+      expect(await h.sql("SELECT * FROM sessions")).toEqual([]);
+      // Session is gone, so a follow-up request does not attempt another renewal.
+      expect((await browser("/api/meta", { cookie })).status).toBe(401);
+      expect(idp.renewals).toBe(1);
+    },
+  );
+
   test("a non-refreshable OIDC session is rejected immediately when OIDC is disabled, while operator-token sessions remain active", async () => {
     await setup();
     const { callback } = await signIn(ADA);
@@ -688,6 +734,42 @@ describe("two copies on one database", () => {
     provider.release();
     expect(await Promise.all([first, second])).toEqual([200, 200]);
     expect(idp.renewals).toBe(1);
+  });
+
+  test("concurrent early UserInfo 401s across copies coordinate through claimRenewal and refresh once", async () => {
+    const [a, b] = await pair();
+    const cookie = session(await (await begin(a)).answer(a));
+    idp.expireAccessTokens();
+    h.clock.advance(2 * MINUTE);
+
+    const token = idp.holdNext("/token");
+    const first = status(a, cookie);
+    try {
+      await within(
+        Promise.race([
+          token.captured,
+          first.then((code) => Promise.reject(new Error(`copy A returned ${code} without refreshing`))),
+        ]),
+        "copy A to start forced token renewal after early 401",
+      );
+      const bClaimed = Promise.withResolvers<boolean>();
+      const claim = b.store.claimRenewal;
+      b.store.claimRenewal = async (...args) => {
+        const claimed = await claim.apply(b.store, args);
+        bClaimed.resolve(claimed);
+        return claimed;
+      };
+      const second = status(b, cookie);
+      expect(await within(bClaimed.promise, "copy B to contend on claimRenewal after early 401")).toBe(false);
+      token.release();
+      expect(await Promise.all([first, second])).toEqual([200, 200]);
+    } finally {
+      token.release();
+    }
+    expect(idp.renewals).toBe(1);
+    h.clock.advance(5 * MINUTE);
+    expect(await status(b, cookie)).toBe(200);
+    expect(idp.renewals).toBe(2);
   });
 
   test("a copy that read a session just before the other renewed it does not use the old tokens again", async () => {

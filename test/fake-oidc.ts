@@ -31,6 +31,8 @@ export class FakeOidc {
   refreshable = false;
   groupsOverride?: string[];
   userInfoUnavailable = false;
+  /** Reject every `/userinfo` call with 401, even right after issuance. */
+  rejectUserInfo = false;
   /** Requests to renew a session's tokens, granted or not. */
   renewals = 0;
   private held = new Map<string, DeferredGate>();
@@ -75,6 +77,11 @@ export class FakeOidc {
   /** End every session at the provider, as its administrator can. */
   endSessions(): void {
     this.refreshTokens.clear();
+    this.accessTokens.clear();
+  }
+
+  /** Invalidate issued access tokens while keeping refresh tokens valid (e.g. clock skew, early expiry, or key rotation). */
+  expireAccessTokens(): void {
     this.accessTokens.clear();
   }
 
@@ -132,7 +139,7 @@ export class FakeOidc {
     }
     if (path === "/userinfo") {
       if (this.userInfoUnavailable) return new Response(null, { status: 503 });
-      const user = this.accessTokens.get(req.headers.get("authorization")?.slice(7) ?? "");
+      const user = this.rejectUserInfo ? undefined : this.accessTokens.get(req.headers.get("authorization")?.slice(7) ?? "");
       if (!user) return new Response(null, { status: 401, headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' } });
       return Response.json({ sub: user.sub, groups: this.groupsOverride ?? user.groups });
     }
