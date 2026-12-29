@@ -1,177 +1,21 @@
 // @ts-check
 import { confirmAction } from "./ui/confirm.js";
-import { repositoryChoices, repositoryLink, repositorySelects } from "./ui/repositories.js";
+import { repositoryChoices, repositoryLink } from "./ui/repositories.js";
 import { listFilters } from "./ui/filters.js";
 import { splitPage } from "./ui/split.js";
-import { Combobox, keepCurrent } from "./ui/combobox.js";
 import { updateRows, pickItem, skeletonItems } from "./ui/list.js";
 import { api, readGroup, refresh, start } from "./lib/api.js";
-import { CRON_SHAPES, describeCron, pageTitle, sameName, when } from "./lib/format.js";
+import { describeCron, pageTitle, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList, hero } from "./ui/detail.js";
-import { formDialog } from "./ui/dialog.js";
 import { $, badge, button, el, relativeEl, show, showCount, untilEl } from "./ui/elements.js";
 import { notify } from "./ui/notify.js";
+import { scheduleEditor } from "./ui/schedule-editor.js";
 import { dispatchItem } from "./ui/timeline.js";
-
-const FIELDS = ["name", "repository", "workflow", "ref", "cron", "timezone", "inputs"];
 
 /** @type {any[]} */
 let schedules = [];
-/** @type {number | null} */
-let editingId = null;
 
-const repositories = repositorySelects(/** @type {HTMLSelectElement} */ ($("f-org")), /** @type {HTMLSelectElement} */ ($("f-repository")), () => void loadRepositoryOptions("", ""));
-
-const workflowPicker = new Combobox("workflow", () => {
-  // A blank name takes the workflow's, so most schedules need no typing here.
-  const name = field("f-name");
-  if (!name.value.trim()) name.value = workflowPicker.input.value;
-});
-const refPicker = new Combobox("ref");
-const editorReads = readGroup();
 const detailReads = readGroup();
-let repositoryLoad = 0;
-
-/** Fill the workflow and ref pickers for the selected repository, keeping the given values. @param {string} workflow @param {string} ref */
-async function loadRepositoryOptions(workflow, ref) {
-  editorReads.cancel();
-  const load = ++repositoryLoad;
-  const repository = /** @type {HTMLSelectElement} */ ($("f-repository")).value;
-  for (const f of ["workflow", "ref"]) $(`e-${f}`).textContent = $(`h-${f}`).textContent = "";
-  if (!repository) {
-    workflowPicker.disable("Choose a repository first");
-    refPicker.disable("Choose a repository first");
-    return;
-  }
-  const query = `?repository=${encodeURIComponent(repository)}`;
-  workflowPicker.disable("Loading workflows…");
-  refPicker.disable("Loading branches and tags…");
-  const [workflows, refs] = await Promise.allSettled([editorReads.get(`/api/workflows${query}`), editorReads.get(`/api/refs${query}`)]);
-  if (load !== repositoryLoad) return; // The repository changed while loading.
-
-  if (workflows.status === "fulfilled") {
-    const { workflows: list, filtered } = workflows.value;
-    // A stored schedule may name its workflow by file or by ID; keep whichever it uses.
-    const stored = list.find((/** @type {any} */ w) => w.file === workflow || String(w.id) === workflow);
-    const options = list.map((/** @type {any} */ w) => ({ value: w === stored ? workflow : w.value, label: w.name, detail: w.file }));
-    workflowPicker.setOptions(keepCurrent(options, workflow), true);
-    workflowPicker.value = workflow;
-    if (!filtered) $("h-workflow").textContent = "Includes workflows without a workflow_dispatch trigger. Grant the GitHub App Contents: read to list only those it can run.";
-    if (!list.length) $("e-workflow").textContent = filtered ? "No workflows with a workflow_dispatch trigger" : "No active workflows";
-  } else {
-    workflowPicker.setOptions(keepCurrent([], workflow), false);
-    workflowPicker.value = workflow;
-    $("e-workflow").textContent = workflows.reason.message;
-  }
-
-  if (refs.status === "fulfilled") {
-    const { defaultBranch, branches, tags, available, truncated } = refs.value;
-    const options = [
-      ...branches.map((/** @type {string} */ b) => ({ value: b, label: b, detail: b === defaultBranch ? "default branch" : "" })),
-      ...tags.map((/** @type {string} */ t) => ({ value: t, label: t, detail: "tag" })),
-    ];
-    const selected = ref || defaultBranch;
-    // A truncated or unavailable list cannot be the whole truth, so typed refs stay allowed.
-    refPicker.setOptions(available && !truncated ? keepCurrent(options, selected) : options, available && !truncated);
-    refPicker.value = selected;
-    if (!available) $("h-ref").textContent = "Grant the GitHub App Contents: read to choose from branches and tags.";
-    else if (truncated) $("h-ref").textContent = "Showing the first 1,000 branches and tags; others can be typed.";
-  } else {
-    refPicker.setOptions([], false);
-    refPicker.value = ref;
-    $("e-ref").textContent = refs.reason.message;
-  }
-}
-
-const timezonePicker = new Combobox("timezone", () => previewCron());
-const BROWSER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
-let defaultZone = "UTC";
-
-/** @param {string[]} zones */
-function setTimeZones(zones) {
-  const browser = zones.includes(BROWSER_ZONE) ? BROWSER_ZONE : null;
-  defaultZone = browser ?? "UTC";
-  const first = browser ? [{ value: browser, label: browser, detail: "this browser" }] : [];
-  if (browser !== "UTC") first.push({ value: "UTC", label: "UTC", detail: "" });
-  const rest = zones.filter((z) => z !== browser && z !== "UTC").map((z) => ({ value: z, label: z, detail: "" }));
-  timezonePicker.setOptions([...first, ...rest], true);
-}
-
-const field = (/** @type {string} */ id) => /** @type {HTMLInputElement} */ ($(id));
-
-/** Write the builder's expression into the cron field, and show only the controls the mode uses. */
-function syncCron() {
-  const mode = field("f-repeat").value;
-  for (const part of document.querySelectorAll(".cron-parts [data-modes]")) {
-    /** @type {HTMLElement} */ (part).hidden = !(/** @type {HTMLElement} */ (part).dataset.modes ?? "").split(" ").includes(mode);
-  }
-  const cron = field("f-cron");
-  cron.readOnly = mode !== "custom";
-  $("h-cron").hidden = mode !== "custom";
-  if (mode !== "custom") {
-    const [hour, minute] = (field("f-time").value || "03:00").split(":").map(Number);
-    const m = mode === "hourly" ? Math.min(Math.max(Number(field("f-minute").value) || 0, 0), 59) : minute;
-    cron.value = {
-      hourly: `${m} * * * *`,
-      daily: `${m} ${hour} * * *`,
-      weekly: `${m} ${hour} * * ${field("f-weekday").value}`,
-      monthly: `${m} ${hour} ${field("f-monthday").value} * *`,
-    }[/** @type {"hourly" | "daily" | "weekly" | "monthly"} */ (mode)];
-  }
-  previewCron();
-}
-
-/** Put an expression into the builder: its matching Repeat mode, or Custom. @param {string} expression */
-function showCron(expression) {
-  const pad = (/** @type {string} */ n) => n.padStart(2, "0");
-  let mode = "custom";
-  for (const [name, shape] of Object.entries(CRON_SHAPES)) {
-    const m = expression.trim().match(shape);
-    if (!m) continue;
-    const [minute = 0, hour = 0, day = 0] = m.slice(1).map(Number);
-    if (minute > 59 || (name !== "hourly" && hour > 23) || (name === "monthly" && (day < 1 || day > 28))) continue;
-    mode = name;
-    if (name === "hourly") field("f-minute").value = String(minute);
-    else field("f-time").value = `${pad(String(hour))}:${pad(String(minute))}`;
-    if (name === "weekly") field("f-weekday").value = String(day);
-    if (name === "monthly") field("f-monthday").value = String(day);
-    break;
-  }
-  field("f-repeat").value = mode;
-  field("f-cron").value = expression;
-  syncCron();
-}
-
-/** @type {ReturnType<typeof setTimeout> | undefined} */
-let previewTimer;
-let previewSeq = 0;
-/** Show the next runs for the current cron and time zone, after typing settles. */
-function previewCron() {
-  clearTimeout(previewTimer);
-  // Never show runs for an expression or zone that has since changed.
-  const seq = ++previewSeq;
-  $("cron-next").textContent = "";
-  previewTimer = setTimeout(async () => {
-    const cron = field("f-cron").value;
-    const timeZone = timezonePicker.value;
-    $("e-cron").textContent = $("e-timezone").textContent = "";
-    if (!cron.trim() || !timeZone) return ($("cron-next").textContent = "");
-    try {
-      const { next } = await api("GET", `/api/cron-preview?${new URLSearchParams({ cron, timezone: timeZone })}`);
-      if (seq !== previewSeq) return;
-      const format = new Intl.DateTimeFormat(undefined, { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-      const list = el("ol");
-      list.append(...next.map((/** @type {string} */ t) => el("li", format.format(new Date(t)))));
-      $("cron-next").replaceChildren(`Next runs in ${timeZone}`, list);
-    } catch (err) {
-      if (seq !== previewSeq) return;
-      $("cron-next").textContent = "";
-      const fields = /** @type {any} */ (err).data?.fields ?? {};
-      $("e-cron").textContent = fields.cron ?? (fields.timezone ? "" : /** @type {Error} */ (err).message);
-      $("e-timezone").textContent = fields.timezone ?? "";
-    }
-  }, 250);
-}
 
 const filters = listFilters({
   name: "schedule",
@@ -196,6 +40,7 @@ const filters = listFilters({
   onChange: () => renderSchedules(),
 });
 const split = splitPage({ param: "schedule", back: "Back to schedules", render: renderPanes, params: () => filters.params() });
+const editor = scheduleEditor({ onSaved: (schedule) => split.choose(schedule.id) });
 /** The schedule shown in the detail pane. */
 const chosen = () => schedules.find((s) => String(s.id) === split.selected);
 /** Refresh only the mounted schedule. Full refreshes also recheck its upcoming times after suspension.
@@ -217,7 +62,7 @@ function scheduleActions(s) {
       await api("POST", `/api/schedules/${s.id}/${s.enabled ? "pause" : "resume"}`);
       await refresh();
     }),
-    button("Edit", "pencil", async () => openEditor(s)),
+    button("Edit", "pencil", async () => editor.open(s)),
     button(
       "Delete",
       "trash-2",
@@ -237,7 +82,6 @@ function scheduleActions(s) {
 const byNextRun = (/** @type {any} */ a, /** @type {any} */ b) => Number(!a.nextRunAt) - Number(!b.nextRunAt) || (a.nextRunAt ?? "").localeCompare(b.nextRunAt ?? "") || a.name.localeCompare(b.name);
 const sorted = () => [...schedules].sort(byNextRun);
 
-/** The schedules whose name, repository or workflow contains the filter text. */
 /** What the State filter's choices mean for a schedule. @type {Record<string, (s: any) => boolean>} */
 const STATES = {
   active: (s) => s.enabled,
@@ -403,59 +247,11 @@ async function load(changes) {
   }
 }
 
-/** @param {any} [s] */
-function openEditor(s) {
-  editingId = s?.id ?? null;
-  $("editor-heading").textContent = s ? `Edit ${s.name}` : "New schedule";
-  editor.open((form) => {
-    if (s) {
-      for (const f of FIELDS) {
-        if (f === "repository") continue;
-        const input = /** @type {HTMLInputElement} */ (form.elements.namedItem(f));
-        input.value = f === "inputs" ? JSON.stringify(s.inputs, null, 2) : s[f];
-      }
-    }
-    repositories.choose(s?.repository);
-    timezonePicker.value = s?.timezone ?? defaultZone;
-    showCron(s?.cron ?? "0 3 * * *");
-  });
-  void loadRepositoryOptions(s?.workflow ?? "", s?.ref ?? "");
-}
-
-const editor = formDialog("editor", FIELDS, async (form) => {
-  workflowPicker.commit();
-  refPicker.commit();
-  timezonePicker.commit();
-  const data = Object.fromEntries(new FormData(form));
-  let inputs;
-  try {
-    inputs = JSON.parse(String(data.inputs || "{}"));
-  } catch {
-    throw Object.assign(new Error("Invalid inputs"), { data: { fields: { inputs: "Inputs must be valid JSON" } } });
-  }
-  const body = { ...data, inputs };
-  const { schedule } = editingId === null ? await api("POST", "/api/schedules", body) : await api("PUT", `/api/schedules/${editingId}`, body);
-  editor.close();
-  notify(`Saved ${schedule.name}`);
-  split.choose(schedule.id);
-  await refresh();
-});
-
 function init() {
   schedules = start(load, undefined, () => detailReady).schedules;
   renderSchedules();
-  for (const id of ["f-repeat", "f-weekday", "f-monthday", "f-time", "f-minute"]) $(id).addEventListener("input", syncCron);
-  $("f-cron").addEventListener("input", previewCron);
-  for (const b of document.querySelectorAll("#new-schedule, [data-new-schedule]")) b.addEventListener("click", () => openEditor());
-  void loadEditorOptions().catch((err) => notify(err.message, true));
-}
-
-/** Repositories and time zones for the editor; the repository list comes from GitHub, so it loads after the first paint. */
-async function loadEditorOptions() {
-  const meta = await api("GET", "/api/meta");
-  if (meta.repositoriesError) notify(meta.repositoriesError, true);
-  else repositories.list(meta.repositories);
-  setTimeZones(meta.timeZones);
+  for (const b of document.querySelectorAll("#new-schedule, [data-new-schedule]")) b.addEventListener("click", () => editor.open());
+  void editor.loadOptions().catch((err) => notify(err.message, true));
 }
 
 init();
