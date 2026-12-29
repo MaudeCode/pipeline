@@ -5,7 +5,7 @@ import { notify } from "../ui/notify.js";
 import { firstView } from "./cache.js";
 import { startRail } from "./duo.js";
 import { sameName } from "./format.js";
-import { abortDeparture, api, currentDeparture, resetDeparture, setActiveRead } from "./http.js";
+import { abortDeparture, api, currentDeparture, resetDeparture } from "./http.js";
 
 /** @typedef {{ resource: string, repository?: string, id?: number, seen?: string }} Change `seen` is a revision: an answer at least that new shows the change already. */
 /** @typedef {import("./http.js").FullRead} FullRead */
@@ -171,7 +171,6 @@ addEventListener("pagehide", () => {
   // Fetches cut off on departure deliberately never resolve. A restored page needs a new refresh slot.
   refreshing = null;
   full = null;
-  setActiveRead(null);
   resuming = null;
   refreshAgain = freshAgain = false;
   queued.clear();
@@ -181,7 +180,7 @@ addEventListener("pageshow", () => {
   resetDeparture();
 });
 
-/** @type {(changes?: Change[], fresh?: boolean) => Promise<void>} */
+/** @type {(changes?: Change[], fresh?: boolean, read?: FullRead | null) => Promise<void>} */
 let loadPage;
 /** @type {(() => Promise<unknown> | undefined) | undefined} */
 let paneRead;
@@ -211,11 +210,8 @@ export async function refresh(changes, fresh = false) {
   if (!refreshError) changes = changes?.filter((c) => !c.seen || !asNewAs(full, c.seen));
   if (changes && !changes.length) return;
   const generation = currentDeparture();
-  if (!changes) {
-    full = { revisions: [] };
-    setActiveRead(full);
-  }
-  const pending = loadPage(changes, fresh).then(
+  const read = changes ? null : (full = { revisions: [] });
+  const pending = loadPage(changes, fresh, read).then(
     () => {
       if (generation.signal.aborted) return;
       if (refreshError && document.getElementById("status")?.textContent === refreshError) notify("");
@@ -233,7 +229,6 @@ export async function refresh(changes, fresh = false) {
   await pending;
   if (pending !== refreshing) return;
   refreshing = null;
-  setActiveRead(null);
   if (refreshAgain || queued.size) {
     const next = refreshAgain ? undefined : [...queued.values()];
     const asked = freshAgain;
@@ -274,7 +269,7 @@ function resume() {
 /**
  * Fill in the shared shell and keep the page live with its own load function. Returns the data the
  * page arrived with, so its first paint needs no request.
- * @param {(changes?: Change[], fresh?: boolean) => Promise<void>} load
+ * @param {(changes?: Change[], fresh?: boolean, read?: FullRead | null) => Promise<void>} load
  * @param {(count: number) => void} [review]
  * @param {() => Promise<unknown> | undefined} [detailRead] Independent pane work started by the page loader.
  * @returns {any}
@@ -328,7 +323,7 @@ const MAX_IDLE_MS = 4 * IDLE_MS;
 
 /** One timer for active steps and idle discovery. An unrelated event cannot postpone a pending poll. Idle discovery
  * stops while the server tells of every change, unless something on the page could not be read.
- * @param {(changes?: Change[], fresh?: boolean) => Promise<boolean>} read
+ * @param {(changes?: Change[], fresh?: boolean, read?: FullRead | null) => Promise<boolean>} read
  * @param {() => boolean} [incomplete] Whether what the last read got is missing something GitHub or the server failed to give.
  */
 export function following(read, incomplete = () => false) {
@@ -358,11 +353,11 @@ export function following(read, incomplete = () => false) {
   }
 
   onTold = schedule;
-  return async (/** @type {Change[] | undefined} */ changes = undefined, fresh = false) => {
+  return async (/** @type {Change[] | undefined} */ changes = undefined, fresh = false, /** @type {FullRead | null} */ fullRead = null) => {
     const generation = currentDeparture();
     failed = true;
     try {
-      const next = await read(changes, fresh);
+      const next = await read(changes, fresh, fullRead);
       if (generation.signal.aborted) return;
       if (next !== active) stop();
       active = next;

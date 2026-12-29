@@ -4,10 +4,10 @@
 /**
  * Revisions observed by an in-flight full read; "" marks a request that failed and may yet succeed.
  * @typedef {{ revisions: string[] }} FullRead
+ * @typedef {AbortSignal | { signal?: AbortSignal, read?: FullRead | null }} ReadOptions
  */
 
 let departure = new AbortController();
-let reading = /** @type {FullRead | null} */ (null);
 
 /** The AbortController for requests belonging to the current page visit. */
 export const currentDeparture = () => departure;
@@ -22,21 +22,18 @@ export const resetDeparture = () => {
   if (departure.signal.aborted) departure = new AbortController();
 };
 
-/** Track the in-flight full read whose GET responses record server revisions. @param {FullRead | null} read */
-export const setActiveRead = (read) => {
-  reading = read;
-};
-
 /**
  * @param {string} method
  * @param {string} path
  * @param {unknown} [body]
- * @param {AbortSignal} [obsolete] Only GET requests can be superseded.
+ * @param {ReadOptions} [obsolete] Only GET requests can be superseded or tracked as a full read.
  */
 export async function api(method, path, body, obsolete) {
+  const isSignal = obsolete instanceof AbortSignal;
+  const signalOpt = isSignal ? obsolete : obsolete?.signal;
+  const read = method === "GET" && !isSignal ? (obsolete?.read ?? null) : null;
   const lifetime = departure.signal;
-  const signal = method === "GET" && obsolete ? AbortSignal.any([lifetime, obsolete]) : lifetime;
-  const read = method === "GET" ? reading : null;
+  const signal = method === "GET" && signalOpt ? AbortSignal.any([lifetime, signalOpt]) : lifetime;
   try {
     const result = await request(method, path, body, signal, read);
     return signal.aborted ? cancelled() : result;
@@ -98,7 +95,8 @@ async function request(method, path, body, signal, read) {
 export function readGroup() {
   let controller = new AbortController();
   return {
-    get: (/** @type {string} */ path) => api("GET", path, undefined, controller.signal),
+    /** @param {string} path @param {FullRead | null} [read] */
+    get: (path, read = null) => api("GET", path, undefined, { signal: controller.signal, read }),
     cancel() {
       controller.abort();
       controller = new AbortController();

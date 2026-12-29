@@ -12,6 +12,7 @@ import { checkReleaseFlows } from "../test/release-flows.mjs";
 import { checkReturnReads } from "../test/return-reads.mjs";
 import { checkRunsWebhook } from "../test/runs-webhook.mjs";
 import { checkSlowGithub } from "../test/slow-github.mjs";
+import { checkStateRaces } from "../test/state-races.mjs";
 import { checkViewportMatrix } from "../test/viewport-matrix.mjs";
 import { checkWebhooksWorking } from "../test/webhooks-working.mjs";
 import { checkDuo } from "./check-duo.mjs";
@@ -123,6 +124,7 @@ cases.set("flag-history", ({ page, origin }) => checkFlagHistory(page, origin));
 cases.set("flags", ({ page, origin }) => checkFlags(page, origin));
 cases.set("duo", ({ context, origin, engine, h }) => checkDuo(context, origin, sizes, out, engine, h));
 cases.set("refreshes", checkLiveRefreshes);
+cases.set("state-races", checkStateRaces);
 cases.set("age", ({ context, origin, h }) => checkAnswerAge(context, origin, h));
 
 const groups = ["webhooks", ...cases.keys()];

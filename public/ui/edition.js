@@ -10,12 +10,12 @@ import { notify } from "./notify.js";
 
 const path = "/api/release-notes";
 
-/** @param {string} repository @param {any} snapshot */
-export async function readEdition(repository, snapshot) {
+/** @param {string} repository @param {any} snapshot @param {import("../lib/api.js").FullRead | null} [read] */
+export async function readEdition(repository, snapshot, read = null) {
   try {
     const [preview, history] = await Promise.all([
-      api("GET", path + "?" + new URLSearchParams({ repository, runId: snapshot.runId })),
-      api("GET", path + "/history?" + new URLSearchParams({ repository })),
+      api("GET", path + "?" + new URLSearchParams({ repository, runId: snapshot.runId }), undefined, { read }),
+      api("GET", path + "/history?" + new URLSearchParams({ repository }), undefined, { read }),
     ]);
     if (preview.snapshotId !== snapshot.id || preview.revision !== history.revision) return { error: "Notes changed. Refresh this build." };
     return { repository, ...preview, publications: history.publications };
@@ -51,8 +51,6 @@ const editor = formDialog("edition", [], async () => {
     ["Public summary", [text || "None"]], ["Highlights", [ids.join(", ") || "None"]],
   ], body: approved.checked ? "Approved copy can publish automatically when Apple confirms availability." :
     "This summary stays private. An unapproved summary withholds an earlier pending launch." })) return;
-  const submit = /** @type {HTMLButtonElement} */ ($("edition-submit"));
-  submit.disabled = true;
   try {
     await saveRevision(path, { repository: edition.repository, runId: snapshot.runId, snapshotId: snapshot.id,
       expectedRevision: edition.revision, entries, reason: reason.value.trim() });
@@ -61,8 +59,6 @@ const editor = formDialog("edition", [], async () => {
   } catch (error) {
     if (/** @type {any} */ (error).status === 409) editor.close();
     throw error;
-  } finally {
-    submit.disabled = false;
   }
 });
 

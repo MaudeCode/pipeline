@@ -5,7 +5,7 @@
 import { listFilters } from "./ui/filters.js";
 import { confirmAction } from "./ui/confirm.js";
 import { block, factList, hero } from "./ui/detail.js";
-import { api, following, start } from "./lib/api.js";
+import { api, following, readGroup, start } from "./lib/api.js";
 import { $, badge, bone, button, copyField, el, externalLink, relativeEl, show } from "./ui/elements.js";
 import { notify } from "./ui/notify.js";
 import { repositoryLink } from "./ui/repositories.js";
@@ -66,17 +66,24 @@ function render() {
   });
 }
 
-/** Ask GitHub which events the App sends. The page stands without the answer. */
-async function checkEvents() {
+const eventReads = readGroup();
+
+/** Ask GitHub which events the App sends. The page stands without the answer. @param {import("./lib/api.js").FullRead | null} [read] */
+async function checkEvents(read = null) {
   if (webhook.secret === null) return;
-  subscribed = await api("GET", "/api/webhook/events").catch((err) => ({ error: err.message }));
+  eventReads.cancel();
+  const result = await eventReads.get("/api/webhook/events", read).catch((err) => ({ error: err.message }));
+  if (result === null || webhook.secret === null) return;
+  subscribed = result;
   render();
 }
 
 /** Make the first secret, or replace the one GitHub has, after asking. */
 async function newSecret() {
   if (webhook.secret && !(await confirmAction({ title: "Make a new secret?", body: "Deliveries signed with the current one are refused until the App's webhook has the new one.", action: "Make secret", danger: true }))) return;
+  eventReads.cancel();
   webhook = await api("POST", "/api/webhook");
+  subscribed = null;
   render();
   notify("Give the GitHub App's webhook this secret");
   await checkEvents();
@@ -84,29 +91,65 @@ async function newSecret() {
 
 async function turnOff() {
   if (!(await confirmAction({ title: "Turn off the webhook?", body: "Its secret is deleted and deliveries are refused. GitHub is checked every minute instead.", action: "Turn off", danger: true }))) return;
+  eventReads.cancel();
   webhook = await api("DELETE", "/api/webhook");
+  eventReads.cancel();
   subscribed = null;
   render();
   notify("Webhook off");
 }
 
 // A delivery says nothing of what the App is subscribed to; someone coming back from its settings may have changed that.
-const first = start(following(async (changes) => {
+const first = start(following(async (changes, _fresh, read = null) => {
   if (changes?.every(c => c.resource === "poll")) {
     await refreshRelay?.(undefined, true);
     return !!refreshRelay;
   }
-  webhook = await api("GET", "/api/webhook");
+  webhook = await api("GET", "/api/webhook", undefined, { read });
+  if (webhook.secret === null) {
+    eventReads.cancel();
+    subscribed = null;
+  }
   render();
-  if (!changes) await Promise.all([checkEvents(), refreshRelay?.()]);
+  if (!changes) await Promise.all([checkEvents(read), refreshRelay?.(undefined, false, read)]);
   return !!refreshRelay;
 }, () => !!refreshRelay));
 const refreshRelay = first.relay ? relayPanel() : null;
 webhook = first.webhook;
 render();
 void checkEvents();
-$("turn-off").addEventListener("click", () => void turnOff().catch((err) => notify(err.message, true)));
-for (const b of document.querySelectorAll("#new-secret, [data-new-secret]")) b.addEventListener("click", () => void newSecret().catch((err) => notify(err.message, true)));
+const actionButtons = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll("#turn-off, #new-secret, [data-new-secret]")]);
+let actionRun = 0;
+let actionBusy = false;
+const resetAction = () => {
+  if (!actionBusy) return;
+  actionRun++;
+  actionBusy = false;
+  for (const b of actionButtons) {
+    b.disabled = false;
+    b.removeAttribute("aria-busy");
+  }
+};
+window.addEventListener("pagehide", resetAction);
+/** @param {HTMLButtonElement} target @param {() => Promise<void>} action */
+function wireAction(target, action) {
+  target.addEventListener("click", async () => {
+    if (actionBusy) return;
+    const run = ++actionRun;
+    actionBusy = true;
+    for (const b of actionButtons) b.disabled = true;
+    target.setAttribute("aria-busy", "true");
+    try {
+      await action();
+    } catch (err) {
+      if (run === actionRun) notify(/** @type {Error} */ (err).message, true);
+    } finally {
+      if (run === actionRun) resetAction();
+    }
+  });
+}
+wireAction(/** @type {HTMLButtonElement} */ ($("turn-off")), turnOff);
+for (const b of document.querySelectorAll("#new-secret, [data-new-secret]")) wireAction(/** @type {HTMLButtonElement} */ (b), newSecret);
 
 /** @typedef {NonNullable<ReturnType<typeof import("../src/projection").relayView>["queue"]>} Queue */
 function relayPanel() {
@@ -160,14 +203,14 @@ function relayPanel() {
     ]);
   }
 
-  /** @param {string} [after] */
-  async function load(after, poll = false) {
+  /** @param {string} [after] @param {boolean} [poll] @param {import("./lib/api.js").FullRead | null} [read] */
+  async function load(after, poll = false, read = null) {
     if (poll && loading) return;
     loading = true;
     const reading = ++revision;
     try {
       /** @type {ReturnType<typeof import("../src/projection").relayView>} */
-      const health = await api("GET", "/api/relay" + (after ? "?after=" + after : ""));
+      const health = await api("GET", "/api/relay" + (after ? "?after=" + after : ""), undefined, { read });
       if (reading !== revision) return;
       // Refresh the whole range the operator opened. Publish once, after the last page.
       let { queue } = health;
@@ -176,7 +219,7 @@ function relayPanel() {
         const cursor = queue.failures.at(-1)?.deliveryId;
         if (!cursor) throw new Error("Missing Relay cursor");
         /** @type {typeof health} */
-        const next = await api("GET", "/api/relay?after=" + cursor);
+        const next = await api("GET", "/api/relay?after=" + cursor, undefined, { read });
         if (reading !== revision) return;
         if (!next.queue) throw new Error("Relay read interrupted");
         queue = { ...next.queue, failures: queue.failures.concat(next.queue.failures) };

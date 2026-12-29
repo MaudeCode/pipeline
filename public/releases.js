@@ -466,8 +466,8 @@ function moving(v) {
   return Boolean(releasing || actions.awaitingAny(v) || v.deployment?.promoteBlocked?.ci === "running" || promotion(v)?.run.active || v.deployment?.staging.latestRun?.active || v.deployment?.production.latestRun?.active);
 }
 
-/** Read one repository's release state and show it. @param {string} repository @param {boolean} [asked] As in `readAll`. */
-async function load(repository, asked) {
+/** Read one repository's release state and show it. @param {string} repository @param {boolean} [asked] As in `readAll`. @param {import("./lib/api.js").FullRead | null} [fullRead] */
+async function load(repository, asked, fullRead = null) {
   const request = Symbol();
   loading.set(repository, request);
   const current = () => loading.get(repository) === request && repositories.includes(repository);
@@ -476,11 +476,11 @@ async function load(repository, asked) {
     const key = selectedBuild(repository);
     if (key) query.set("build", key);
     if (asked) query.set("fresh", "1");
-    const result = await api("GET", `/api/releases?${query}`);
+    const result = await api("GET", `/api/releases?${query}`, undefined, { read: fullRead });
     if (!current()) return;
     const detail = result.history?.detail;
     if (detail?.archive && result.history.observer) {
-      detail.edition = await readEdition(repository, detail.archive.snapshot);
+      detail.edition = await readEdition(repository, detail.archive.snapshot, fullRead);
       if (!current()) return;
     }
     views[repository] = result;
@@ -498,13 +498,14 @@ async function load(repository, asked) {
 
 /** Read every repository; after a named change or for a poll, only the chosen one and the rows that need it. True while the chosen one's runs can still change, or a new tag's runs are awaited.
  * @param {import("./lib/api.js").Change[]} [changes]
- * @param {boolean} [asked] A person asked for this: have the server read GitHub rather than answer with what it saved. */
-async function readAll(changes, asked) {
+ * @param {boolean} [asked] A person asked for this: have the server read GitHub rather than answer with what it saved.
+ * @param {import("./lib/api.js").FullRead | null} [fullRead] */
+async function readAll(changes, asked, fullRead = null) {
   const previous = split.selected;
   const poll = changes?.every((c) => c.resource === "poll");
   if (!changes || changes.some((c) => c.resource === "releases") || (poll && Date.now() - inventoryAt >= ROW_FRESH_MS)) {
     try {
-      ({ repositories } = await api("GET", "/api/release-repositories"));
+      ({ repositories } = await api("GET", "/api/release-repositories", undefined, { read: fullRead }));
       includeLinked();
       unanswered = false;
     } catch (err) {
@@ -532,11 +533,11 @@ async function readAll(changes, asked) {
     return r === split.selected || Boolean(read.get(r)?.error) || Date.now() - (read.get(r)?.at ?? 0) >= ROW_FRESH_MS;
   });
   // What a person asks to have read again is what they are looking at: the chosen repository, else the list.
-  await Promise.all(due.map((r) => load(r, asked && (!split.selected || r === split.selected))));
+  await Promise.all(due.map((r) => load(r, asked && (!split.selected || r === split.selected), fullRead)));
   if (settle()) {
     actions.resetSelection();
     split.render();
-    if (split.selected && !due.includes(split.selected)) await load(split.selected, asked);
+    if (split.selected && !due.includes(split.selected)) await load(split.selected, asked, fullRead);
   }
   // Publish one complete snapshot, including when the last repository was removed.
   keepAnswer(KEPT, Object.fromEntries(repositories.filter((r) => views[r]).map((r) => {

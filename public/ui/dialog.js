@@ -95,12 +95,27 @@ export function formDialog(id, fields, submit) {
   dialogChrome(dialog);
   for (const node of dialog.querySelectorAll(".field-error")) node.setAttribute("role", "alert");
   form.addEventListener("reset", clearErrors);
+  const submitButton = /** @type {HTMLButtonElement | null} */ (document.getElementById(`${id}-submit`));
+  let submission = 0;
+  let submitting = false;
+  const resetSubmitting = () => {
+    if (!submitting) return;
+    submission++;
+    submitting = false;
+    if (submitButton) submitButton.disabled = false;
+  };
+  window.addEventListener("pagehide", resetSubmitting);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (submitting) return;
+    const run = ++submission;
+    submitting = true;
+    if (submitButton) submitButton.disabled = true;
     clearErrors();
     try {
       await submit(form);
     } catch (err) {
+      if (run !== submission) return;
       const errors = /** @type {any} */ (err).data?.fields;
       const entries = errors && typeof errors === "object" ? Object.entries(errors) : [];
       if (entries.length) {
@@ -129,6 +144,8 @@ export function formDialog(id, fields, submit) {
       } else {
         notify(/** @type {Error} */ (err).message, true);
       }
+    } finally {
+      if (run === submission) resetSubmitting();
     }
   });
   return {

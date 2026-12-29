@@ -101,22 +101,16 @@ function sub(...parts) {
   return line;
 }
 
-/** Ask Kanvil which projects there are. The page stands without the answer. */
-async function readProjects() {
-  projects = connections.kanvil ? await api("GET", path + "/projects").then(answer => answer.projects, error => error.message) : null;
+/** Ask Kanvil which projects there are. The page stands without the answer. @param {import("./lib/api.js").FullRead | null} [read] */
+async function readProjects(read = null) {
+  projects = connections.kanvil ? await api("GET", path + "/projects", undefined, { read }).then(answer => answer.projects, error => error.message) : null;
   render();
 }
 
 /** @param {"apple" | "kanvil"} what @param {string[]} fields */
 const connect = (what, fields) => {
   const dialog = formDialog(what, fields, async form => {
-    const submit = /** @type {HTMLButtonElement} */ ($(what + "-submit"));
-    submit.disabled = true; // The service itself is asked, which takes a moment.
-    try {
-      connections = await api("PUT", `${path}/${what}`, Object.fromEntries(new FormData(form)));
-    } finally {
-      submit.disabled = false;
-    }
+    connections = await api("PUT", `${path}/${what}`, Object.fromEntries(new FormData(form)));
     dialog.close();
     form.reset();
     render();
@@ -127,11 +121,11 @@ const connect = (what, fields) => {
 };
 const dialogs = { apple: connect("apple", ["issuerId", "keyId", "privateKey"]), kanvil: connect("kanvil", ["url", "token"]) };
 
-connections = start(async changes => {
-  connections = await api("GET", path);
+connections = start(async (changes, _fresh, read = null) => {
+  connections = await api("GET", path, undefined, { read });
   render();
   // Another tab may have connected a different Kanvil.
-  if (!changes?.every(c => c.resource === "distribution")) await readProjects();
+  if (!changes?.every(c => c.resource === "distribution")) await readProjects(read);
 }).connections;
 render();
 void readProjects();

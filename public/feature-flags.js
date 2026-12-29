@@ -290,8 +290,9 @@ function draw(f, data) {
     block("History", undefined, history.facts)];
 }
 
-async function load() {
-  const { repositories } = await api("GET", path + "/repositories").catch(error => {
+/** @param {import("./lib/api.js").Change[]} [_changes] @param {boolean} [_fresh] @param {import("./lib/api.js").FullRead | null} [read] */
+async function load(_changes, _fresh, read = null) {
+  const { repositories } = await api("GET", path + "/repositories", undefined, { read }).catch(error => {
     enrolled = error.retryable ? enrolled.map(e => ({ ...e, stale: error.message, flags: e.flags?.map(f => ({ ...f, stale: error.message })) ?? null })) : [];
     if (!error.retryable) lastDetail = undefined;
     reading = "";
@@ -302,7 +303,7 @@ async function load() {
   });
   enrolled = await Promise.all(repositories.map(async (/** @type {string} */ repository) => {
     try {
-      const { flags, revision, status, badge } = await api("GET", path + "?" + new URLSearchParams({ repository }));
+      const { flags, revision, status, badge } = await api("GET", path + "?" + new URLSearchParams({ repository }), undefined, { read });
       return { repository, status, badge, flags: flags.map((/** @type {any} */ f) => ({ ...f, repository, key: repository + "/" + f.id, revision, status })) };
     } catch (error) {
       const { message: stale, retryable } = /** @type {any} */ (error);

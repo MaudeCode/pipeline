@@ -96,10 +96,9 @@ export function repositorySelects(org, repository, onChange = () => {}) {
       const previousOrg = org.value;
       const previousRepo = repository.value;
       groups = groupRepositories(repositories);
-      if (picked) {
-        render(previousOrg, previousRepo);
-        if (!sameName(previousRepo, repository.value)) onChange();
-      } else render();
+      if (picked) render(previousOrg, previousRepo);
+      else render();
+      if (!sameName(previousRepo, repository.value)) onChange();
     },
     choose(name = "") {
       stored = name;
