@@ -9,7 +9,7 @@ import { isFailureConclusion, pluralize, promotionRunTag, promotionView, release
 import { tagPayload } from "../src/signing";
 import { compareVersions, latestRelease, nextReleases, parseVersion, repositoryKey, sameRepository, suggestRelease } from "../src/validation";
 import { madeStale, type SavedRelease } from "../src/webhook";
-import { REPOS, firstView, harness, type Harness } from "./harness";
+import { REPOS, firstView, harness, requestsDuring, within, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(() => h?.cleanup());
@@ -828,4 +828,77 @@ test("dispatchOnce backs off progressively while waiting for a repository turn, 
     await h.app.store.endTurn("holder-1", h.clock.now());
     await h.app.store.endTurn("holder-2", h.clock.now());
   }
+});
+
+test("releaseState reads at most one workflow blob when release.yml is absent and multiple unrelated workflows exist", async () => {
+  h = await harness();
+  const publish = { ...TAG_LAST_RELEASE, path: ".github/workflows/publish.yml" };
+  h.fake.setWorkflows(repository, [
+    publish,
+    { name: "CI", path: ".github/workflows/ci.yml", content: "name: CI\non: push\n" },
+    { name: "Nightly", path: ".github/workflows/nightly.yml", content: "name: Nightly\non: schedule\n" },
+    { name: "Lint", path: ".github/workflows/lint.yml", content: "name: Lint\non: pull_request\n" },
+    { name: "Docs", path: ".github/workflows/docs.yml", content: "name: Docs\non: workflow_dispatch\n" },
+  ]);
+
+  expect((await state()).body.mode).toBe("dispatch");
+  expect(h.fake.blobRequests).toHaveLength(1);
+});
+
+test("releaseState skips a non-dispatchable Release workflow in favor of a later dispatchable Release workflow without reading unrelated blobs", async () => {
+  h = await harness();
+  const pushOnly = { name: "Release", path: ".github/workflows/tag-release.yml", content: "name: Release\non: push\n" };
+  const publish = { ...TAG_LAST_RELEASE, path: ".github/workflows/publish.yml" };
+  h.fake.setWorkflows(repository, [
+    pushOnly,
+    publish,
+    { name: "CI", path: ".github/workflows/ci.yml", content: "name: CI\non: push\n" },
+    { name: "Nightly", path: ".github/workflows/nightly.yml", content: "name: Nightly\non: schedule\n" },
+  ]);
+
+  expect((await state()).body.mode).toBe("dispatch");
+  expect(h.fake.blobRequests).toHaveLength(2);
+});
+
+test("releaseState fetches repository metadata, version tags, and workflow directory in parallel", async () => {
+  h = await harness();
+  h.fake.setWorkflows(repository, [TAG_LAST_RELEASE]);
+  const repoHold = h.fake.holdNext(`/repos/${repository}`);
+  const tagsHold = h.fake.holdNext(`/repos/${repository}/git/matching-refs/tags/v`);
+  const dirHold = h.fake.holdNext(`/repos/${repository}/contents/.github/workflows`);
+  const reading = state();
+  try {
+    await within(Promise.all([repoHold.captured, tagsHold.captured, dirHold.captured]), "repo metadata, tags, and workflow directory to start in parallel", 1_000);
+  } finally {
+    repoHold.release();
+    tagsHold.release();
+    dirHold.release();
+    await reading;
+  }
+});
+
+test("cutRelease skips /git/ref/tags/:tag for a new release and peels an existing tag from releaseState refs", async () => {
+  const head = await released();
+  const createReqs = await requestsDuring(h.fake, async () => expect((await cut("v1.1.0", head)).status).toBe(201));
+  expect(createReqs).not.toContain(`GET /repos/${repository}/git/ref/tags/v1.1.0`);
+
+  // Retrying the same annotated tag reuses state.refs without hitting /git/ref/tags/:tag.
+  const retryReqs = await requestsDuring(h.fake, async () => expect((await cut("v1.1.0", head)).status).toBe(200));
+  expect(retryReqs).not.toContain(`GET /repos/${repository}/git/ref/tags/v1.1.0`);
+
+  // Conflicting with an existing lightweight tag also avoids /git/ref/tags/:tag.
+  const conflictReqs = await requestsDuring(h.fake, async () => expect((await cut("v1.0.0", head)).status).toBe(409));
+  expect(conflictReqs).not.toContain(`GET /repos/${repository}/git/ref/tags/v1.0.0`);
+});
+
+test("readRelease skips /commits/:sha when a lightweight tag points at head", async () => {
+  h = await harness();
+  h.fake.setRefs(repository, { defaultBranch: "main", branches: ["main"], tags: ["v1.0.0"] });
+  const head = h.fake.head(repository);
+  const reqs = await requestsDuring(h.fake, async () => {
+    const res = await state();
+    expect(res.status).toBe(200);
+    expect(res.body.latest).toMatchObject({ tag: "v1.0.0", releasedAt: new Date(head.date!).toISOString() });
+  });
+  expect(reqs).not.toContain(`GET /repos/${repository}/commits/${head.sha}`);
 });

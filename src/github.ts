@@ -113,12 +113,16 @@ export class GitHubClient {
     return this.releases.isAncestor(repository, sha, head);
   }
 
+  peelTag(repository: string, ref: TagRef): Promise<string> {
+    return this.releases.peelTag(repository, ref);
+  }
+
   taggedCommit(repository: string, tag: string): Promise<string | null> {
     return this.releases.taggedCommit(repository, tag);
   }
 
-  tagged(repository: string, ref: TagRef): Promise<{ commit: string; at: number | null }> {
-    return this.releases.tagged(repository, ref);
+  tagged(repository: string, ref: TagRef, head?: { sha: string; committedAt: string | null }): Promise<{ commit: string; at: number | null }> {
+    return this.releases.tagged(repository, ref, head);
   }
 
   createTag(repository: string, tag: string, sha: string, message: string): Promise<"created" | "exists"> {

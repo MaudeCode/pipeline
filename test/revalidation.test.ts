@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { FakeGitHub, TAG_LAST_RELEASE } from "../src/fake-github";
 import { GitHubClient } from "../src/github";
 import { Logger } from "../src/log";
-import { Clock, MINUTE, REPOS, deliver, harness, type Harness } from "./harness";
+import { Clock, MINUTE, REPOS, deliver, harness, within, type Harness } from "./harness";
 
 let h: Harness | undefined;
 let fake: FakeGitHub | undefined;
@@ -45,7 +45,7 @@ test.each(["at once", "after a delivery", "after the access tokens rotate"])("an
   expect(await read()).toEqual(first);
   if (when === "after the access tokens rotate") expect(app.fake.issuedTokens.length).toBeGreaterThan(tokens);
 
-  const asked = app.fake.requests.filter((r) => r.startsWith("GET /repos/")).map((r) => `304 ${r.slice(4)}`);
+  const asked = app.fake.requests.filter((r) => r.startsWith("GET ")).map((r) => `304 ${r.slice(4)}`);
   expect(asked.length).toBeGreaterThanOrEqual(5); // the repository, its head, tags, comparison and release runs
   expect(app.fake.transfers.map((t) => `${t.status} ${t.path}`).sort()).toEqual(asked.sort());
   await app.app.drain(); // saves the counts
@@ -88,7 +88,7 @@ function client() {
   const run = async (id: number) => {
     server.transfers.length = 0;
     await github.getRun(repository, id);
-    return server.transfers.map((t) => t.status);
+    return server.transfers.filter((t) => t.path.startsWith("/repos/")).map((t) => t.status);
   };
   const add = (ref = "main") => server.addRun({ repository, workflow: "ci.yml", ref, status: "completed", conclusion: "success", createdAt: 0 }).id;
   return { server, github, run, add };
@@ -130,4 +130,63 @@ test("reads past 32 MB together push the oldest out, and one over 256 KB is neve
   const large = add("b".repeat(140_000));
   await run(large);
   expect(await run(large)).toEqual([200]);
+});
+
+test("App and installation endpoints revalidate with If-None-Match, coalesce in flight, and isolate installation scopes", async () => {
+  const { server, github } = client();
+
+  // /app revalidates with 304 when unchanged.
+  server.transfers.length = 0;
+  const firstApp = await github.appEvents();
+  const secondApp = await github.appEvents();
+  expect(secondApp).toEqual(firstApp);
+  expect(server.transfers.filter((t) => t.path === "/app")).toEqual([
+    expect.objectContaining({ path: "/app", status: 200 }),
+    { path: "/app", status: 304, bytes: 0 },
+  ]);
+
+  // /app/hook/deliveries revalidates with 304 when unchanged.
+  server.transfers.length = 0;
+  const firstDeliveries = await github.deliveriesSince(null, 1);
+  const secondDeliveries = await github.deliveriesSince(null, 1);
+  expect(secondDeliveries).toEqual(firstDeliveries);
+  expect(server.transfers.filter((t) => t.path === "/app/hook/deliveries")).toEqual([
+    expect.objectContaining({ path: "/app/hook/deliveries", status: 200 }),
+    { path: "/app/hook/deliveries", status: 304, bytes: 0 },
+  ]);
+
+  // /app/installations and /installation/repositories revalidate with 304 after invalidation when unchanged.
+  server.transfers.length = 0;
+  const firstRepos = await github.installedRepositories();
+  github.invalidateInstalled();
+  const secondRepos = await github.installedRepositories();
+  expect(secondRepos).toEqual(firstRepos);
+  expect(server.transfers.filter((t) => t.path === "/app/installations")).toEqual([
+    expect.objectContaining({ path: "/app/installations", status: 200 }),
+    { path: "/app/installations", status: 304, bytes: 0 },
+  ]);
+  expect(server.transfers.filter((t) => t.path === "/installation/repositories")).toEqual([
+    expect.objectContaining({ path: "/installation/repositories", status: 200 }),
+    { path: "/installation/repositories", status: 304, bytes: 0 },
+  ]);
+
+  // Reinstalling under a new installation ID must not reuse the old installation's cached ETag/body.
+  server.reinstall("example-org");
+  github.invalidateInstalled();
+  server.transfers.length = 0;
+  await github.installedRepositories();
+  expect(server.transfers.filter((t) => t.path === "/installation/repositories").map((t) => t.status)).toEqual([200]);
+
+  // Concurrent /app reads coalesce into a single in-flight request.
+  server.requests.length = 0;
+  const hold = server.holdNext("/app");
+  const a = github.appEvents();
+  const b = github.appEvents();
+  try {
+    await within(hold.captured, "/app request to start");
+  } finally {
+    hold.release();
+  }
+  await Promise.all([a, b]);
+  expect(server.requests.filter((r) => r === "GET /app")).toHaveLength(1);
 });

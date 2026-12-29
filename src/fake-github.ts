@@ -213,7 +213,7 @@ export class FakeGitHub {
   readonly jobLogLocations = new Map<number, string>();
   /** Every request received, as "METHOD /path", in order. */
   readonly requests: string[] = [];
-  /** Data transferred by each repository JSON read GitHub answered, including empty 304 responses. */
+  /** Data transferred by each repository, App, or installation JSON read GitHub answered, including empty 304 responses. */
   readonly transfers: { path: string; status: number; bytes: number }[] = [];
   /** Blob SHAs read through /git/blobs, in order. */
   get blobRequests(): string[] {
@@ -735,7 +735,7 @@ export class FakeGitHub {
         hold.enter();
         await hold.resume;
       }
-      if (req.method === "GET" && response.ok && path.startsWith("/repos/")) {
+      if (req.method === "GET" && response.ok && (path.startsWith("/repos/") || path === "/app" || path.startsWith("/app/") || path.startsWith("/installation/"))) {
         const body = await response.bytes();
         const etag = `"${createHash("sha256").update(body).update(response.headers.get("link") ?? "").digest("hex")}"`;
         const unchanged = req.headers.get("if-none-match") === etag;

@@ -182,6 +182,7 @@ export async function errorMessage(res: Response): Promise<string> {
  */
 export class GitHubTransport {
   private key: KeyObject;
+  private readonly apiPath: string;
   private tokens = new Map<string, Token>();
   private tokenRequests = new Map<string, Promise<Token>>();
   private activeRequests = 0;
@@ -208,6 +209,7 @@ export class GitHubTransport {
 
   constructor(private opts: GitHubOptions) {
     this.key = createPrivateKey(opts.privateKey);
+    this.apiPath = new URL(opts.apiUrl).pathname.replace(/\/$/, "");
   }
 
   now(): number {
@@ -278,26 +280,42 @@ export class GitHubTransport {
       await new Promise<void>((resume) => queue.push(resume));
     }
     let answer: Answer | undefined;
+    let rateLimited: { retryAt: number; error: GitHubError } | undefined;
+    let writeRepository: string | null = null;
+    let res: Response | undefined;
+    let failure: unknown;
+    let failed = false;
     try {
       // A request ahead of this one can have hit the limit while this one was queued.
       this.checkBlocked(limitedAs);
       answer = "failed"; // until GitHub says otherwise
       const url = path.startsWith("http") ? path : `${this.opts.apiUrl}${path}`;
-      const res = await fetch(url, {
-        method,
-        headers: {
-          Accept: "application/vnd.github+json",
-          ...(etag && { "If-None-Match": etag }),
-          Authorization: `Bearer ${typeof auth === "string" ? auth : auth.value}`,
-          "X-GitHub-Api-Version": API_VERSION,
-          "User-Agent": "pipeline",
-          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: this.deadline(),
-        redirect: "manual",
-      });
+      const repoWrite = method === "POST" ? path.split("?")[0]!.match(/^\/repos\/([^/]+)\/([^/]+)\/(.+)$/) : null;
+      const candidateWrite = repoWrite && repoWrite[3] !== "git/tags"
+        ? `${decodeURIComponent(repoWrite[1]!)}/${decodeURIComponent(repoWrite[2]!)}`
+        : null;
+      const serializedBody = body === undefined ? undefined : JSON.stringify(body);
+      try {
+        res = await fetch(url, {
+          method,
+          headers: {
+            Accept: "application/vnd.github+json",
+            ...(etag && { "If-None-Match": etag }),
+            Authorization: `Bearer ${typeof auth === "string" ? auth : auth.value}`,
+            "X-GitHub-Api-Version": API_VERSION,
+            "User-Agent": "pipeline",
+            ...(serializedBody === undefined ? {} : { "Content-Type": "application/json" }),
+          },
+          body: serializedBody,
+          signal: this.deadline(),
+          redirect: "manual",
+        });
+      } catch (err) {
+        if (candidateWrite) writeRepository = candidateWrite;
+        throw err;
+      }
       if (res.status < 400) answer = res.status === 304 ? "unchanged" : "ok";
+      if (candidateWrite && (res.ok || res.status >= 500)) writeRepository = candidateWrite;
       const installation = typeof auth !== "string" && this.tokens.get(auth.scope) === auth ? auth.installation : undefined;
       const remaining = Number(res.headers.get("x-ratelimit-remaining") ?? NaN);
       // Through a Date, so a reset that is no time at all is dropped here, not met by whoever formats it.
@@ -309,29 +327,26 @@ export class GitHubTransport {
         if (retryAt !== null) {
           answer = "limited";
           this.block(limitedAs, retryAt);
-          await this.opts.onLimit(limitedAs, retryAt);
           this.opts.log.warn("GitHub rate limit received", {
             method, path: new URL(url).pathname, status: res.status,
             requestId: res.headers.get("x-github-request-id"), remaining: res.headers.get("x-ratelimit-remaining"),
             retryAt: new Date(retryAt).toISOString(), activeRequests: this.activeRequests, queuedRequests: this.requestWaiters.length + this.dispatchWaiters.length,
           });
-          throw new GitHubError(`Rate limited by GitHub: ${message}`, res.status, retryAt);
+          rateLimited = { retryAt, error: new GitHubError(`Rate limited by GitHub: ${message}`, res.status, retryAt) };
         }
       }
-      if (res.status === 401 && installation !== undefined) {
+      if (!rateLimited && res.status === 401 && installation !== undefined) {
         // Reinstalls and revocations can invalidate every scope together. A late 401 from an
         // already discarded token must not evict its replacement or another installation's tokens.
         for (const [key, token] of this.tokens) if (token.installation === installation) this.tokens.delete(key);
       }
-      return res;
+    } catch (err) {
+      failure = err;
+      failed = true;
     } finally {
       if (answer) this.countOne(answer);
-      if (method === "POST" && path.startsWith("/repos/")) {
-        const repository = path.split("/").slice(2, 4).map(decodeURIComponent).join("/");
-        this.invalidateReads(repository);
-        // Reading again what a dispatch changed does not have the dispatch's priority.
-        await this.dispatchContext.run(false, () => this.opts.onWrite(repository));
-      }
+      if (writeRepository) this.invalidateReads(writeRepository);
+      // Release the concurrency slot before awaiting DB callbacks (onWrite / onLimit).
       // Give a waiting read a turn after three priority handoffs, even under sustained dispatch load.
       const priority = this.dispatchWaiters.length > 0 && (!this.requestWaiters.length || this.priorityStreak < 3);
       this.priorityStreak = priority && this.requestWaiters.length ? this.priorityStreak + 1 : 0;
@@ -339,6 +354,16 @@ export class GitHubTransport {
       if (next) next();
       else this.activeRequests--;
     }
+    if (rateLimited) {
+      await this.opts.onLimit(limitedAs, rateLimited.retryAt);
+      throw rateLimited.error;
+    }
+    if (writeRepository) {
+      // Reading again what a dispatch changed does not have the dispatch's priority.
+      await this.dispatchContext.run(false, () => this.opts.onWrite(writeRepository));
+    }
+    if (failed) throw failure;
+    return res!;
   }
 
   /** Refuse an installation's requests until `endsAt`, as another copy may have learned it must. The latest such time stands. */
@@ -461,11 +486,19 @@ export class GitHubTransport {
     return { etag: res.headers.get("etag"), bytes: bytes.byteLength, body: JSON.parse(new TextDecoder().decode(bytes)), next: nextPage(res.headers.get("link"), this.opts.apiUrl) };
   }
 
-  /** One page of JSON. A repository read is shared while in flight, and revalidated when its last answer is kept. */
+  /** One page of JSON. Repository, App, and installation reads are shared while in flight and revalidated when their last answer is kept. */
   readPage(path: string, auth: string | Token, what: string): Promise<{ body: unknown; next: string | null }> {
     const url = path.startsWith("http") ? path : this.opts.apiUrl + path;
-    const repository = new URL(url).pathname.match(/\/repos\/([^/]+\/[^/]+)/)?.[1];
-    const key = repository && typeof auth !== "string" ? `${repositoryKey(repository)}\n${url}\n${auth.scope}` : null;
+    const pathname = new URL(url).pathname;
+    const relPath = this.apiPath && pathname.startsWith(`${this.apiPath}/`) ? pathname.slice(this.apiPath.length) : pathname;
+    const repository = relPath.match(/^\/repos\/([^/]+\/[^/]+)/)?.[1];
+    const key = repository && typeof auth !== "string"
+      ? `${repositoryKey(repository)}\n${url}\n${auth.scope}`
+      : typeof auth === "string" && (relPath === "/app" || relPath.startsWith("/app/"))
+        ? `app\n${url}`
+        : typeof auth !== "string" && relPath.startsWith("/installation/")
+          ? `inst\n${url}\n${auth.scope}`
+          : null;
     const load = async () => {
       const kept = key === null ? undefined : this.kept.get(key);
       const res = await this.request("GET", path, auth, undefined, kept?.etag ?? undefined);
@@ -528,6 +561,9 @@ export class GitHubTransport {
   invalidateInstalled(): void {
     if (this.installed) this.installed.loadedAt = -Infinity;
     this.loading = undefined;
+    for (const key of this.pendingReads.keys()) {
+      if (key.startsWith("app\n") || key.startsWith("inst\n")) this.pendingReads.delete(key);
+    }
   }
 
   /** Read the list, shared by callers at the same moment, and keep it unless it was invalidated meanwhile. */

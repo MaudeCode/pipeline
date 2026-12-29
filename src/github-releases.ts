@@ -62,17 +62,19 @@ export class GitHubReleases {
   /** The default branch's head and the repository's v* tags, read fresh. Needs Contents: read. */
   async releaseState(repository: string): Promise<ReleaseState> {
     const target = await this.transport.installedOrThrow(repository);
-    const repo = await this.transport.get<{ default_branch: string; html_url: string }>(target, "", "Reading repository failed");
-    // Resolve the shared permission before starting any reads so a refusal cannot strand the commit request.
+    // Resolve the shared permission before starting any reads so a refusal cannot strand sibling requests.
     const token = await this.transport.repositoryToken(target, CONTENTS);
-    const [commit, refs, workflow, publicWorkflow, stagingWorkflow, promoteWorkflow] = await Promise.all([
-      this.defaultHead(target, repo.default_branch),
+    const [branch, refs, workflow, publicWorkflow, stagingWorkflow, promoteWorkflow] = await Promise.all([
+      this.transport
+        .get<{ default_branch: string; html_url: string }>(target, "", "Reading repository failed", CONTENTS)
+        .then(async (repo) => ({ repo, commit: await this.defaultHead(target, repo.default_branch) })),
       this.transport.paginate(`${repoPath(target)}/git/matching-refs/tags/v?per_page=100`, token, (b) => b as { ref: string; object: TagRef }[], "Listing tags failed"),
       this.workflows.releaseWorkflow(target),
       this.workflows.contractWorkflow(target, WORKFLOWS.testflightPublic, "takesTag"),
       this.workflows.contractWorkflow(target, WORKFLOWS.deployStaging, "takesSha"),
       this.workflows.contractWorkflow(target, WORKFLOWS.promoteProduction, "takesSha"),
     ]);
+    const { repo, commit } = branch;
     const tags = new Map(refs.items.map((r) => [r.ref.replace(/^refs\/tags\//, ""), r.object]));
     return {
       defaultBranch: repo.default_branch,
@@ -133,6 +135,11 @@ export class GitHubReleases {
     return { commit: ref.sha, date };
   }
 
+  /** The commit a known tag ref points at, peeling annotated tag objects when needed. */
+  async peelTag(repository: string, ref: TagRef): Promise<string> {
+    return (await this.peel(repository, ref)).commit;
+  }
+
   /** The commit a tag points at, through an annotated tag object; null when there is no such tag. */
   async taggedCommit(repository: string, tag: string): Promise<string | null> {
     const ref = await this.tagRef(repository, tag);
@@ -143,9 +150,11 @@ export class GitHubReleases {
    * The commit a tag is of, and when the tag was made, in epoch ms: an annotated tag's own date, else its commit's.
    * A lightweight tag on an older commit reads as older than it is, which only brings an automatic patch forward.
    */
-  async tagged(repository: string, ref: TagRef): Promise<{ commit: string; at: number | null }> {
+  async tagged(repository: string, ref: TagRef, head?: { sha: string; committedAt: string | null }): Promise<{ commit: string; at: number | null }> {
     const { commit, date } = await this.peel(repository, ref);
-    const at = date ?? (await this.transport.get<{ commit: { committer?: { date?: string } } }>(repository, `/commits/${commit}`, "Reading the tagged commit failed", CONTENTS)).commit.committer?.date;
+    const at = date ?? (head?.sha === commit
+      ? head.committedAt
+      : (await this.transport.get<{ commit: { committer?: { date?: string } } }>(repository, `/commits/${commit}`, "Reading the tagged commit failed", CONTENTS)).commit.committer?.date);
     return { commit, at: at ? Date.parse(at) : null };
   }
 

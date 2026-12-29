@@ -67,8 +67,7 @@ export class GitHubWorkflows {
     return this.workflowListing("workflows", repository, () => this.loadWorkflows(repository));
   }
 
-  private async loadWorkflows(repository: string): Promise<WorkflowList> {
-    const target = await this.transport.installedOrThrow(repository);
+  private async activeWorkflows(target: Installed): Promise<{ id: number; name: string; path: string; file: string }[]> {
     const token = await this.transport.repositoryToken(target);
     const { items } = await this.transport.paginate(
       `${repoPath(target)}/actions/workflows?per_page=100`,
@@ -76,12 +75,19 @@ export class GitHubWorkflows {
       (b) => (b as { workflows: { id: number; name: string; path: string; state: string }[] }).workflows,
       "Listing workflows failed",
     );
-    const active = items.filter((w) => w.state === "active");
+    return items
+      .filter((w) => w.state === "active")
+      .map((w) => ({ id: w.id, name: w.name, path: w.path, file: w.path.split("/").pop()! }));
+  }
+
+  private async loadWorkflows(repository: string): Promise<WorkflowList> {
+    const target = await this.transport.installedOrThrow(repository);
+    const active = await this.activeWorkflows(target);
     const verdicts = await this.transport.withContents(() => this.dispatchableFiles(target, active.map((w) => w.path)));
     const workflows = active.map((w) => ({
       id: w.id,
       name: w.name,
-      file: w.path.split("/").pop()!,
+      file: w.file,
       dispatchable: verdicts ? (verdicts.get(w.path) ?? false) : null,
     }));
     return verdicts ? { workflows: workflows.filter((w) => w.dispatchable), filtered: true } : { workflows, filtered: false };
@@ -129,14 +135,26 @@ export class GitHubWorkflows {
   releaseWorkflow(target: Installed): Promise<{ file: string; rebuild: boolean; buildIntent: boolean } | null> {
     return this.workflowListing("release-workflow", target.fullName, async () => {
       const files = await this.workflowDirectory(target);
-      // One file is read: release.yml, or the workflow GitHub itself lists as active under the name Release. The
-      // directory can hold anything a collaborator pushed, so it is never read through to find one.
-      const named = () => this.listWorkflows(target.fullName).then((list) => list.workflows.find((w) => w.name === "Release")?.file);
-      const file = files.some((f) => f.path === `.github/workflows/${WORKFLOWS.release}`) ? WORKFLOWS.release : await named();
-      const candidate = file && files.find((f) => f.path === `.github/workflows/${file}`);
-      if (!candidate || !file) return null;
-      const definition = await this.workflowFile(target, candidate.sha);
-      return definition.release ? { file, rebuild: definition.rebuild, buildIntent: definition.buildIntent } : null;
+      if (!files.length) return null;
+      // One file is read: release.yml, or the first active dispatchable workflow GitHub lists under the name Release.
+      // The directory can hold anything a collaborator pushed, so unrelated workflow files are never read.
+      const releaseFile = files.find((f) => f.path === `.github/workflows/${WORKFLOWS.release}`);
+      if (releaseFile) {
+        const definition = await this.workflowFile(target, releaseFile.sha);
+        return definition.release ? { file: WORKFLOWS.release, rebuild: definition.rebuild, buildIntent: definition.buildIntent } : null;
+      }
+      const candidates = (await this.activeWorkflows(target))
+        .filter((w) => w.name === "Release")
+        .map((w) => files.find((f) => f.path === w.path))
+        .filter((f): f is { path: string; sha: string } => f !== undefined);
+      for (const candidate of candidates) {
+        const definition = await this.workflowFile(target, candidate.sha);
+        if (!definition.dispatch) continue;
+        return definition.release
+          ? { file: candidate.path.split("/").pop()!, rebuild: definition.rebuild, buildIntent: definition.buildIntent }
+          : null;
+      }
+      return null;
     });
   }
 

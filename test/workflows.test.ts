@@ -68,7 +68,7 @@ test("unchanged reference pages revalidate without bodies and retain pagination 
   refs("dev");
   const first = await read();
   expect(first.branches).toEqual(["main", "dev"]);
-  const cold = h.fake.transfers.splice(0);
+  const cold = h.fake.transfers.splice(0).filter((t) => t.path.startsWith("/repos/"));
   expect(cold).toHaveLength(4);
   expect(cold.every((r) => r.bytes > 0 && r.status === 200)).toBe(true);
   h.clock.advance(MINUTE);

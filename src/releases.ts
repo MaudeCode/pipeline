@@ -81,7 +81,8 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
   }
 
   /** The commit a release is of and when it was tagged. Known by what the tag points at, because a tag can be moved. */
-  const taggedAs = (repository: string, ref: TagRef) => fixed("tag", repository, ref.sha, () => fromGitHub("the release's date", () => github.tagged(repository, ref)));
+  const taggedAs = (repository: string, ref: TagRef, head?: { sha: string; committedAt: string | null }) =>
+    fixed("tag", repository, ref.sha, () => fromGitHub("the release's date", () => github.tagged(repository, ref, head)));
 
   /** A dispatch repository's release runs, newest first. Each names its version in its title. */
   // A release is a dispatch of its workflow. Asking for those alone, a full page of them, keeps a release that is
@@ -99,22 +100,31 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
     (await fromGitHub("the deployment runs", () => github.listRuns(repository, { workflow, branch, limit: 100 })))
       .filter((r) => r.event === "workflow_run" || r.event === "workflow_dispatch" || (environment === "staging" && announced(r)));
 
+  type DeployChecks = Map<string, Promise<boolean>>;
+
   /** A run counts only when its deploying job succeeded: one without credentials skips that job and still ends "success". */
-  async function didDeploy(repository: string, run: WorkflowRun, environment: Environment): Promise<boolean> {
-    if (run.conclusion !== "success") return false;
-    let finished = false;
-    return fixed("deployment", repository, `${run.id}.${run.attempt}`, async () => {
-      const jobs = await fromGitHub("the deployment's jobs", () => github.listJobs(repository, run.id));
-      // GitHub's job list can trail the run, and a re-run's jobs take the place of these.
-      finished = jobs.length > 0 && jobs.every((j) => j.status === "completed");
-      return jobs.some((j) => j.name === DEPLOY_JOBS[environment] && j.conclusion === "success");
-    }, () => finished);
+  function didDeploy(repository: string, run: WorkflowRun, environment: Environment, seen?: DeployChecks): Promise<boolean> {
+    if (run.conclusion !== "success") return Promise.resolve(false);
+    const key = `${environment}:${run.id}.${run.attempt}`;
+    const existing = seen?.get(key);
+    if (existing) return existing;
+    const check = (async () => {
+      let finished = false;
+      return fixed("deployment", repository, `${run.id}.${run.attempt}`, async () => {
+        const jobs = await fromGitHub("the deployment's jobs", () => github.listJobs(repository, run.id));
+        // GitHub's job list can trail the run, and a re-run's jobs take the place of these.
+        finished = jobs.length > 0 && jobs.every((j) => j.status === "completed");
+        return jobs.some((j) => j.name === DEPLOY_JOBS[environment] && j.conclusion === "success");
+      }, () => finished);
+    })();
+    seen?.set(key, check);
+    return check;
   }
 
   /** The commit an environment runs: that of the successful run that finished last, which a re-run of an older one can be. */
-  async function deployedCommit(repository: string, runs: WorkflowRun[], environment: Environment): Promise<string | null> {
+  async function deployedCommit(repository: string, runs: WorkflowRun[], environment: Environment, seen?: DeployChecks): Promise<string | null> {
     const succeeded = runs.filter((r) => r.conclusion === "success" && deployedRunSha(r, environment)).sort((a, b) => b.updatedAt - a.updatedAt);
-    for (const run of succeeded.slice(0, DEPLOYED_LOOKBACK)) if (await didDeploy(repository, run, environment)) return deployedRunSha(run, environment);
+    for (const run of succeeded.slice(0, DEPLOYED_LOOKBACK)) if (await didDeploy(repository, run, environment, seen)) return deployedRunSha(run, environment);
     return null;
   }
 
@@ -123,11 +133,11 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
    * for a commit whose CI failed, never was. Vercel announces every deployment of every project of the repository, and
    * only a finished run whose job was not skipped tells that it was about staging.
    */
-  async function latestDeployment(repository: string, runs: WorkflowRun[], environment: Environment) {
+  async function latestDeployment(repository: string, runs: WorkflowRun[], environment: Environment, seen?: DeployChecks) {
     for (const run of runs) {
       const sha = deployedRunSha(run, environment);
       if (!sha || run.conclusion === "skipped" || (announced(run) && run.status !== "completed")) continue;
-      const deployed = await didDeploy(repository, run, environment);
+      const deployed = await didDeploy(repository, run, environment, seen);
       if (announced(run) && run.conclusion === "success" && !deployed) continue;
       return { run, sha, deployed };
     }
@@ -148,8 +158,12 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
 
   /** What runs where, for a repository with a staging or promotion workflow. */
   async function deploymentView(repository: string, state: Pick<ReleaseState, "stagingWorkflow" | "promoteWorkflow" | "defaultBranch">, runs: Record<Environment, WorkflowRun[]>) {
+    const seen: DeployChecks = new Map();
     const side = async (environment: Environment, workflow: string | null) => {
-      const [sha, latest] = await Promise.all([deployedCommit(repository, runs[environment], environment), latestDeployment(repository, runs[environment], environment)]);
+      const [sha, latest] = await Promise.all([
+        deployedCommit(repository, runs[environment], environment, seen),
+        latestDeployment(repository, runs[environment], environment, seen),
+      ]);
       return environmentView(workflow, sha, latest, repository);
     };
     const [staging, production] = await Promise.all([side("staging", state.stagingWorkflow), side("production", state.promoteWorkflow)]);
@@ -179,17 +193,23 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
     const { tags, ...state } = await fromGitHub("the repository's releases", () => github.releaseState(repository));
     const latest = latestRelease(tags);
     const stable = state.rebuild ? latestRelease(tags, true) : null;
-    const tagged = latest ? taggedAs(repository, state.refs.get(latest)!) : null;
-    const stableTagged = stable === latest ? tagged : stable ? taggedAs(repository, state.refs.get(stable)!) : null;
-    const [comparison, runs, released, promotions, staging, production, stableInfo] = await Promise.all([
+    const tagged = latest ? taggedAs(repository, state.refs.get(latest)!, state.head) : null;
+    const stableTagged = stable === latest ? tagged : stable ? taggedAs(repository, state.refs.get(stable)!, state.head) : null;
+    const stagingPromise = state.stagingWorkflow ? deploymentRuns(repository, state.stagingWorkflow, state.defaultBranch, "staging") : Promise.resolve([]);
+    const productionPromise = state.promoteWorkflow ? deploymentRuns(repository, state.promoteWorkflow, state.defaultBranch, "production") : Promise.resolve([]);
+    const deploymentPromise = state.stagingWorkflow || state.promoteWorkflow
+      ? Promise.all([stagingPromise, productionPromise]).then(([staging, production]) => deploymentView(repository, state, { staging, production }))
+      : Promise.resolve(null);
+    const [comparison, runs, released, promotions, staging, production, deployment, stableInfo] = await Promise.all([
       Promise.resolve(tagged).then((t) => compareRelease(repository, state, latest, t && t.commit)),
       state.workflow
         ? releaseRuns(repository, state.workflow)
         : latest ? fromGitHub("the release's runs", () => github.listRuns(repository, { branch: latest, event: "push", limit: 10 })) : [],
       Promise.resolve(tagged).then((t) => t && madeAt(repository, latest!, t.at)),
       state.publicWorkflow ? releaseRuns(repository, state.publicWorkflow) : [],
-      state.stagingWorkflow ? deploymentRuns(repository, state.stagingWorkflow, state.defaultBranch, "staging") : [],
-      state.promoteWorkflow ? deploymentRuns(repository, state.promoteWorkflow, state.defaultBranch, "production") : [],
+      stagingPromise,
+      productionPromise,
+      deploymentPromise,
       stableTagged,
     ]);
     const attempt = state.workflow ? releaseAttempt(runs, latest, repository, now()) : null;
@@ -224,7 +244,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
         runs: [publicTag ? promotionView(currentPromotions, publicTag, repository) : null].filter((p) => p !== null),
       } : null,
       // What staging and production run, when the repository has a workflow for either.
-      deployment: state.stagingWorkflow || state.promoteWorkflow ? await deploymentView(repository, state, { staging, production }) : null,
+      deployment,
     });
     const active = [...runs, ...promotions, ...staging, ...production].some((r) => r.status !== "completed") || view.deployment?.promoteBlocked?.ci === "running";
     // A successful tag-last run can precede its tag in GitHub's list, and no delivery says when the tag appears.
@@ -303,10 +323,11 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
    */
   async function cutRelease(principal: Principal, { repository, tag, sha }: ReleaseFields, rebuild = false, expectedRevision?: unknown): Promise<Response> {
     github.invalidateReads(repository);
-    const [existing, state] = await Promise.all([
-      fromGitHub("the tag", () => github.taggedCommit(repository, tag)),
-      fromGitHub("the repository's releases", () => github.releaseState(repository)),
-    ]);
+    const state = await fromGitHub("the repository's releases", () => github.releaseState(repository));
+    const existingRef = state.refs.get(tag);
+    const existing = existingRef
+      ? existingRef.type === "commit" ? existingRef.sha : await fromGitHub("the tag", () => github.peelTag(repository, existingRef))
+      : null;
     const release = { repository, tag, sha, tagUrl: `${state.htmlUrl}/releases/tag/${encodeURIComponent(tag)}` };
     if (!rebuild && existing === sha) return json({ release });
     const build = await releaseBuild(repository, state, sha);
@@ -331,7 +352,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
     }
     if (state.workflow) {
       if (build && latest) {
-        const last = await taggedAs(repository, state.refs.get(latest)!);
+        const last = await taggedAs(repository, state.refs.get(latest)!, state.head);
         if (!await fromGitHub("the release source", () => github.isAncestor(repository, last.commit, sha))) {
           throw new HttpError(409, { error: "Select a commit on the default branch since the latest release", build });
         }
@@ -376,7 +397,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
           log.warn("Skipping automatic patch release for prerelease", { repository, latest });
           continue;
         }
-        const made = await madeAt(repository, latest, (await taggedAs(repository, state.refs.get(latest)!)).at);
+        const made = await madeAt(repository, latest, (await taggedAs(repository, state.refs.get(latest)!, state.head)).at);
         if (made === null || !Number.isFinite(made)) {
           log.warn("Skipping automatic patch release without a release date", { repository, latest });
           continue;
@@ -484,8 +505,9 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
     const workflow = environment === "staging" ? state.stagingWorkflow : state.promoteWorkflow;
     const name = DEPLOY_JOBS[environment];
     if (!workflow) throw new HttpError(422, { error: `${repository} has no ${name} workflow (.github/workflows/${environment === "staging" ? WORKFLOWS.deployStaging : WORKFLOWS.promoteProduction} taking a sha)` });
+    const seen: DeployChecks = new Map();
     const staged = environment === "production" && state.stagingWorkflow ? await deploymentRuns(repository, state.stagingWorkflow, state.defaultBranch, "staging") : [];
-    const sha = asked ?? (environment === "staging" ? state.head.sha : await deployedCommit(repository, staged, "staging"));
+    const sha = asked ?? (environment === "staging" ? state.head.sha : await deployedCommit(repository, staged, "staging", seen));
     if (!sha) throw new HttpError(409, { error: `Staging has not deployed any commit of ${repository}` });
     const short = sha.slice(0, 7);
     if (!(await fromGitHub("the commit", () => github.isAncestor(repository, sha, state.head.sha)))) {
@@ -493,7 +515,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
       throw new HttpError(422, { error, fields: { sha: error } });
     }
     if (environment === "production") {
-      const onStaging = await Promise.all(staged.filter((r) => deployedRunSha(r, "staging") === sha).map((r) => didDeploy(repository, r, "staging")));
+      const onStaging = await Promise.all(staged.filter((r) => deployedRunSha(r, "staging") === sha).map((r) => didDeploy(repository, r, "staging", seen)));
       if (!onStaging.includes(true)) throw new HttpError(409, { error: `Staging has not deployed ${short}. Deploy it there first.` });
       const blocked = await ciBlock(repository, sha, state.defaultBranch);
       if (blocked) throw new HttpError(409, { error: blocked.reason });
