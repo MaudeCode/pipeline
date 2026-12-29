@@ -180,7 +180,8 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
     const latest = latestRelease(tags);
     const stable = state.rebuild ? latestRelease(tags, true) : null;
     const tagged = latest ? taggedAs(repository, state.refs.get(latest)!) : null;
-    const [comparison, runs, released, promotions, staging, production] = await Promise.all([
+    const stableTagged = stable === latest ? tagged : stable ? taggedAs(repository, state.refs.get(stable)!) : null;
+    const [comparison, runs, released, promotions, staging, production, stableInfo] = await Promise.all([
       Promise.resolve(tagged).then((t) => compareRelease(repository, state, latest, t && t.commit)),
       state.workflow
         ? releaseRuns(repository, state.workflow)
@@ -189,6 +190,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
       state.publicWorkflow ? releaseRuns(repository, state.publicWorkflow) : [],
       state.stagingWorkflow ? deploymentRuns(repository, state.stagingWorkflow, state.defaultBranch, "staging") : [],
       state.promoteWorkflow ? deploymentRuns(repository, state.promoteWorkflow, state.defaultBranch, "production") : [],
+      stableTagged,
     ]);
     const attempt = state.workflow ? releaseAttempt(runs, latest, repository, now()) : null;
     const builds = stable ? runs.filter((r) => rebuildRunTag(r) === stable) : null;
@@ -204,7 +206,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
       rebuild: builds && {
         tag: stable,
         publicTag,
-        available: (stable !== latest || Boolean(comparison.unreleased)) && processed?.headSha !== state.head.sha &&
+        available: stableInfo!.commit !== state.head.sha && processed?.headSha !== state.head.sha &&
           !runs.some((r) => r.status !== "completed") && !promotions.some((r) => r.status !== "completed"),
         run: builds[0] ? runView(builds[0], repository) : null,
       },
@@ -362,8 +364,16 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
         const state = await github.releaseState(repository);
         const latest = latestRelease(state.tags);
         if (!latest) continue;
+        if (parseVersion(latest)!.pre.length > 0) {
+          log.warn("Skipping automatic patch release for prerelease", { repository, latest });
+          continue;
+        }
         const made = await madeAt(repository, latest, (await taggedAs(repository, state.refs.get(latest)!)).at);
-        if (made !== null && now() - made < days * DAY_MS) continue;
+        if (made === null || !Number.isFinite(made)) {
+          log.warn("Skipping automatic patch release without a release date", { repository, latest });
+          continue;
+        }
+        if (now() - made < days * DAY_MS) continue;
         // ponytail: a tag-last release of another version still running is not waited for; its tag makes this patch's preflight refuse it, and the next check cuts after it.
         const tag = nextReleases(latest).patch;
         // Lost meanwhile, it is left for the next day's check, as after a stop.

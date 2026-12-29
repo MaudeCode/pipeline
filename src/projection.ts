@@ -151,14 +151,16 @@ export function environmentView(workflow: string | null, deployedSha: string | n
 const RELEASE_SETTLE_MS = 2 * MINUTE_MS;
 
 /**
- * A tag-last release under way: the newest release run for a version after `latest`, running or failed. One that
- * succeeded is not an attempt once its tag is the latest release. Just after it succeeds the tag list may not hold the
- * tag yet; for that moment it is still the release in progress, so a page following it keeps looking and does not
- * settle on the release before. `runs` are newest first.
+ * A tag-last release under way: the newest release run for a version after `latest` that started after the latest
+ * shipped release run, running or failed. One that succeeded is not an attempt once its tag is the latest release.
+ * Just after it succeeds the tag list may not hold the tag yet; for that moment it is still the release in progress,
+ * so a page following it keeps looking and does not settle on the release before. `runs` are newest first.
  */
 export function releaseAttempt(runs: WorkflowRun[], latest: string | null, repository: string, now: number) {
   const after = (tag: string) => !latest || compareVersions(parseVersion(tag)!, parseVersion(latest)!) > 0;
-  const run = runs.find((r) => releaseRunTag(r) !== null && after(releaseRunTag(r)!));
+  const shipped = latest === null ? -1 : runs.findIndex((r) => releaseRunTag(r) === latest && r.conclusion === "success");
+  const candidates = shipped < 0 ? runs : runs.slice(0, shipped);
+  const run = candidates.find((r) => releaseRunTag(r) !== null && after(releaseRunTag(r)!));
   if (!run) return null;
   const succeeded = run.conclusion === "success";
   if (succeeded && now - run.updatedAt > RELEASE_SETTLE_MS) return null;
