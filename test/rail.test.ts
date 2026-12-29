@@ -67,93 +67,174 @@ test("server sidebar emits Duo rail symbols and Settings targets from PAGES", as
   }
 });
 
-test("startRail derives tab symbols and Settings navigation targets from DOM attributes", () => {
-  class FakeElement extends EventTarget {
-    dataset: Record<string, string | undefined> = {};
-    title = "";
-    pathname = "";
-    private attrs = new Map<string, string>();
-    hasAttribute(name: string) { return this.attrs.has(name); }
-    setAttribute(name: string, value: string) { this.attrs.set(name, value); }
-    querySelector() { return null; }
-    closest() { return null; }
-    matches() { return false; }
-    checkVisibility() { return true; }
+class FakeElement extends EventTarget {
+  dataset: Record<string, string | undefined> = {};
+  title = "";
+  pathname = "";
+  name = "";
+  value = "";
+  placeholder = "";
+  labels: { textContent: string }[] = [];
+  popoverTargetElement: FakeElement | null = null;
+  field?: FakeElement;
+  private attrs = new Map<string, string>();
+  hasAttribute(name: string) { return this.attrs.has(name); }
+  setAttribute(name: string, value: string) { this.attrs.set(name, value); }
+  querySelector() { return null; }
+  querySelectorAll(selector: string) {
+    return selector === "input[name], select[name]" && this.field ? [this.field] : [];
   }
-  const makeLink = (pathname: string, title: string, symbol: string, options: { current?: boolean; settingsRoot?: string } = {}) => {
-    const link = new FakeElement();
-    link.pathname = pathname;
-    link.title = title;
-    link.dataset.symbol = symbol;
-    if (options.settingsRoot) link.dataset.settingsRoot = options.settingsRoot;
-    if (options.current) link.setAttribute("aria-current", "page");
-    return link;
-  };
-  const tabs = [
-    makeLink("/", "Schedules", "sparkles", { current: true }),
-    makeLink("/tokens", "Settings", "gearshape", { settingsRoot: "/tokens /webhook /connections" }),
-  ];
-  const published: { tabs: { path: string; symbol?: string }[]; context: string }[] = [];
+  closest() { return null; }
+  matches() { return false; }
+  checkVisibility() { return true; }
+}
+class FakeAnchor extends FakeElement { protocol = "https:"; }
+class FakeButton extends FakeElement {}
+class FakeInput extends FakeElement {}
+class FakeSelect extends FakeElement { options: FakeElement[] = []; }
+
+function makeTabLink(pathname: string, title: string, symbol: string, options: { current?: boolean; settingsRoot?: string } = {}) {
+  const link = new FakeAnchor();
+  link.pathname = pathname;
+  link.title = title;
+  link.dataset.symbol = symbol;
+  if (options.settingsRoot) link.dataset.settingsRoot = options.settingsRoot;
+  if (options.current) link.setAttribute("aria-current", "page");
+  return link;
+}
+
+function withRailDom<T>(
+  options: {
+    tabs: FakeElement[];
+    tools?: FakeElement[];
+    nativeFilters?: boolean;
+    sessionStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };
+  },
+  fn: (env: {
+    win: EventTarget & {
+      schedulerDuo?: { version: number; nativeFilters?: boolean; publish(state: any): void };
+      schedulerRail?: (action: string, path: string, context: string) => void;
+    };
+    published: any[];
+    assigned: string[];
+    storage: Map<string, string>;
+  }) => T,
+) {
+  const published: any[] = [];
   const assigned: string[] = [];
-  const storage = new Map<string, string>([
-    ["scheduler.duo.tabs", JSON.stringify({ "/tokens": { url: "/connections?tab=1", scroll: 0, detail: 0 } })],
-  ]);
+  const storage = new Map<string, string>();
   const win = new EventTarget() as EventTarget & {
-    schedulerDuo?: { version: number; publish(state: { tabs: { path: string; symbol?: string }[]; context: string }): void };
+    schedulerDuo?: { version: number; nativeFilters?: boolean; publish(state: any): void };
     schedulerRail?: (action: string, path: string, context: string) => void;
   };
-  win.schedulerDuo = { version: 1, publish: state => { published.push(state); } };
+  win.schedulerDuo = { version: 1, ...(options.nativeFilters ? { nativeFilters: true } : {}), publish: state => { published.push(state); } };
   const doc = Object.assign(new EventTarget(), {
     hidden: false,
     body: new FakeElement(),
     documentElement: new FakeElement(),
     querySelector: () => null,
-    querySelectorAll: (selector: string) => (selector === ".side nav a" ? tabs : []),
+    querySelectorAll: (selector: string) => (selector === ".side nav a" ? options.tabs : selector === "[data-rail-tool]" ? (options.tools ?? []) : []),
   });
   class FakeObserver { observe() {} }
-  const location = {
-    origin: "https://pipeline.test",
-    href: "https://pipeline.test/",
-    pathname: "/",
-    search: "",
-    assign: (url: URL | string) => { assigned.push(String(url)); },
-  };
-  const sessionStorage = {
+  const sessionStorage = options.sessionStorage ?? {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => { storage.set(key, value); },
     removeItem: (key: string) => { storage.delete(key); },
   };
-  withGlobals({
+  return withGlobals({
     document: doc,
     window: win,
     addEventListener: win.addEventListener.bind(win),
     dispatchEvent: win.dispatchEvent.bind(win),
-    location,
+    location: {
+      origin: "https://pipeline.test",
+      href: "https://pipeline.test/",
+      pathname: "/",
+      search: "",
+      assign: (url: URL | string) => { assigned.push(String(url)); },
+    },
     sessionStorage,
     history: { state: null, replaceState() {}, back() {} },
     MutationObserver: FakeObserver,
     Element: FakeElement,
-    HTMLAnchorElement: FakeElement,
-    HTMLButtonElement: FakeElement,
+    HTMLAnchorElement: FakeAnchor,
+    HTMLButtonElement: FakeButton,
     HTMLDialogElement: FakeElement,
     HTMLElement: FakeElement,
-    HTMLInputElement: FakeElement,
-    HTMLSelectElement: FakeElement,
+    HTMLInputElement: FakeInput,
+    HTMLSelectElement: FakeSelect,
     HTMLOptGroupElement: FakeElement,
-  }, () => {
+  }, () => fn({ win, published, assigned, storage }));
+}
+
+test("startRail derives tab symbols and Settings navigation targets from DOM attributes", () => {
+  const tabs = [
+    makeTabLink("/", "Schedules", "sparkles", { current: true }),
+    makeTabLink("/tokens", "Settings", "gearshape", { settingsRoot: "/tokens /webhook /connections" }),
+  ];
+  withRailDom({ tabs }, ({ win, published, assigned, storage }) => {
+    storage.set("scheduler.duo.tabs", JSON.stringify({ "/tokens": { url: "/connections?tab=1", scroll: 0, detail: 0 } }));
     startRail(async () => {});
     expect(published).toHaveLength(1);
-    expect(published[0]!.tabs.map(t => ({ path: t.path, symbol: t.symbol }))).toEqual([
+    expect(published[0].tabs.map((t: { path: string; symbol?: string }) => ({ path: t.path, symbol: t.symbol }))).toEqual([
       { path: "/", symbol: "sparkles" },
       { path: "/tokens", symbol: "gearshape" },
     ]);
 
-    win.schedulerRail?.("navigate", "/tokens", published[0]!.context);
+    win.schedulerRail?.("navigate", "/tokens", published[0].context);
     expect(assigned).toEqual(["https://pipeline.test/connections?tab=1"]);
 
     assigned.length = 0;
     storage.set("scheduler.duo.tabs", JSON.stringify({ "/tokens": { url: "/logout", scroll: 0, detail: 0 } }));
-    win.schedulerRail?.("navigate", "/tokens", published[0]!.context);
+    win.schedulerRail?.("navigate", "/tokens", published[0].context);
     expect(assigned).toEqual([]);
+  });
+});
+
+test("startRail reopens native filters with a fresh editor even if closeFilters never arrived", () => {
+  const tab = makeTabLink("/", "Schedules", "calendar", { current: true });
+  const search = new FakeInput();
+  search.name = "q";
+  search.placeholder = "Search";
+  search.labels = [{ textContent: "Search" }];
+  const popover = new FakeElement();
+  popover.field = search;
+  const filterButton = new FakeButton();
+  filterButton.dataset.railTool = "filter";
+  filterButton.dataset.label = "Filter schedules";
+  filterButton.popoverTargetElement = popover;
+
+  withRailDom({ tabs: [tab], tools: [filterButton], nativeFilters: true }, ({ win, published }) => {
+    startRail(async () => {});
+    expect(published).toHaveLength(1);
+    const context = published[0].context;
+
+    win.schedulerRail?.("openAction", "filter", context);
+    expect(published).toHaveLength(2);
+    const firstId = published[1].filters?.id;
+    expect(firstId).toBeTruthy();
+
+    // Without closeFilters arriving from Swift, tapping Filter again must publish a fresh sheet ID instead of deadlocking on `sent === json`.
+    win.schedulerRail?.("openAction", "filter", published[1].context);
+    expect(published).toHaveLength(3);
+    expect(published[2].filters?.id).toBeTruthy();
+    expect(published[2].filters?.id).not.toBe(firstId);
+    expect(published[2].filters?.revision).toBe(0);
+  });
+});
+
+test("startRail guards corrupted and throwing sessionStorage in places() and remember()", () => {
+  const tab = makeTabLink("/", "Schedules", "calendar", { current: true });
+  withRailDom({
+    tabs: [tab],
+    sessionStorage: {
+      getItem: (key: string) => (key === "scheduler.duo.tabs" ? "{corrupt json" : null),
+      setItem: () => { throw new DOMException("QuotaExceededError", "QuotaExceededError"); },
+      removeItem: () => { throw new DOMException("SecurityError", "SecurityError"); },
+    },
+  }, ({ win, published }) => {
+    expect(() => startRail(async () => {})).not.toThrow();
+    expect(published).toHaveLength(1);
+    expect(() => win.dispatchEvent(new Event("pagehide"))).not.toThrow();
   });
 });

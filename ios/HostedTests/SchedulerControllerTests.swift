@@ -545,4 +545,160 @@ final class SchedulerControllerTests: XCTestCase {
         XCTAssertTrue(container.isHidden)
         XCTAssertEqual(announcements, ["Refreshing Pipeline", "Finished refreshing Pipeline"])
     }
+
+    func testBfcacheRestoreRetainsTabControllersAndFallsBackWhenUnsigned() async throws {
+        let origin = try configuredOrigin()
+        let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let controller = SchedulerController(webView: web)
+        let window = try mount(controller)
+        defer { _ = window }
+        web.stopLoading()
+        let recorder = NavigationRecorder()
+        recorder.target = controller
+        web.navigationDelegate = recorder
+
+        let runs = origin.appendingPathComponent("runs")
+        let history = origin.appendingPathComponent("history")
+        let tabs: [[String: Any]] = [
+            ["path": "/", "name": "Schedules", "symbol": "calendar"],
+            ["path": "/history", "name": "History", "symbol": "clock.arrow.circlepath"],
+            ["path": "/runs", "name": "Runs", "symbol": "play.circle"],
+            ["path": "/releases", "name": "Releases", "symbol": "tag"],
+            ["path": "/tokens", "name": "Settings", "symbol": "gearshape"],
+        ]
+
+        // Load a real document at /runs with the injected SchedulerRail.js bridge.
+        recorder.expectedNavigation = web.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: runs)
+        try await waitFor("runs document load") { recorder.mainFinished }
+
+        let runsResponse = try XCTUnwrap(HTTPURLResponse(url: runs, statusCode: 200, httpVersion: nil,
+                                                         headerFields: ["X-Scheduler-Page": "runs"]))
+        XCTAssertEqual(controller.navigationPolicy(for: runsResponse, isMainFrame: true), .allow)
+        controller.webView(web, didCommit: nil)
+        let runsPayload: [String: Any] = [
+            "tabs": tabs, "actions": [],
+            "tab": "/runs", "context": "runs-1", "back": false, "modal": false
+        ]
+        let runsJSON = String(decoding: try JSONSerialization.data(withJSONObject: runsPayload), as: UTF8.self)
+        _ = try await web.evaluateJavaScript("window.schedulerDuo.publish(\(runsJSON)); true")
+        try await waitFor("initial 5 tab controllers") {
+            controller.viewControllers?.count == 5 && !controller.isTabBarHidden
+        }
+        controller.webView(web, didFinish: nil)
+        let originalTabs = try XCTUnwrap(controller.viewControllers)
+        XCTAssertEqual(originalTabs.count, 5)
+        XCTAssertEqual(controller.selectedIndex, 2)
+
+        // Simulate a signed-in cross-page navigation to /history (increments generation).
+        let historyResponse = try XCTUnwrap(HTTPURLResponse(url: history, statusCode: 200, httpVersion: nil,
+                                                            headerFields: ["X-Scheduler-Page": "history"]))
+        XCTAssertEqual(controller.navigationPolicy(for: historyResponse, isMainFrame: true), .allow)
+        controller.webView(web, didCommit: nil)
+        let historyPayload: [String: Any] = [
+            "tabs": tabs, "actions": [],
+            "tab": "/history", "context": "history-2", "back": true, "modal": false
+        ]
+        let historyJSON = String(decoding: try JSONSerialization.data(withJSONObject: historyPayload), as: UTF8.self)
+        _ = try await web.evaluateJavaScript("window.schedulerDuo.publish(\(historyJSON)); true")
+        try await waitFor("history tab selected") { controller.selectedIndex == 1 }
+        controller.webView(web, didFinish: nil)
+
+        // Prepare the cached /runs state in SchedulerRail.js and simulate WebKit bfcache back-navigation:
+        // didCommit fires for /runs WITHOUT decidePolicyFor navigationResponse.
+        _ = try await web.evaluateJavaScript("window.schedulerDuo.publish(\(runsJSON)); true")
+        try await waitFor("runs tab ready before bfcache commit") { controller.selectedIndex == 2 }
+        controller.webView(web, didCommit: nil)
+        let afterBfcacheCommit = try XCTUnwrap(controller.viewControllers)
+        XCTAssertEqual(afterBfcacheCommit.count, 5, "bfcache restore must not tear down the 5 tab controllers")
+        XCTAssertTrue(zip(originalTabs, afterBfcacheCommit).allSatisfy { $0 === $1 }, "bfcache restore must keep tab controller identity")
+        XCTAssertFalse(controller.isTabBarHidden, "bfcache restore must not hide the tab bar")
+        // Ensure activateRail in didCommit actually runs in WebKit and finishes cleanly.
+        _ = try await web.evaluateJavaScript("true")
+        controller.webView(web, didFinish: nil)
+        _ = try await web.evaluateJavaScript("true")
+        let afterBfcacheFinish = try XCTUnwrap(controller.viewControllers)
+        XCTAssertTrue(zip(originalTabs, afterBfcacheFinish).allSatisfy { $0 === $1 })
+        XCTAssertFalse(controller.isTabBarHidden)
+
+        // If a bfcache-restored document is no longer signed in, didFinish falls back to showLogin().
+        _ = try await web.evaluateJavaScript("window.schedulerDuo = { activate: () => false }; true")
+        controller.webView(web, didCommit: nil)
+        XCTAssertFalse(controller.isTabBarHidden)
+        controller.webView(web, didFinish: nil)
+        try await waitFor("unsigned restored page falls back to showLogin()") {
+            controller.isTabBarHidden && controller.viewControllers?.count == 1
+        }
+    }
+
+    func testUpdateFilterSheetSendsCloseFiltersWhenBlockedByModalOrUnavailableOverlay() async throws {
+        let origin = try configuredOrigin()
+        let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let controller = SchedulerController(webView: web)
+        let window = try mount(controller)
+        defer { _ = window }
+        web.stopLoading()
+        let recorder = NavigationRecorder()
+        recorder.target = controller
+        web.navigationDelegate = recorder
+
+        let html = """
+        <!doctype html>
+        <html><body><script>
+        window.receivedCommands = [];
+        window.schedulerRail = (action, path, context) => {
+          window.receivedCommands.push({ action, path, context });
+        };
+        </script></body></html>
+        """
+        recorder.expectedNavigation = web.loadHTMLString(html, baseURL: origin)
+        try await waitFor("filter test document load") { recorder.mainFinished }
+
+        let response = try XCTUnwrap(HTTPURLResponse(url: origin, statusCode: 200, httpVersion: nil,
+                                                     headerFields: ["X-Scheduler-Page": "schedules"]))
+        XCTAssertEqual(controller.navigationPolicy(for: response, isMainFrame: true), .allow)
+        controller.webView(web, didCommit: nil)
+        controller.webView(web, didFinish: nil)
+
+        func filterPayload(id: String) -> [String: Any] {
+            [
+                "generation": 1,
+                "tabs": [["path": "/", "name": "Schedules"]],
+                "actions": [["path": "filter", "name": "Filter schedules", "symbol": "line.3.horizontal.decrease", "badge": 0]],
+                "tab": "/", "context": "ctx-\(id)", "back": false, "modal": false,
+                "filters": [
+                    "id": id, "title": "Filter schedules", "revision": 0,
+                    "fields": [[
+                        "key": "q", "label": "Search", "value": "", "placeholder": "Schedule or repository"
+                    ]]
+                ]
+            ]
+        }
+
+        // Case 1: another modal view controller is already presented.
+        let blocker = UIViewController()
+        controller.present(blocker, animated: false)
+        try await waitFor("blocking modal presented") { controller.presentedViewController === blocker }
+        controller.receiveRailMessage(filterPayload(id: "blocked-modal"))
+        XCTAssertTrue(controller.presentedViewController === blocker)
+        let rawModalCommands = try await web.evaluateJavaScript("window.receivedCommands")
+        let modalCommands = try XCTUnwrap(rawModalCommands as? [[String: String]])
+        XCTAssertTrue(
+            modalCommands.contains { $0["action"] == "closeFilters" && $0["context"] == "blocked-modal" },
+            "updateFilterSheet must send closeFilters when presentedViewController != nil (got \(modalCommands))"
+        )
+        blocker.dismiss(animated: false)
+        try await waitFor("blocking modal dismissed") { controller.presentedViewController == nil }
+
+        // Case 2: unavailable overlay is showing.
+        let failure = try XCTUnwrap(HTTPURLResponse(url: origin, statusCode: 503, httpVersion: nil, headerFields: nil))
+        XCTAssertEqual(controller.navigationPolicy(for: failure, isMainFrame: true), .cancel)
+        controller.receiveRailMessage(filterPayload(id: "blocked-offline"))
+        XCTAssertNil(controller.presentedViewController)
+        let rawOfflineCommands = try await web.evaluateJavaScript("window.receivedCommands")
+        let offlineCommands = try XCTUnwrap(rawOfflineCommands as? [[String: String]])
+        XCTAssertTrue(
+            offlineCommands.contains { $0["action"] == "closeFilters" && $0["context"] == "blocked-offline" },
+            "updateFilterSheet must send closeFilters when unavailableOverlay is showing (got \(offlineCommands))"
+        )
+    }
 }

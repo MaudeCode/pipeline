@@ -124,7 +124,14 @@ export function startRail(refresh) {
     }
   };
   // Save a tab's place only for this web view's signed-in session.
-  const places = () => JSON.parse(sessionStorage.getItem(REVEAL_KEYS.tabs) ?? "{}");
+  const places = () => {
+    try {
+      const parsed = JSON.parse(sessionStorage.getItem(REVEAL_KEYS.tabs) ?? "{}");
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
   const scroller = () => document.querySelector(".list-pane") ?? document.querySelector("main");
   let listScroll = places()[current.pathname]?.scroll ?? 0;
   const address = () => location.pathname + location.search;
@@ -156,22 +163,52 @@ export function startRail(refresh) {
   const remember = () => {
     const all = places();
     all[current.pathname] = position();
-    sessionStorage.setItem(REVEAL_KEYS.tabs, JSON.stringify(all));
+    try {
+      sessionStorage.setItem(REVEAL_KEYS.tabs, JSON.stringify(all));
+    } catch {}
   };
+  /** Whether a scrollable pane has rendered content rather than an idle, empty, or skeleton placeholder.
+   * @param {Element} pane */
+  function paneReady(pane) {
+    if (pane.clientHeight <= 0 || pane.matches(".idle") || pane.querySelector(".skeleton, [aria-busy='true']:not(button)")) return false;
+    if (pane.matches(".list-pane")) {
+      return Boolean(pane.querySelector("ul.pick-list > li, .empty:not([hidden]), .field-error:not([hidden]), .error:not([hidden])"));
+    }
+    if (pane.matches(".detail-pane")) {
+      const release = pane.querySelector("#release");
+      return release ? !release.hasAttribute("hidden") : pane.childElementCount > 0;
+    }
+    return Boolean(pane.querySelector(
+      "li, .empty:not([hidden]), .error:not([hidden]), .block:not([hidden]), #webhook:not([hidden]), #w-relay:not([hidden]), #c-apple > *, #c-kanvil > *"
+    ));
+  }
+  /** Restore a pane's scroll offset; returns true once settled at `target` or clamped at the end of rendered content.
+   * @param {Element} pane @param {number} target */
+  function applyScroll(pane, target) {
+    pane.scrollTop = target;
+    if (Math.abs(pane.scrollTop - target) < 1) return true;
+    return paneReady(pane) && pane.scrollTop >= Math.max(0, pane.scrollHeight - pane.clientHeight) - 1;
+  }
   function restoreScroll() {
     // On a phone the list becomes visible only after Back removes the detail from the URL.
+    let settled = false;
     const list = scroller();
-    if (pendingList && list?.checkVisibility()) {
-      list.scrollTop = pendingList;
-      if (Math.abs(list.scrollTop - pendingList) < 1) pendingList = 0;
+    if (pendingList && list?.checkVisibility() && applyScroll(list, pendingList)) {
+      pendingList = 0;
+      listScroll = list.scrollTop;
+      settled = true;
     }
-    if (!restore || restore.url !== address()) return;
-    const detail = detailPane();
-    if (!restore.detail) restore = null;
-    else if (detail?.checkVisibility()) {
-      detail.scrollTop = restore.detail;
-      if (Math.abs(detail.scrollTop - restore.detail) < 1) restore = null;
+    if (restore && restore.url === address()) {
+      const detail = detailPane();
+      if (!restore.detail) {
+        restore = null;
+        settled = true;
+      } else if (detail?.checkVisibility() && applyScroll(detail, restore.detail)) {
+        restore = null;
+        settled = true;
+      }
     }
+    if (settled) savePosition();
   }
   if (bridge.savePosition) bridge.onRestore = saved => {
     if (saved.url !== address()) return;
@@ -183,14 +220,20 @@ export function startRail(refresh) {
     if (scroller()?.checkVisibility()) pendingList = 0;
     restore = null;
   });
-  if (sessionStorage.getItem(REVEAL_KEYS.related) === location.pathname + location.search) {
-    history.replaceState({ ...history.state, railRelated: true }, "");
-  }
-  sessionStorage.removeItem(REVEAL_KEYS.related);
+  try {
+    if (sessionStorage.getItem(REVEAL_KEYS.related) === location.pathname + location.search) {
+      history.replaceState({ ...history.state, railRelated: true }, "");
+    }
+    sessionStorage.removeItem(REVEAL_KEYS.related);
+  } catch {}
   document.addEventListener("click", event => {
     const a = event.target instanceof Element ? event.target.closest("a") : null;
     if (!event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.shiftKey && a?.origin === location.origin &&
-        a.pathname !== location.pathname && !a.target && !a.closest(".side, .subnav")) sessionStorage.setItem(REVEAL_KEYS.related, a.pathname + a.search);
+        a.pathname !== location.pathname && !a.target && !a.closest(".side, .subnav")) {
+      try {
+        sessionStorage.setItem(REVEAL_KEYS.related, a.pathname + a.search);
+      } catch {}
+    }
   });
   addEventListener("pagehide", () => { remember(); editor = null; });
   addEventListener("popstate", () => { editor = null; publish(); });
@@ -227,7 +270,8 @@ export function startRail(refresh) {
     } else if (action === "openAction") {
       const control = controls().find(node => node.dataset.railTool === path);
       if (path === "filter" && bridge.nativeFilters && control instanceof HTMLButtonElement && control.popoverTargetElement) {
-        editor ??= { id: crypto.randomUUID(), button: control, revision: 0 };
+        editor = { id: crypto.randomUUID(), button: control, revision: 0 };
+        sent = "";
         publish();
       } else control?.click();
     }
@@ -264,7 +308,7 @@ export function startRail(refresh) {
     if (observedURL !== location.href || records.some(relevant)) schedule();
   }).observe(document.body, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ["open", "class", "href", "disabled", "data-filter-count", "data-filter-summary", "data-rail-tool", "title", "data-label", "aria-label"],
+    attributeFilter: ["open", "hidden", "aria-busy", "class", "href", "disabled", "data-filter-count", "data-filter-summary", "data-rail-tool", "title", "data-label", "aria-label"],
   });
   document.addEventListener("toggle", publish, true);
   addEventListener("resize", () => { restoreScroll(); schedule(); });

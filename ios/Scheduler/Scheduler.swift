@@ -71,6 +71,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
     private var rail: RailState?
     private var restorablePaths: Set<String> = []
     private var generation = 0
+    private var sawMainFrameResponse = false
     private var nextPageIsSignedIn = false
     private var currentRail: RailState? { rail?.generation == generation ? rail : nil }
     private var filterSheet: UIHostingController<FilterSheet>?
@@ -174,6 +175,8 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
 
     private func showLogin() {
         let wasSignedIn = rail != nil
+        sawMainFrameResponse = false
+        nextPageIsSignedIn = false
         position = nil
         restoring = nil
         rail = nil
@@ -264,7 +267,12 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
                 return
             }
         }
-        guard let snapshot, presentedViewController == nil, !unavailableOverlay.isShowing else { return }
+        guard let snapshot else { return }
+        if presentedViewController != nil || unavailableOverlay.isShowing {
+            dismissedFilterSheetID = snapshot.id
+            command("closeFilters", context: snapshot.id)
+            return
+        }
         dismissedFilterSheetID = nil
         let id = snapshot.id
         let editor = FilterEditor(state: snapshot, edit: { [weak self] key, value, revision in
@@ -401,6 +409,11 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         )
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        sawMainFrameResponse = false
+        nextPageIsSignedIn = false
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         decisionHandler(navigationPolicy(for: response.response, isMainFrame: response.isForMainFrame))
@@ -408,6 +421,7 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
 
     func navigationPolicy(for response: URLResponse, isMainFrame: Bool) -> WKNavigationResponsePolicy {
         guard isMainFrame else { return .allow }
+        sawMainFrameResponse = true
         nextPageIsSignedIn = false
         guard isScheduler(response.url), let http = response as? HTTPURLResponse else { return .allow }
         let page = http.value(forHTTPHeaderField: "X-Scheduler-Page")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -416,6 +430,8 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
             restorablePaths.insert(SchedulerOrigin.normalizedPath(of: url))
         }
         if (500...599).contains(http.statusCode), page != "login" {
+            sawMainFrameResponse = false
+            nextPageIsSignedIn = false
             unavailable(http.url)
             return .cancel
         }
@@ -427,8 +443,12 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         generation += 1
         position = nil
         dismissedFilterSheetID = nil
-        defer { nextPageIsSignedIn = false }
-        if !nextPageIsSignedIn {
+        let hadResponse = sawMainFrameResponse
+        let signedIn = nextPageIsSignedIn
+        sawMainFrameResponse = false
+        nextPageIsSignedIn = false
+        let restoredSignedInPage = !hadResponse && rail != nil && webView.url.map(isPage) == true
+        if !signedIn && !restoredSignedInPage {
             restorablePaths.removeAll()
             if rail != nil { showLogin() }
             return
@@ -481,6 +501,8 @@ final class SchedulerController: UITabBarController, UITabBarControllerDelegate,
         let page = currentRail != nil ? webView.url.flatMap { isPage($0) ? $0 : nil } : nil
         let saved = (position?["url"] as? String).flatMap { URL(string: $0, relativeTo: origin)?.absoluteURL }
         setRefreshing(false, announce: false)
+        sawMainFrameResponse = false
+        nextPageIsSignedIn = false
         generation += 1
         dismissedFilterSheetID = nil
         updateFilterSheet(nil)
