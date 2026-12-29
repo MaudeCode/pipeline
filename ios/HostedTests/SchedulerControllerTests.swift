@@ -123,8 +123,8 @@ final class SchedulerControllerTests: XCTestCase {
     }
 
     func testCancelledSignInIsSilentButExchangeFailureOffersAnotherAttempt() throws {
-        XCTAssertNil(SchedulerController.signInAlert(for: ASWebAuthenticationSessionError(.canceledLogin)))
-        let alert = try XCTUnwrap(SchedulerController.signInAlert(for: WKError(.javaScriptExceptionOccurred)))
+        XCTAssertNil(NativeSignIn.signInAlert(for: ASWebAuthenticationSessionError(.canceledLogin)))
+        let alert = try XCTUnwrap(NativeSignIn.signInAlert(for: WKError(.javaScriptExceptionOccurred)))
         XCTAssertEqual(alert.title, "Couldn’t sign in")
         XCTAssertEqual(alert.message, "Return to Pipeline and try signing in again.")
         XCTAssertEqual(alert.actions.map(\.title), ["OK"])
