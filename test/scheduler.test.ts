@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { DEPLOY_STAGING } from "../src/fake-github";
 import { GitHubClient } from "../src/github";
 import { MINUTE, REPOS, harness, within, type Harness } from "./harness";
 
@@ -177,6 +178,40 @@ describe("restart recovery", () => {
     const { schedule } = (await h.call("GET", `/api/schedules/${s.id}`)).body;
     expect(Date.parse(schedule.nextRunAt)).toBeGreaterThan(h.clock.t);
   });
+
+  test("advances cursor and recomputes nextRunAt after downtime longer than 7 days without re-scanning", async () => {
+    h = await harness({ start: "2026-11-01T02:00:00Z" });
+    const s = await h.createSchedule({ cron: "0 3 1 * *" });
+    expect(s.nextRunAt).toBe("2026-11-01T03:00:00.000Z");
+    await h.app.close();
+    h.clock.set("2026-11-09T04:00:00Z");
+    await h.restart();
+    await h.tick();
+
+    expect(h.fake.dispatchRequests).toHaveLength(0);
+    expect(await h.history(s.id)).toEqual([]);
+    const stored = await h.app.store.getSchedule(s.id);
+    expect(stored).toMatchObject({
+      cursorAt: Date.parse("2026-11-09T04:00:00Z"),
+      nextRunAt: Date.parse("2026-12-01T03:00:00Z"),
+    });
+    const { schedule } = (await h.call("GET", `/api/schedules/${s.id}`)).body;
+    expect(schedule.nextRunAt).toBe("2026-12-01T03:00:00.000Z");
+    expect(h.logs.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        msg: "Skipped missed occurrences beyond lookback window",
+        scheduleId: s.id,
+        nextRunAt: "2026-11-01T03:00:00.000Z",
+      }),
+    );
+
+    const before = await h.writes();
+    h.clock.advance(MINUTE);
+    expect(await h.app.store.enabledScheduleIds(h.clock.t)).toEqual([]);
+    await h.tick();
+    expect(await h.writes()).toBe(before);
+  });
 });
 
 describe("schedule changes", () => {
@@ -261,4 +296,55 @@ test("an unknown attempt stops automatic reconciliation after ten checks", async
     expect(checks()).toBe(Math.min(i, 10));
   }
   expect(h.fake.dispatchRequests).toHaveLength(1);
+});
+
+test("maintenance prunes deployments past 48h or unlinked lookup limits while keeping active ones", async () => {
+  h = await harness({ start: "2026-11-02T00:00:00Z" });
+  h.fake.setWorkflows(REPOS[0], [DEPLOY_STAGING]);
+  const [shaAged, shaUnlinked, shaFresh] = [
+    h.fake.commit(REPOS[0], "Aged deployment"),
+    h.fake.commit(REPOS[0], "Unlinked deployment"),
+    h.fake.commit(REPOS[0], "Fresh deployment"),
+  ];
+  const rows = () => h.sql(`SELECT title, run_id AS "runId", checks FROM deployments ORDER BY id`);
+
+  const aged = await h.call("POST", "/api/releases/staging", { repository: REPOS[0], sha: shaAged });
+  expect(aged.status).toBe(202);
+  h.fake.faults.dispatch.push({ kind: "status", status: 502 });
+  expect((await h.call("POST", "/api/releases/staging", { repository: REPOS[0], sha: shaUnlinked })).status).toBe(502);
+
+  // First 9 polling passes keep both the linked deployment and the unlinked deployment within bounds.
+  for (let i = 0; i < 9; i++) {
+    h.clock.advance(2 * MINUTE);
+    await h.tick();
+  }
+  expect(await rows()).toEqual([
+    { title: `Deploy Staging ${shaAged}`, runId: aged.body.deployment.run.id, checks: 9 },
+    { title: `Deploy Staging ${shaUnlinked}`, runId: null, checks: 9 },
+  ]);
+
+  // The 10th pass exhausts unlinked lookups and prunes the unlinked row, while the linked row stays tracked.
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  expect(await rows()).toEqual([
+    { title: `Deploy Staging ${shaAged}`, runId: aged.body.deployment.run.id, checks: 10 },
+  ]);
+
+  const fresh = await h.call("POST", "/api/releases/staging", { repository: REPOS[0], sha: shaFresh });
+  expect(fresh.status).toBe(202);
+
+  // At the exact 48h boundary, the older linked deployment is still within bounds.
+  h.clock.set("2026-11-04T00:00:00Z");
+  await h.tick();
+  expect((await rows()).map((r) => r.title)).toEqual([
+    `Deploy Staging ${shaAged}`,
+    `Deploy Staging ${shaFresh}`,
+  ]);
+
+  // Past 48h, the aged deployment is pruned while the newer active deployment remains.
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  expect(await rows()).toEqual([
+    { title: `Deploy Staging ${shaFresh}`, runId: fresh.body.deployment.run.id, checks: 2 },
+  ]);
 });

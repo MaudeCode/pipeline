@@ -203,9 +203,18 @@ export class Scheduler {
           newest: new Date(due.at(-1) ?? s.cursorAt).toISOString(),
         });
       }
-      // With nothing due, the cursor and next run stand as they are: evaluating from the older cursor finds the same
-      // occurrences, and a tick that changed nothing writes nothing, so open pages are not told to reload.
-      if (latest !== undefined || s.nextRunAt === null) await this.store.advanceCursor(id, now, nextOccurrence(cron, s.timezone, now));
+      if (latest === undefined && s.nextRunAt !== null && s.nextRunAt <= now) {
+        this.log.warn("Skipped missed occurrences beyond lookback window", {
+          scheduleId: id,
+          nextRunAt: new Date(s.nextRunAt).toISOString(),
+          lookbackStart: new Date(now - LOOKBACK_MS).toISOString(),
+        });
+      }
+      // Advance the cursor whenever something was due, next_run_at was missing, or next_run_at fell in the past
+      // (including beyond LOOKBACK_MS). Future schedules return above without writing.
+      if (latest !== undefined || s.nextRunAt === null || s.nextRunAt <= now) {
+        await this.store.advanceCursor(id, now, nextOccurrence(cron, s.timezone, now));
+      }
       return claim;
     });
   }
@@ -289,6 +298,7 @@ export class Scheduler {
     for (const deployment of await this.store.deploymentsToPoll(now, POLL_INTERVAL_MS, POLL_MAX_AGE_MS, RECONCILE_MAX_CHECKS, BATCH)) {
       if (!(await this.checkDeployment(deployment, true))) return;
     }
+    if (await this.store.leads()) await this.store.pruneDeployments(now - POLL_MAX_AGE_MS, RECONCILE_MAX_CHECKS);
   }
 
   checkRun(attempt: AttemptRow, polled = false): Promise<boolean> {
