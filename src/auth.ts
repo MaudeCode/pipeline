@@ -54,8 +54,10 @@ export function cookieHeader(
 
 export type ProviderSession = { issuer: string; clientId: string; accessToken: string; refreshToken: string; tokenExpires: number; checked: number };
 type Session = Identity & { provider?: ProviderSession };
+/** Result of asking the provider about a session: allowed, permanently refused, or an access token rejected early before local expiry. */
+export type RecheckResult = "allowed" | "refused" | "expired";
 /** Ask the provider whether an account may still sign in, after getting new tokens when `renew`. `save` says whether the session still stands. */
-type Recheck = (session: ProviderSession, subject: string, renew: boolean, save: (updated: ProviderSession, renewed: boolean) => Promise<boolean>) => Promise<boolean>;
+type Recheck = (session: ProviderSession, subject: string, renew: boolean, save: (updated: ProviderSession, renewed: boolean) => Promise<boolean>) => Promise<RecheckResult>;
 
 /** A session the provider is to be asked about: as stored, and whether its tokens are to be renewed first. */
 type Due = { stored: string; session: Extract<Identity, { method: "oidc" }>; provider: ProviderSession; recheck: Recheck; renew: boolean };
@@ -194,13 +196,19 @@ export class Auth {
    * a time renews its tokens, and what another has changed meanwhile is read again rather than overwritten or ended.
    */
   private async check(hash: string): Promise<boolean> {
+    let expired: string | null = null;
     for (let waited = 0; waited <= RENEWAL_WAIT_MS; waited += RENEWAL_POLL_MS) {
       const read = await this.read(hash);
       if (typeof read === "boolean") return read;
+      const renew = read.renew || read.stored === expired;
       const until = this.now() + RENEWAL_CLAIM_MS;
-      if (!read.renew || (await this.store.claimRenewal(hash, read.stored, this.now(), until))) {
-        const { allowed, stored } = await this.ask(hash, read, until);
-        if (allowed) return true;
+      if (!renew || (await this.store.claimRenewal(hash, read.stored, this.now(), until))) {
+        const { outcome, stored } = await this.ask(hash, { ...read, renew }, until);
+        if (outcome === "allowed") return true;
+        if (outcome === "expired" && !renew) {
+          expired = stored;
+          continue;
+        }
         // Refused with tokens another process has replaced says nothing about the session, which is then read again.
         if (await this.store.endRefusedSession(hash, stored, this.now())) {
           this.onSessionEnded?.(hash);
@@ -213,7 +221,7 @@ export class Auth {
   }
 
   /** The provider's word on a session, and the session as this left it. `until` is when the claim to renew it ends. */
-  private async ask(hash: string, { stored, session, provider, recheck, renew }: Due, until: number): Promise<{ allowed: boolean; stored: string }> {
+  private async ask(hash: string, { stored, session, provider, recheck, renew }: Due, until: number): Promise<{ outcome: RecheckResult; stored: string }> {
     const save = async (updated: ProviderSession, renewed: boolean) => {
       const identity = JSON.stringify({ ...session, provider: updated });
       // New tokens always go in: the ones they replace are used up. A check alone must not put back tokens another replaced.
@@ -222,8 +230,8 @@ export class Auth {
       return saved || (await this.store.getSession(hash, this.now())) !== null;
     };
     try {
-      const allowed = await recheck(provider, session.subject, renew, save);
-      return { allowed, stored };
+      const outcome = await recheck(provider, session.subject, renew, save);
+      return { outcome, stored };
     } catch (err) {
       throw err instanceof DatabaseUnavailable ? err : new ProviderUnavailable();
     } finally {

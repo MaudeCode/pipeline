@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import * as client from "openid-client";
-import { cookieHeader, digestHex, readCookie, type Identity, type ProviderSession } from "./auth";
+import { cookieHeader, digestHex, readCookie, type Identity, type ProviderSession, type RecheckResult } from "./auth";
 import { isSecureOrLoopback, type OidcConfig } from "./config";
 import type { Logger } from "./log";
 import { MINUTE_MS, type Store } from "./store";
@@ -222,8 +222,8 @@ export class Oidc {
     return { ok: true, identity: { method: "oidc", subject: claims.sub, name: label ?? claims.sub, email, picture: this.picture(claims.picture) }, nativeChallenge: pending.nativeChallenge, nativeCallback: pending.nativeCallback, returnTo: pending.returnTo, provider };
   }
 
-  async recheck(provider: ProviderSession, subject: string, renew: boolean, save: (session: ProviderSession, renewed: boolean) => Promise<boolean>): Promise<boolean> {
-    if (provider.issuer !== this.settings.issuer.href || provider.clientId !== this.settings.clientId) return false;
+  async recheck(provider: ProviderSession, subject: string, renew: boolean, save: (session: ProviderSession, renewed: boolean) => Promise<boolean>): Promise<RecheckResult> {
+    if (provider.issuer !== this.settings.issuer.href || provider.clientId !== this.settings.clientId) return "refused";
     try {
       const config = await this.config();
       if (renew) {
@@ -236,15 +236,20 @@ export class Oidc {
           tokenExpires: this.now() + (tokens.expires_in ?? 300) * 1000,
         };
         // Record rotation before UserInfo, which can fail independently.
-        if (!(await save(provider, true))) return false;
+        if (!(await save(provider, true))) return "refused";
       }
       const info = await client.fetchUserInfo(config, provider.accessToken, subject);
       return Array.isArray(info.groups) && info.groups.some((group) =>
         typeof group === "string" && this.settings.allowedGroups.includes(group),
-      ) && await save({ ...provider, checked: this.now() }, false);
+      ) && await save({ ...provider, checked: this.now() }, false)
+        ? "allowed"
+        : "refused";
     } catch (err) {
-      if (err instanceof client.WWWAuthenticateChallengeError && err.status === 401) return false;
-      if (err instanceof client.ResponseBodyError && ["invalid_grant", "invalid_token", "access_denied"].includes(err.error)) return false;
+      if (err instanceof client.WWWAuthenticateChallengeError && err.status === 401) return renew ? "refused" : "expired";
+      if (err instanceof client.ResponseBodyError) {
+        if (!renew && err.error === "invalid_token") return "expired";
+        if (["invalid_grant", "invalid_token", "access_denied"].includes(err.error)) return "refused";
+      }
       throw err;
     }
   }
