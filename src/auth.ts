@@ -67,6 +67,66 @@ export class ProviderUnavailable extends Error {
   }
 }
 
+const MAX_RATE_LIMIT_KEYS = 4096;
+
+/** Bounded per-key sliding-window rate limiter using the injected clock. */
+export class RateLimiter {
+  private readonly entries = new Map<string, number[]>();
+
+  constructor(
+    private readonly limit: number,
+    private readonly windowMs: number,
+    private readonly now: () => number,
+  ) {}
+
+  /** Record an attempt for `key` if under the limit; returns `null` when allowed or `Retry-After` seconds when limited. */
+  take(key: string): number | null {
+    const t = this.now();
+    const hits = this.prune(key, t) ?? [];
+    if (hits.length >= this.limit) {
+      this.touch(key, hits);
+      return Math.max(1, Math.ceil((hits[0]! + this.windowMs - t) / 1000));
+    }
+    if (hits.length === 0 && !this.entries.has(key) && this.entries.size >= MAX_RATE_LIMIT_KEYS) {
+      this.evict(t);
+    }
+    hits.push(t);
+    this.touch(key, hits);
+    return null;
+  }
+
+  private touch(key: string, hits: number[]): void {
+    this.entries.delete(key);
+    this.entries.set(key, hits);
+  }
+
+  private prune(key: string, t: number): number[] | undefined {
+    const hits = this.entries.get(key);
+    if (!hits) return undefined;
+    const cutoff = t - this.windowMs;
+    let firstValid = 0;
+    while (firstValid < hits.length && hits[firstValid]! <= cutoff) firstValid++;
+    if (firstValid > 0) hits.splice(0, firstValid);
+    if (hits.length === 0) {
+      this.entries.delete(key);
+      return undefined;
+    }
+    return hits;
+  }
+
+  private evict(t: number): void {
+    const cutoff = t - this.windowMs;
+    for (const [k, hits] of this.entries) {
+      if (hits.length === 0 || hits[hits.length - 1]! <= cutoff) this.entries.delete(k);
+    }
+    while (this.entries.size >= MAX_RATE_LIMIT_KEYS) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+}
+
 export class Auth {
   private expected: Buffer;
   private checking = new Map<string, Promise<boolean>>();

@@ -1,5 +1,6 @@
 import { clientAssets, pages } from "./assets";
 import { afterEach, describe, expect, test } from "bun:test";
+import { RateLimiter } from "../src/auth";
 import { Logger } from "../src/log";
 import { MINUTE, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
 
@@ -101,6 +102,56 @@ describe("authentication", () => {
     expect((await h.call("GET", "/api/schedules", undefined, { authorization: "", cookie: proxyCookie })).status).toBe(200);
     expect((await logout(proxyCookie, { origin: "https://pipeline.example.com", "sec-fetch-site": "same-origin" })).status).toBe(303);
     expect((await h.call("GET", "/api/schedules", undefined, { authorization: "", cookie: proxyCookie })).status).toBe(401);
+  });
+
+  test("POST /login rate-limits per client key with a 429 login page and Retry-After and resets after the window", async () => {
+    h = await harness();
+    const peer = (address?: string) => (address ? { requestIP: () => ({ address, family: "IPv4" as const, port: 12345 }) } : undefined);
+    const postLogin = (token: string, address?: string, headers: Record<string, string> = {}) =>
+      h.app.fetch(new Request(`${TEST_ORIGIN}/login`, { method: "POST", headers, body: new URLSearchParams({ token }) }), peer(address));
+
+    for (let i = 0; i < 10; i++) {
+      expect((await postLogin("wrong-token-0123456789", "198.51.100.5")).status).toBe(401);
+    }
+    // Caller-controlled forwarding headers cannot bypass the peer bucket.
+    const limited = await postLogin(OPERATOR_TOKEN, "198.51.100.5", { "x-forwarded-for": "198.51.100.99", forwarded: "for=198.51.100.99" });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("60");
+    expect(limited.headers.get("content-type")).toContain("text/html");
+    expect(await limited.text()).toContain('action="/login"');
+
+    // A different peer IP and unknown-peer ("direct") callers have independent buckets.
+    expect((await postLogin(OPERATOR_TOKEN, "198.51.100.6")).status).toBe(303);
+    expect((await postLogin(OPERATOR_TOKEN)).status).toBe(303);
+
+    // Retry-After tracks remaining window and resets once the 60s window elapses.
+    h.clock.advance(20_000);
+    const stillLimited = await postLogin(OPERATOR_TOKEN, "198.51.100.5");
+    expect(stillLimited.status).toBe(429);
+    expect(stillLimited.headers.get("retry-after")).toBe("40");
+
+    h.clock.advance(40_000);
+    expect((await postLogin(OPERATOR_TOKEN, "198.51.100.5")).status).toBe(303);
+  });
+
+  test("RateLimiter caps tracked keys at 4,096 via expiry sweep and LRU eviction", () => {
+    let now = 1_000_000;
+    const limiter = new RateLimiter(1, MINUTE, () => now);
+    expect(limiter.take("cold")).toBeNull();
+    expect(limiter.take("hot")).toBeNull();
+    // Touch "hot" so "cold" is the least recently used active key.
+    expect(limiter.take("hot")).toBe(60);
+    // Fill remaining 4,094 slots, then one more triggers LRU eviction of "cold" while keeping "hot".
+    for (let i = 0; i < 4095; i++) expect(limiter.take(`k-${i}`)).toBeNull();
+    expect(limiter.take("hot")).toBe(60);
+    expect(limiter.take("cold")).toBeNull();
+
+    // After the window elapses, inserting a new key sweeps expired entries before LRU eviction.
+    now += MINUTE;
+    expect(limiter.take("fresh-1")).toBeNull();
+    expect(limiter.take("fresh-1")).toBe(60);
+    for (let i = 0; i < 4095; i++) expect(limiter.take(`next-${i}`)).toBeNull();
+    expect(limiter.take("fresh-1")).toBe(60);
   });
 });
 

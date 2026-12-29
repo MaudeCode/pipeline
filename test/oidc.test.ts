@@ -40,9 +40,10 @@ async function setup() {
 }
 
 /** A request with no bearer token, as a browser sends it. */
-function browser(path: string, init: { cookie?: string; method?: string; body?: BodyInit; userAgent?: string; app?: App } = {}) {
-  const headers: Record<string, string> = { ...(init.cookie ? { cookie: init.cookie } : {}), ...(init.userAgent ? { "user-agent": init.userAgent } : {}) };
-  return (init.app ?? h.app).fetch(new Request(`${TEST_ORIGIN}${path}`, { method: init.method ?? "GET", headers, body: init.body }));
+function browser(path: string, init: { cookie?: string; method?: string; body?: BodyInit; userAgent?: string; app?: App; headers?: Record<string, string>; peer?: string } = {}) {
+  const headers: Record<string, string> = { ...(init.cookie ? { cookie: init.cookie } : {}), ...(init.userAgent ? { "user-agent": init.userAgent } : {}), ...init.headers };
+  const server = init.peer ? { requestIP: () => ({ address: init.peer!, family: "IPv4" as const, port: 12345 }) } : undefined;
+  return (init.app ?? h.app).fetch(new Request(`${TEST_ORIGIN}${path}`, { method: init.method ?? "GET", headers, body: init.body }), server);
 }
 
 function setCookie(res: Response, name: string): string | undefined {
@@ -733,6 +734,91 @@ describe("two copies on one database", () => {
     expect(res.status).toBe(503);
     expect(await res.text()).toContain("The database is unavailable");
     expect(setCookie(res, "gs_sso")).toBeUndefined();
+  });
+
+  test("at MAX_PENDING, new login and handoff states return 429 with Retry-After without evicting pending sign-ins or disabling auto-SSO", async () => {
+    await setup();
+    const start = await browser("/auth/oidc/login", { peer: "203.0.113.1" });
+    expect(start.status).toBe(302);
+    const loginCookie = setCookie(start, "gs_oidc");
+
+    // Fill the remaining 999 login slots in one statement so login sign_ins is at MAX_PENDING (1000).
+    await h.sql(`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 999)
+      INSERT INTO sign_ins (key_hash, kind, contents, expires_at)
+      SELECT 'login-filler-' || CAST(i AS TEXT), 'login', '{}', ${h.clock.now() + 10 * MINUTE} FROM n`);
+
+    const blockedLogin = await browser("/auth/oidc/login", { peer: "203.0.113.2" });
+    expect(blockedLogin.status).toBe(429);
+    expect(blockedLogin.headers.get("retry-after")).toBe("60");
+    expect(setCookie(blockedLogin, "gs_sso")).toBeUndefined();
+    expect(setCookie(blockedLogin, "gs_oidc")).toBeUndefined();
+
+    const blockedAutoSso = await browser("/", { peer: "203.0.113.3" });
+    expect(blockedAutoSso.status).toBe(429);
+    expect(blockedAutoSso.headers.get("retry-after")).toBe("60");
+    expect(setCookie(blockedAutoSso, "gs_sso")).toBeUndefined();
+
+    // The legitimate pending login started before the flood was NOT evicted and still completes.
+    const back = new URL(idp.approve(start.headers.get("location")!, ADA));
+    const callback = await browser(back.pathname + back.search, { cookie: `gs_oidc=${cookieValue(loginCookie)}` });
+    expect(callback.status).toBe(200);
+    expect(setCookie(callback, "gs_session")).toBeDefined();
+
+    // Handoff capacity is enforced independently and refuses with 429 without evicting pending handoffs.
+    await h.sql(`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+      INSERT INTO sign_ins (key_hash, kind, contents, expires_at)
+      SELECT 'handoff-filler-' || CAST(i AS TEXT), 'handoff', '{}', ${h.clock.now() + MINUTE} FROM n`);
+    const nativeChallenge = createHash("sha256").update("v".repeat(43)).digest("base64url");
+    const nativeStart = await browser(`/auth/oidc/login?native_challenge=${nativeChallenge}`, { peer: "203.0.113.4" });
+    expect(nativeStart.status).toBe(302);
+    const nativeBack = new URL(idp.approve(nativeStart.headers.get("location")!, ADA));
+    const blockedHandoff = await browser(nativeBack.pathname + nativeBack.search, { cookie: `gs_oidc=${cookieValue(setCookie(nativeStart, "gs_oidc"))}` });
+    expect(blockedHandoff.status).toBe(429);
+    expect(blockedHandoff.headers.get("retry-after")).toBe("60");
+    expect(setCookie(blockedHandoff, "gs_sso")).toBeUndefined();
+    expect(await h.sql("SELECT COUNT(*) AS n FROM sign_ins WHERE kind = 'handoff'")).toEqual([{ n: 1000 }]);
+
+    // Once pending rows expire, new sign-ins succeed again.
+    h.clock.advance(10 * MINUTE + 1000);
+    const recovered = await browser("/auth/oidc/login", { peer: "203.0.113.5" });
+    expect(recovered.status).toBe(302);
+  });
+
+  test("GET /auth/oidc/login, automatic SSO, and POST /auth/native/exchange rate-limit per peer IP with Retry-After and reset after the window", async () => {
+    await setup();
+    for (let i = 0; i < 20; i++) {
+      const res = await browser("/auth/oidc/login", { peer: "203.0.113.10" });
+      expect(res.status).toBe(302);
+    }
+    // Spoofed X-Forwarded-For does not bypass the peer bucket.
+    const limitedLogin = await browser("/auth/oidc/login", { peer: "203.0.113.10", headers: { "x-forwarded-for": "203.0.113.99" } });
+    expect(limitedLogin.status).toBe(429);
+    expect(limitedLogin.headers.get("retry-after")).toBe("60");
+    expect((await browser("/auth/oidc/login", { peer: "203.0.113.11" })).status).toBe(302);
+    h.clock.advance(MINUTE);
+    expect((await browser("/auth/oidc/login", { peer: "203.0.113.10" })).status).toBe(302);
+
+    // Automatic SSO on unauthenticated page visits shares the same limiter and stops allocating sign_ins past 20/min.
+    const beforeAuto = (await h.sql("SELECT COUNT(*) AS n FROM sign_ins WHERE kind = 'login'"))[0]!.n as number;
+    for (let i = 0; i < 20; i++) expect((await browser("/", { peer: "203.0.113.12" })).status).toBe(302);
+    const limitedAuto = await browser("/", { peer: "203.0.113.12", headers: { "x-forwarded-for": "203.0.113.99" } });
+    expect(limitedAuto.status).toBe(429);
+    expect(limitedAuto.headers.get("retry-after")).toBe("60");
+    expect(setCookie(limitedAuto, "gs_sso")).toBeUndefined();
+    expect(await h.sql("SELECT COUNT(*) AS n FROM sign_ins WHERE kind = 'login'")).toEqual([{ n: beforeAuto + 20 }]);
+
+    const exchange = (peer: string, headers: Record<string, string> = {}) => h.app.fetch(new Request(`${TEST_ORIGIN}/auth/native/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ code: "bad", verifier: "v".repeat(43) }),
+    }), { requestIP: () => ({ address: peer, family: "IPv4" as const, port: 12345 }) });
+    for (let i = 0; i < 20; i++) expect((await exchange("203.0.113.10")).status).toBe(401);
+    const limitedExchange = await exchange("203.0.113.10", { "x-forwarded-for": "203.0.113.99" });
+    expect(limitedExchange.status).toBe(429);
+    expect(limitedExchange.headers.get("retry-after")).toBe("60");
+    expect((await exchange("203.0.113.11")).status).toBe(401);
+    h.clock.advance(MINUTE);
+    expect((await exchange("203.0.113.10")).status).toBe(401);
   });
 });
 

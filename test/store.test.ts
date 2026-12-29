@@ -60,11 +60,19 @@ test("a database a later release has been at opens, works and keeps its number",
   expect(await h.sql(POSTGRES ? "SELECT MAX(version) AS user_version FROM migrations" : "PRAGMA user_version")).toEqual([{ user_version: 999 }]);
 });
 
-test("a sign-in past the limit takes the place of the oldest of its kind", async () => {
+test("a sign-in past the limit is refused instead of evicting pending sign-ins, and expired entries are dropped first", async () => {
   h = await harness();
   const { store } = h.app;
   const now = h.clock.now();
   await store.saveSignIn("handoff", "other", "{}", now + 1, now, 2);
-  for (const [i, key] of ["first", "second", "third"].entries()) await store.saveSignIn("login", key, key, now + 10 + i, now, 2);
-  expect(await h.sql("SELECT key_hash FROM sign_ins ORDER BY expires_at")).toEqual([{ key_hash: "other" }, { key_hash: "second" }, { key_hash: "third" }]);
+  await store.saveSignIn("login", "expired", "expired", now - 1, now, 2);
+  const saved = [
+    await store.saveSignIn("login", "first", "first", now + 10, now, 2),
+    await store.saveSignIn("login", "second", "second", now + 11, now, 2),
+    await store.saveSignIn("login", "third", "third", now + 12, now, 2),
+  ];
+  expect(await h.sql("SELECT key_hash FROM sign_ins ORDER BY expires_at")).toEqual([{ key_hash: "other" }, { key_hash: "first" }, { key_hash: "second" }]);
+  expect(saved).toEqual([true, true, false]);
+  expect(await store.saveSignIn("login", "third", "third", now + 20, now + 10, 2)).toBe(true);
+  expect(await h.sql("SELECT key_hash FROM sign_ins ORDER BY expires_at")).toEqual([{ key_hash: "second" }, { key_hash: "third" }]);
 });

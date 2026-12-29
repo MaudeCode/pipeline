@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { DEPLOY_STAGING, PROMOTE_PRODUCTION, TAG_LAST_RELEASE, TESTFLIGHT_PUBLIC, type FakeRun, type FakeWorkflow } from "../src/fake-github";
-import { deliver as sendDelivery, deliverBody, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
+import { deliver as sendDelivery, deliverBody, MINUTE, OPERATOR_TOKEN, REPOS, harness, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -345,6 +345,47 @@ test("webhook verifies raw bytes for size and HMAC regardless of Content-Length 
   }));
   expect(badRes.status).toBe(401);
   for (const line of h.logs.slice(beforeLogs)) expect(line).not.toContain("d".repeat(101));
+});
+
+test("POST /webhooks/github rate-limits invalid signatures per client key without logging past the limit or throttling valid deliveries", async () => {
+  h = await harness();
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+  const body = JSON.stringify({ repository: { full_name: repository } });
+  const validSig = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+  const send = (ip: string, signature: string, extra: Record<string, string> = {}, id = crypto.randomUUID()) =>
+    h.app.fetch(new Request(`${TEST_ORIGIN}/webhooks/github`, {
+      method: "POST",
+      body,
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "ping",
+        "x-github-delivery": id,
+        "x-hub-signature-256": signature,
+        ...extra,
+      },
+    }), { requestIP: () => ({ address: ip, family: "IPv4" as const, port: 12345 }) });
+
+  for (let i = 0; i < 30; i++) expect((await send("192.0.2.20", "sha256=bad")).status).toBe(401);
+  const logsBefore = h.logs.length;
+  // Spoofed X-Forwarded-For cannot bypass the peer bucket.
+  const limited = await send("192.0.2.20", "sha256=bad", { "x-forwarded-for": "192.0.2.99" });
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get("retry-after")).toBe("60");
+  expect(h.logs.slice(logsBefore).some((l) => l.includes("Webhook delivery rejected"))).toBe(false);
+
+  // Valid signed deliveries from the same client key are never throttled.
+  expect((await send("192.0.2.20", validSig)).status).toBe(204);
+
+  // Bursts of valid deliveries do not increment the invalid-signature bucket.
+  for (let i = 0; i < 35; i++) expect((await send("192.0.2.21", validSig)).status).toBe(204);
+  expect((await send("192.0.2.21", "sha256=bad")).status).toBe(401);
+
+  // Another client key has its own bucket.
+  expect((await send("192.0.2.22", "sha256=bad")).status).toBe(401);
+
+  // Advancing past the 60s window resets the bucket.
+  h.clock.advance(MINUTE);
+  expect((await send("192.0.2.20", "sha256=bad")).status).toBe(401);
 });
 
 test("a delivery is refused with no secret, a wrong signature, or the secret a new one replaced", async () => {

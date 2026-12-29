@@ -9,6 +9,7 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly body: Record<string, unknown>,
+    readonly headers?: Record<string, string>,
   ) {
     super(String(body.error ?? status));
   }
