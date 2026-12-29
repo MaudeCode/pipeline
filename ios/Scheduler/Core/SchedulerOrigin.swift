@@ -44,6 +44,25 @@ enum SchedulerOrigin {
         url.path.isEmpty ? "/" : url.path
     }
 
+    static func validatedExternalURL(_ raw: String?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let url = URL(string: raw) else {
+            return nil
+        }
+        return validatedExternalURL(url)
+    }
+
+    static func validatedExternalURL(_ url: URL?) -> URL? {
+        guard let url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
     static func nativeCallback(origin: URL) -> NativeCallback? {
         guard let scheme = origin.scheme?.lowercased(),
               let host = origin.host?.lowercased(), !host.isEmpty else {

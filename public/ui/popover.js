@@ -103,8 +103,11 @@ export function attachPopover(button, panel) {
  * @param {HTMLButtonElement} button one given to `attachPopover` @param {string[]} narrowing what each active filter is set to
  */
 export function markFilter(button, narrowing) {
-  const label = narrowing.length ? `${button.dataset.label}: ${narrowing.join(", ")}` : (button.dataset.label ?? "");
+  const summary = narrowing.join(", ");
+  const label = summary ? `${button.dataset.label}: ${summary}` : (button.dataset.label ?? "");
   button.classList.toggle("active", narrowing.length > 0);
+  if (summary) button.dataset.filterSummary = summary;
+  else delete button.dataset.filterSummary;
   button.title = label;
   button.setAttribute("aria-label", label);
 }

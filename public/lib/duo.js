@@ -89,15 +89,20 @@ export function startRail(refresh) {
     const actions = tools.map(node => ({
       path: node.dataset.railTool, name: node.dataset.label || node.title,
       symbol: actionSymbols.get(node.dataset.railTool ?? ""), badge: Number(node.dataset.filterCount) || 0,
+      ...(node instanceof HTMLAnchorElement && /^https?:$/.test(node.protocol) ? { url: node.href } : {}),
+      ...(node.dataset.filterSummary ? { accessibilityValue: node.dataset.filterSummary } : {}),
     }));
     const navBadge = (/** @type {HTMLAnchorElement} */ a) => {
       const node = /** @type {HTMLElement | null} */ (a.querySelector(".nav-count"));
       return Number.parseInt(node?.dataset.count ?? node?.textContent ?? "", 10) || 0;
     };
+    const back = !!panel || detailOnly() || !!history.state?.railRelated;
+    const detailBack = detailOnly() ? /** @type {HTMLElement | null} */ (document.querySelector(".detail-bar .back")) : null;
+    const backLabel = !back ? null : panel ? "Close" : (detailBack?.getAttribute("aria-label") || detailBack?.title || "Back");
     return {
       tab: current?.pathname === "/feature-flags" ? "/releases" : current?.pathname,
       tabs: destinations.map(a => ({ path: a.pathname, name: a.title, symbol: a.dataset.symbol || undefined, badge: navBadge(a) })),
-      filters: filterState(), actions, modal: !!panel, back: !!panel || detailOnly() || !!history.state?.railRelated,
+      filters: filterState(), actions, modal: !!panel, back, backLabel,
       context: JSON.stringify([documentId, location.href, panel?.id, actions, document.querySelector(".detail-bar [data-rail-tool=github]")?.getAttribute("href")]),
     };
   }
@@ -241,14 +246,14 @@ export function startRail(refresh) {
     if (!(target instanceof Element)) return false;
     if (target.closest(".side nav") || editor?.button.popoverTargetElement?.contains(target)) return true;
     if (mutation.type === "attributes") {
-      return mutation.attributeName === "open" || target.matches(".split, .detail-pane, [data-rail-tool]");
+      return mutation.attributeName === "open" || target.matches(".split, .detail-pane, [data-rail-tool], .detail-bar .back");
     }
     if (target.closest("[data-rail-tool]")) return true;
     // Text updates, including every duration tick, cannot add or remove a tool.
     for (const nodes of [mutation.addedNodes, mutation.removedNodes]) {
       for (const node of nodes) {
         if (!(node instanceof Element)) continue;
-        const selector = "[data-rail-tool], dialog[open]";
+        const selector = "[data-rail-tool], dialog[open], .detail-bar .back";
         if (node.matches(selector) || (node.childElementCount && node.querySelector(selector))) return true;
       }
     }
@@ -259,7 +264,7 @@ export function startRail(refresh) {
     if (observedURL !== location.href || records.some(relevant)) schedule();
   }).observe(document.body, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ["open", "class", "href", "disabled", "data-filter-count", "data-rail-tool", "title", "data-label"],
+    attributeFilter: ["open", "class", "href", "disabled", "data-filter-count", "data-filter-summary", "data-rail-tool", "title", "data-label", "aria-label"],
   });
   document.addEventListener("toggle", publish, true);
   addEventListener("resize", () => { restoreScroll(); schedule(); });

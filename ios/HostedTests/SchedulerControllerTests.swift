@@ -1,4 +1,5 @@
 import AuthenticationServices
+import SwiftUI
 import WebKit
 import XCTest
 @testable import Scheduler
@@ -366,5 +367,182 @@ final class SchedulerControllerTests: XCTestCase {
         XCTAssertEqual(alert.title, "Couldn’t sign in")
         XCTAssertEqual(alert.message, "Return to Pipeline and try signing in again.")
         XCTAssertEqual(alert.actions.map(\.title), ["OK"])
+    }
+
+    func testUnavailableOverlayTrapsVoiceOverAndMatchesCanvas() throws {
+        let (controller, _, origin) = try fixture()
+        let failure = try XCTUnwrap(HTTPURLResponse(url: origin, statusCode: 503, httpVersion: nil, headerFields: nil))
+        XCTAssertEqual(controller.navigationPolicy(for: failure, isMainFrame: true), .cancel)
+        let unavailable = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UIContentUnavailableView }.first)
+        XCTAssertTrue(unavailable.accessibilityViewIsModal, "Offline overlay must trap VoiceOver focus")
+        let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+        XCTAssertEqual(
+            unavailable.backgroundColor?.resolvedColor(with: darkTraits),
+            SchedulerScene.canvas.resolvedColor(with: darkTraits),
+            "Offline overlay must match SchedulerScene.canvas in dark mode"
+        )
+    }
+
+    func testGithubActionOpensValidatedExternalURLAndRejectsUnsafeOrSameOrigin() throws {
+        var opened: [URL] = []
+        let web = RecordingWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let controller = SchedulerController(webView: web, openExternalURL: { opened.append($0) })
+        controller.loadViewIfNeeded()
+        addTeardownBlock { @MainActor in controller.disconnect() }
+        let origin = try XCTUnwrap(web.requests.first?.url)
+        web.currentURL = origin.appendingPathComponent("runs")
+
+        func triggerGithubToolbarAction() throws {
+            let nav = try XCTUnwrap(controller.selectedViewController as? UINavigationController)
+            let content = try XCTUnwrap(nav.topViewController)
+            let item = try XCTUnwrap(content.toolbarItems?.first { $0.accessibilityIdentifier == "github" })
+            let action = try XCTUnwrap(item.primaryAction)
+            action.performWithSender(item, target: nil)
+        }
+
+        controller.receiveRailMessage([
+            "generation": 0,
+            "tabs": [["path": "/runs", "name": "Runs"]],
+            "actions": [[
+                "path": "github", "name": "Open on GitHub", "symbol": "arrow.up.right.square",
+                "badge": 0, "url": "https://github.com/example-org/api/actions/runs/42"
+            ]],
+            "tab": "/runs", "context": "run-42", "back": true, "backLabel": "Back to runs", "modal": false
+        ])
+        try triggerGithubToolbarAction()
+        XCTAssertEqual(opened.map(\.absoluteString), ["https://github.com/example-org/api/actions/runs/42"])
+
+        // Unsafe scheme and same-origin URLs must not open externally.
+        for rejected in ["javascript:alert(1)", origin.appendingPathComponent("runs").absoluteString] {
+            controller.receiveRailMessage([
+                "generation": 0,
+                "tabs": [["path": "/runs", "name": "Runs"]],
+                "actions": [[
+                    "path": "github", "name": "Open on GitHub", "symbol": "arrow.up.right.square",
+                    "badge": 0, "url": rejected
+                ]],
+                "tab": "/runs", "context": "run-rejected-\(rejected)", "back": true, "backLabel": "Back to runs", "modal": false
+            ])
+            try triggerGithubToolbarAction()
+        }
+        XCTAssertEqual(opened.count, 1)
+    }
+
+    func testTargetBlankExternalLinkOpensViaWKUIDelegate() async throws {
+        let origin = try configuredOrigin()
+        var opened: [URL] = []
+        let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let controller = SchedulerController(webView: web, openExternalURL: { opened.append($0) })
+        let window = try mount(controller)
+        defer { _ = window }
+
+        web.stopLoading()
+        let recorder = NavigationRecorder()
+        recorder.target = controller
+        web.navigationDelegate = recorder
+
+        let html = """
+        <!doctype html>
+        <html><body>
+        <a id="ext" target="_blank" rel="noopener noreferrer" href="https://github.com/example-org/api/actions/runs/99">GitHub</a>
+        </body></html>
+        """
+        recorder.expectedNavigation = web.loadHTMLString(html, baseURL: origin)
+        try await waitFor("external link page load") { recorder.mainFinished }
+
+        _ = try await web.evaluateJavaScript("document.getElementById('ext').click(); true")
+        try await waitFor("external target=_blank link open") { !opened.isEmpty }
+        XCTAssertEqual(opened.map(\.absoluteString), ["https://github.com/example-org/api/actions/runs/99"])
+    }
+
+    func testFilterSheetOpaqueBackgroundAndDismissResilience() async throws {
+        let web = RecordingWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let controller = SchedulerController(webView: web)
+        let window = try mount(controller)
+        defer { _ = window }
+
+        func filterPayload(id: String, generation: Int = 0) -> [String: Any] {
+            [
+                "generation": generation,
+                "tabs": [["path": "/", "name": "Schedules"]],
+                "actions": [["path": "filter", "name": "Filter schedules", "symbol": "line.3.horizontal.decrease", "badge": 0]],
+                "tab": "/", "context": "ctx-\(id)", "back": false, "modal": false,
+                "filters": [
+                    "id": id, "title": "Filter schedules", "revision": 0,
+                    "fields": [[
+                        "key": "q", "label": "Search", "value": "API", "placeholder": "Schedule or repository"
+                    ]]
+                ]
+            ]
+        }
+
+        controller.receiveRailMessage(filterPayload(id: "sheet-1"))
+        try await waitFor("first filter sheet presented") {
+            guard let presented = controller.presentedViewController else { return false }
+            return presented.view.window != nil && !presented.isBeingPresented
+        }
+        let first = try XCTUnwrap(controller.presentedViewController as? UIHostingController<FilterSheet>)
+        XCTAssertEqual(first.view.backgroundColor, .systemGroupedBackground)
+
+        // RecordingWebView runs no JS, so command("closeFilters") never receives a reply.
+        // Tapping Done (editor.close) must still dismiss locally and clear filterSheet.
+        first.rootView.editor.close()
+        try await waitFor("first filter sheet dismissed locally") {
+            controller.presentedViewController == nil
+        }
+
+        // Present a second sheet and simulate swipe-dismiss (presentationControllerDidDismiss).
+        controller.receiveRailMessage(filterPayload(id: "sheet-2"))
+        try await waitFor("second filter sheet presented") {
+            guard let presented = controller.presentedViewController else { return false }
+            return presented.view.window != nil && !presented.isBeingPresented
+        }
+        let second = try XCTUnwrap(controller.presentedViewController as? UIHostingController<FilterSheet>)
+        let presentation = try XCTUnwrap(second.presentationController)
+        second.dismiss(animated: false)
+        try await waitFor("second filter sheet removed") {
+            controller.presentedViewController == nil
+        }
+        controller.presentationControllerDidDismiss(presentation)
+
+        // Reopening with a fresh snapshot must present immediately because filterSheet was cleared.
+        controller.receiveRailMessage(filterPayload(id: "sheet-3"))
+        try await waitFor("third filter sheet presented after swipe-dismiss") {
+            guard let presented = controller.presentedViewController else { return false }
+            return presented.view.window != nil && !presented.isBeingPresented
+        }
+        let third = try XCTUnwrap(controller.presentedViewController as? UIHostingController<FilterSheet>)
+        XCTAssertEqual(third.rootView.editor.state.id, "sheet-3")
+        third.dismiss(animated: false)
+        try await waitFor("third filter sheet cleaned up") {
+            controller.presentedViewController == nil
+        }
+    }
+
+    func testRefreshIndicatorUsesMaterialContainerClearOfHeaderAndAnnounces() throws {
+        var announcements: [String] = []
+        let web = RecordingWebView(frame: CGRect(x: 0, y: 0, width: 382, height: 580), configuration: WKWebViewConfiguration())
+        let controller = SchedulerController(webView: web, announce: { announcements.append($0) })
+        controller.loadViewIfNeeded()
+        addTeardownBlock { @MainActor in controller.disconnect() }
+        controller.receiveRailMessage([
+            "generation": 0, "tabs": [["path": "/", "name": "Schedules"]], "actions": [],
+            "tab": "/", "context": "schedules", "back": false, "modal": false
+        ])
+
+        let container = try XCTUnwrap(web.subviews.compactMap { $0 as? UIVisualEffectView }.first {
+            $0.accessibilityIdentifier == "refresh-indicator-container"
+        })
+        XCTAssertTrue(container.isHidden)
+
+        controller.receiveRailMessage(["generation": 0, "refreshing": true])
+        web.layoutIfNeeded()
+        XCTAssertFalse(container.isHidden)
+        XCTAssertGreaterThanOrEqual(container.frame.minY, 56, "Refresh pill must sit clear of the 56 px .page-head")
+        XCTAssertEqual(announcements, ["Refreshing Pipeline"])
+
+        controller.receiveRailMessage(["generation": 0, "refreshing": false])
+        XCTAssertTrue(container.isHidden)
+        XCTAssertEqual(announcements, ["Refreshing Pipeline", "Finished refreshing Pipeline"])
     }
 }

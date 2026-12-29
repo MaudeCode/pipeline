@@ -182,8 +182,6 @@ details[open] > summary::before { transform: rotate(45deg); }
 /* The toggle draws what pressing it does: fold while open, unfold while a rail. */
 #side-toggle .when-rail, :root[data-side="rail"] #side-toggle .when-full { display: none; }
 :root[data-side="rail"] #side-toggle .when-rail { display: block; }
-/* Sign-out and the version on a phone, where the tab bar has no room for them: at the end of the Settings tabs. */
-.subnav-session { display: none; }
 
 @media (min-width: 641px) and (min-height: 481px) {
   @media (prefers-reduced-motion: no-preference) { body { transition: grid-template-columns 200ms ease; } }
@@ -252,6 +250,11 @@ main.split { display: grid; grid-template-columns: var(--list) minmax(0, 1fr); g
 .subnav a[aria-current="page"] { color: var(--fg); background: var(--bg-selected); }
 .split > .subnav { grid-row: 1; grid-column: 1 / -1; padding: 0 var(--space-3); }
 .page > .subnav { margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); }
+/* Sign-out and the version on a phone or Duo, where the tab bar has no room for them: at the end of the Settings tabs. */
+.subnav-session { display: none; align-items: center; gap: var(--space-1); margin-left: auto; color: var(--fg-faint); font-size: var(--text-xs); }
+.subnav-session a { color: inherit; font-weight: 400; padding: 0; min-height: 0; }
+.subnav-session a:hover { background: transparent; text-decoration: underline; }
+@media (pointer: coarse) { .subnav-session a { min-height: var(--control); } }
 .list-pane { border-right: 1px solid var(--line); min-width: 0; }
 .list-pane .page-head { padding: 0 var(--space-2) 0 var(--space-4); }
 .pick-list { list-style: none; margin: 0; padding: 0 var(--space-2) var(--space-4); }
@@ -666,9 +669,7 @@ body.login-page { display: block; overflow-y: auto; }
   .side nav a > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; font-weight: 500; line-height: 1.3; }
   .side nav a[aria-current="page"] { color: var(--fg); background: transparent; }
   .side nav a:hover { background: transparent; }
-  .subnav-session { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; color: var(--fg-faint); font-size: var(--text-xs); }
-  .subnav-session a { color: inherit; padding: 0; min-height: 0; }
-  @media (pointer: coarse) { .subnav-session a { min-height: var(--control); } }
+  .subnav-session { display: flex; }
   /* The notification clears the bar. */
   :is(#status, #live-status) { bottom: calc(70px + var(--space-3)); }
 }
@@ -710,12 +711,15 @@ body.login-page { display: block; overflow-y: auto; }
 /* The detail header changes height on fold. Keep the pane offset owned by the Duo bridge. */
 :root[data-duo] .detail-pane { overflow-anchor: none; }
 :root[data-duo] .side, :root[data-duo] [data-rail-tool], :root[data-duo] .back:not(.up) { display: none; }
-:root[data-duo] .subnav-session { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; }
+:root[data-duo] .subnav-session { display: flex; }
 :root[data-duo] .filter-close { display: flex; margin-left: auto; }
 :root[data-duo] :is(#status, #live-status) { bottom: var(--space-3); }
 
 /* UIKit's own back button is there only while one pane shows. */
-@container style(--single-pane: 1) { :root[data-duo] .back { display: none; } }
+@container style(--single-pane: 1) {
+  :root[data-duo] .back { display: none; }
+  :root[data-duo] .detail-bar:not(:has(.toolbar > :not([data-rail-tool]))) { display: none; }
+}
 
 /* Feature decisions and release notes share the width of the detail pane. */
 #flag-error { padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; }

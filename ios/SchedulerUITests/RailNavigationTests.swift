@@ -80,7 +80,7 @@ final class RailNavigationTests: XCTestCase {
         let nightly = app.webViews.links.matching(NSPredicate(format: "label CONTAINS %@", "API nightly")).firstMatch
         try await waitFor("nightly schedule") { nightly.exists }
         nightly.tap()
-        let back = app.buttons["Back"].firstMatch
+        let back = app.buttons["Back to schedules"].firstMatch
         try await waitFor("nightly Back button") { back.exists }
         try await waitFor("nightly history link") { app.webViews.links["All history"].exists }
         // Home can leave Pipeline visible on Duo. Switch apps and verify the actual lifecycle state.
@@ -116,7 +116,7 @@ final class RailNavigationTests: XCTestCase {
         let filtered = { paused.exists && paused.isHittable && !nightly.exists }
         try await waitFor("paused schedules only", until: filtered)
         paused.tap()
-        let back = app.buttons["Back"].firstMatch
+        let back = app.buttons["Back to schedules"].firstMatch
         try await tap(back, "paused schedule Back button")
         try await waitFor("filtered list after Back", until: filtered)
         XCTAssertTrue(rail.isSelected)

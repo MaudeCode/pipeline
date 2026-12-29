@@ -110,6 +110,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await change("q", "API", 2);
     await page.evaluate(id => window.schedulerRail("closeFilters", "", id), sheet.id);
     await page.waitForFunction(() => !window.railState.filters && window.railState.actions.some(a => a.path === "filter" && a.badge === 1));
+    assert.equal(await page.evaluate(() => window.railState.actions.find(a => a.path === "filter")?.accessibilityValue), "“API”");
     await change("q", "late edit", 3);
     assert.equal(new URL(page.url()).searchParams.get("q"), "API");
     const row = page.locator("#schedule-list a").first();
@@ -118,6 +119,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     const stale = await page.evaluate(() => window.railState.context);
     await row.click();
     await page.waitForFunction(() => window.railState.back);
+    assert.equal(await page.evaluate(() => window.railState.backLabel), "Back to schedules");
     await page.evaluate(ctx => window.schedulerRail("openAction", "add", ctx), stale);
     assert.equal(await page.locator("dialog[open]").count(), 0);
     page.on("request", record);
@@ -184,6 +186,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await command("openAction", "add");
     await page.locator("#editor[open]").waitFor();
     await page.waitForFunction(() => window.railState.modal);
+    assert.equal(await page.evaluate(() => window.railState.backLabel), "Close");
     await command("back", "");
     await page.locator("#editor").waitFor({ state: "hidden" });
     await command("navigate", "/runs");
@@ -191,6 +194,16 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await page.waitForFunction(() => window.railState.actions.some(a => a.path === "github"));
     const runLocation = page.url();
     const destination = await page.locator(".detail-bar [data-rail-tool=github]").getAttribute("href");
+    assert.equal(await page.evaluate(() => window.railState.backLabel), "Back to runs");
+    assert.equal(await page.evaluate(() => window.railState.actions.find(a => a.path === "github")?.url), destination);
+    assert.equal(await page.locator(".detail-bar").isVisible(), false, "single-pane Duo Runs hides empty .detail-bar");
+    await page.route("**/api/runs/*?*", route => route.fulfill({ status: 503, json: { error: "Run details unavailable" } }), { times: 1 });
+    await page.evaluate(() => window.schedulerDuo.pull?.());
+    await page.locator('.detail-bar button[aria-label="Retry run details"]').waitFor();
+    assert.equal(await page.locator(".detail-bar").isVisible(), true, "single-pane Duo Runs shows .detail-bar when Retry appears");
+    await page.locator('.detail-bar button[aria-label="Retry run details"]').click();
+    await page.locator('.detail-bar button[aria-label="Retry run details"]').waitFor({ state: "detached" });
+    assert.equal(await page.locator(".detail-bar").isVisible(), false, "single-pane Duo Runs hides .detail-bar again after retry succeeds");
     await page.evaluate(() => document.addEventListener("click", e => { e.preventDefault(); if (e.target instanceof Element) window.railOpened = e.target.closest("a")?.href; }, { once: true }));
     await command("openAction", "github");
     assert.equal(await page.evaluate(() => window.railOpened), destination);
@@ -233,6 +246,35 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     assert.equal(await page.locator("#flag-list a").count(), 1);
     // Settings subpages are derived from PAGES via data-settings-root, including Connections.
     await command("navigate", "/tokens");
+    await page.waitForFunction(() => location.pathname === "/tokens" && document.documentElement.dataset.duo === "1");
+    await page.setViewportSize({ width: 951, height: 585 });
+    const subnavStyle = await page.evaluate(() => {
+      const session = document.querySelector(".subnav-session");
+      const link = document.querySelector(".subnav-session a");
+      const tab = document.querySelector('.subnav a[aria-current="page"]');
+      if (!session || !link || !tab) return null;
+      const s = getComputedStyle(session);
+      const a = getComputedStyle(link);
+      const t = getComputedStyle(tab);
+      return {
+        display: s.display,
+        paddingLeft: a.paddingLeft,
+        paddingRight: a.paddingRight,
+        fontWeight: a.fontWeight,
+        fontSize: parseFloat(a.fontSize),
+        tabFontSize: parseFloat(t.fontSize),
+        color: a.color,
+        sessionColor: s.color,
+      };
+    });
+    assert.ok(subnavStyle, "unfolded Duo Settings renders .subnav-session");
+    assert.equal(subnavStyle.display, "flex");
+    assert.equal(subnavStyle.paddingLeft, "0px", "unfolded Duo .subnav-session a has no tab padding");
+    assert.equal(subnavStyle.paddingRight, "0px", "unfolded Duo .subnav-session a has no tab padding");
+    assert.equal(subnavStyle.fontWeight, "400", "unfolded Duo .subnav-session a uses regular weight");
+    assert(subnavStyle.fontSize < subnavStyle.tabFontSize, "unfolded Duo .subnav-session uses smaller muted typography");
+    assert.equal(subnavStyle.color, subnavStyle.sessionColor, "unfolded Duo .subnav-session a inherits muted color");
+    await page.setViewportSize({ width: 382, height: 580 });
     await page.locator('.subnav a[href="/connections"]').click();
     await page.waitForFunction(() => location.pathname === "/connections" && window.railState?.tab === "/tokens");
     await command("navigate", "/runs");
