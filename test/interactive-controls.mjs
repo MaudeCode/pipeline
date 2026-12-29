@@ -226,8 +226,8 @@ export async function checkInteractiveControls({ engine, origin, page, h, atRest
   await page.setViewportSize({ width: 1440, height: 900 });
 
   // 6. Schedules: no aria-live on #detail, skeleton aria-busy, tooltips, and active vs revoked creator token links.
-  const cronHold = await holdRoute(page, "**/api/cron-preview*");
-  const occHold = await holdRoute(page, "**/api/occurrences*");
+  const cronHold = await holdRoute(page, (url) => url.pathname === "/api/cron-preview");
+  const occHold = await holdRoute(page, (url) => url.pathname === "/api/occurrences");
   await page.goto(origin + "/");
   await page.locator("#detail .block ol.rows").waitFor();
   await Promise.all([cronHold.route, occHold.route]);
@@ -295,8 +295,8 @@ export async function checkInteractiveControls({ engine, origin, page, h, atRest
   // 7. Runs: no aria-live on #detail, loading detailHead aria-busy + heading, decorative job dot, tooltips, .sr-only spacing, and Commit link.
   const webRun = required(h.fake.runs.find((r) => r.repository === "example-org/web"));
   await page.evaluate(() => localStorage.removeItem("runs.view"));
-  const runsListHold = await holdRoute(page, "**/api/runs?repository=*");
-  const runDetailHold = await holdRoute(page, `**/api/runs/${webRun.id}*`);
+  const runsListHold = await holdRoute(page, (url) => url.pathname === "/api/runs" && url.searchParams.get("repository") === "example-org/web");
+  const runDetailHold = await holdRoute(page, (url) => url.pathname === `/api/runs/${webRun.id}`);
   await page.goto(`${origin}/runs?repository=example-org/web&run=${webRun.id}`);
   await page.locator("#detail .detail-head").waitFor();
   assert.equal(await page.locator("#detail").getAttribute("aria-live"), null, `${engine}: Runs #detail must not set aria-live`);
@@ -352,7 +352,7 @@ export async function checkInteractiveControls({ engine, origin, page, h, atRest
 
   // 8. Releases: #d-hero aria-busy, !tag All runs link, row/commit/header tooltips, markEl spacing, and remove settling.
   await page.evaluate(() => localStorage.removeItem("releases.views"));
-  const releaseHold = await holdRoute(page, "**/api/releases?repository=acme-labs*");
+  const releaseHold = await holdRoute(page, (url) => url.pathname === "/api/releases" && url.searchParams.get("repository") === "acme-labs/docs");
   await page.goto(origin + "/releases?repository=acme-labs/docs");
   await releaseHold.route;
   assert.equal(await page.locator("#d-hero").getAttribute("aria-busy"), "true", `${engine}: Releases #d-hero sets aria-busy="true" while loading`);
