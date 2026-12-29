@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { installPausedClock, required, setVisibility } from "./browser-helpers.mjs";
+import { holdRoute, installPausedClock, required, setVisibility, waitForEvents } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 import { deliver } from "./harness";
 
@@ -83,6 +83,43 @@ export async function checkReleaseFlows({ engine, origin, out, context, page, h,
     } finally {
       await fanout.close();
       if (removed) await h.call("POST", "/api/release-repositories", { repository: victim });
+    }
+  }
+
+  // An inventory change between HTML delivery and the first row read must still trigger SSE catch-up
+  // even when initial mount skips GET /api/release-repositories and every row read returns the newer revision.
+  {
+    const catchup = await context.newPage();
+    const addedRepo = "acme-labs/docs";
+    let added = false;
+    try {
+      await catchup.setViewportSize({ width: 1440, height: 900 });
+      await catchup.addInitScript(() => localStorage.removeItem("releases.views"));
+      await trackReads(catchup);
+      const eventsHold = await holdRoute(catchup, "**/api/events*", { holdAll: true });
+      const firstRowHold = await holdRoute(catchup, (url) => url.pathname === "/api/releases" && url.searchParams.get("repository") === "example-org/mobile");
+      await catchup.goto(origin + "/releases?repository=example-org/mobile", { waitUntil: "domcontentloaded" });
+      await firstRowHold.route;
+      // Add a release repository AFTER #first-view was embedded but BEFORE any /api/releases request reaches the server.
+      await h.call("POST", "/api/release-repositories", { repository: addedRepo });
+      added = true;
+      await firstRowHold.release();
+      await catchup.locator("#cut-button:not([disabled])").waitFor();
+      await readsFinished(catchup);
+      // Let SSE connect with ?since=<first.revision>; catch-up must fetch /api/release-repositories and show the new repo.
+      const connected = waitForEvents(catchup);
+      await eventsHold.release();
+      await connected;
+      // A subsequent `release` (not `releases` inventory) SSE change serves as a causal barrier after sync settles.
+      const barrierCommit = `chore: barrier ${engine}`;
+      h.fake.commit("example-org/mobile", barrierCommit);
+      await deliver(h, await webhookSecret(), "push", h.fake.refPayload("push", "example-org/mobile", "branch", "main"));
+      await catchup.locator("#d-commits li", { hasText: barrierCommit }).waitFor();
+      await readsFinished(catchup);
+      assert.equal(await catchup.locator("#release-list a", { hasText: "docs" }).count(), 1, `${engine}: embedded inventory revision triggers SSE catch-up for added repository`);
+    } finally {
+      await catchup.close();
+      if (added) await h.call("DELETE", `/api/release-repositories?repository=${encodeURIComponent(addedRepo)}`);
     }
   }
 

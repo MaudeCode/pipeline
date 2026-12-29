@@ -528,6 +528,8 @@ async function readAll(changes, asked, fullRead = null) {
   const poll = changes?.every((c) => c.resource === "poll");
   const skipInitialInventory = inventoryFromFirstView && !changes && !asked;
   inventoryFromFirstView = false;
+  // Reusing the embedded inventory means this full read's freshness is bounded by the HTML delivery's revision.
+  if (skipInitialInventory && fullRead && first.revision) fullRead.revisions.push(first.revision);
   if ((!changes && !skipInitialInventory) || changes?.some((c) => c.resource === "releases") || (poll && Date.now() - inventoryAt >= ROW_FRESH_MS)) {
     try {
       ({ repositories } = await api("GET", "/api/release-repositories", undefined, { read: fullRead }));
