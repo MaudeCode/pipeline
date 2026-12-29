@@ -12,16 +12,27 @@ export const repositoryChoices = (listed) => groupRepositories(listed).map(({ ow
 
 /**
  * The repositories the GitHub App is installed on, for a picker. `use` is given the list kept from the last visit
- * at once, when there is one, and then the list as GitHub has it now.
+ * at once, when there is one, and then the list as GitHub has it now when it differs.
  * @param {(repositories: string[]) => void} use
+ * @param {{ onMeta?: (meta: any) => void, onError?: (message: string) => void }} [options]
+ * @returns {Promise<{ repositories: string[], meta: any }>}
  */
-export async function installedRepositories(use) {
+export async function installedRepositories(use, options) {
   const kept = recallAnswer(REPOSITORIES);
-  if (Array.isArray(kept) && kept.length) use(kept);
+  const usedKept = Array.isArray(kept) && kept.length > 0;
+  if (usedKept) use(kept);
   const meta = await api("GET", "/api/meta");
-  if (meta.repositoriesError) throw new Error(meta.repositoriesError);
+  options?.onMeta?.(meta);
+  if (meta.repositoriesError) {
+    if (options?.onError) {
+      options.onError(meta.repositoriesError);
+      return { repositories: [], meta };
+    }
+    throw new Error(meta.repositoriesError);
+  }
   keepAnswer(REPOSITORIES, meta.repositories);
-  use(meta.repositories);
+  if (!usedKept || JSON.stringify(meta.repositories) !== JSON.stringify(kept)) use(meta.repositories);
+  return { repositories: meta.repositories, meta };
 }
 
 /**

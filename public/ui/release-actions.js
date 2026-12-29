@@ -1,6 +1,5 @@
 // @ts-check
 // Release cut-version form state machine, post-action await timers, mutation/confirmation flows, and adder/patcher dialogs.
-import { keepAnswer, recallAnswer } from "../lib/cache.js";
 import { plural, sameName } from "../lib/format.js";
 import { api, readGroup } from "../lib/http.js";
 import { refresh } from "../lib/live.js";
@@ -8,9 +7,12 @@ import { confirmAction } from "./confirm.js";
 import { formDialog } from "./dialog.js";
 import { $, bone, el } from "./elements.js";
 import { notify } from "./notify.js";
-import { repositoryPicker } from "./repositories.js";
+import { installedRepositories, repositoryPicker } from "./repositories.js";
 
 /** @typedef {"staging" | "production"} Environment */
+/** @typedef {"cut" | "rebuild" | "public" | Environment} WaitKind */
+/** @typedef {"release" | "public" | Environment} WaitSlot */
+/** @typedef {{ repository: string, kind: WaitKind, tag: string, since: number, deadline: number, seen: number | null }} PendingAction */
 
 const BUMPS = /** @type {Record<string, string>} */ ({ patch: "Patch", minor: "Minor", major: "Major" });
 /** After a cut, how long to keep reading until GitHub has started the tag's runs. */
@@ -24,6 +26,68 @@ const choices = (v) => ({ ...v?.next, retry: failedTag(v) });
 export const publicTag = (v) => v?.rebuild?.publicTag ?? v?.latest?.tag;
 /** The promotion run the view shows for the latest release, if any. @param {any} v */
 export const promotion = (v) => v?.public?.runs.find((/** @type {any} */ p) => p.tag === publicTag(v)) ?? null;
+
+/** @param {WaitKind} kind @returns {WaitSlot} */
+const waitSlot = (kind) => (kind === "cut" || kind === "rebuild" ? "release" : kind);
+
+/** Whether GitHub has yet to list the run a dispatched release action waits for. @param {PendingAction} action @param {any} v */
+function stillWaiting(action, v) {
+  if (action.kind === "cut") {
+    return (v?.attempt?.tag !== action.tag || v.attempt.run.id === action.seen) && (v?.latest?.tag !== action.tag || !v.runs.length);
+  }
+  if (action.kind === "rebuild") return (v?.rebuild?.run?.id ?? null) === action.seen;
+  if (action.kind === "public") return action.tag === publicTag(v) && (promotion(v)?.run.id ?? null) === action.seen;
+  return (v?.deployment?.[action.kind].latestRun?.id ?? null) === action.seen;
+}
+
+/** Pending status line for an awaited post-dispatch release action. @param {PendingAction} action */
+export function waitMessage(action) {
+  if (action.kind === "cut" || action.kind === "rebuild") return `Waiting for GitHub to start ${action.tag}'s runs…`;
+  return `Waiting for GitHub to start ${action.kind === "public" ? action.tag : action.tag.slice(0, 7)}…`;
+}
+
+/**
+ * Track post-dispatch waits scoped by repository and action slot (cut/rebuild, public submission, staging, production).
+ * @param {number} [timeoutMs]
+ */
+export function releaseWaits(timeoutMs = AWAIT_RUNS_MS) {
+  /** @type {Map<string, PendingAction>} */
+  const entries = new Map();
+  /** @param {string} repository @param {WaitSlot} slot */
+  const key = (repository, slot) => `${repository.toLowerCase()}\0${slot}`;
+
+  /** @param {string | null | undefined} repository @param {WaitSlot} slot @param {any} v @param {number} [now] @returns {PendingAction | null} */
+  function pending(repository, slot, v, now = Date.now()) {
+    if (!repository) return null;
+    const k = key(repository, slot);
+    const entry = entries.get(k);
+    if (!entry) return null;
+    if (now >= entry.deadline) {
+      entries.delete(k);
+      return null;
+    }
+    return stillWaiting(entry, v) ? entry : null;
+  }
+
+  return {
+    /** Record a dispatched action whose GitHub run is awaited. @param {string} repository @param {WaitKind} kind @param {string} tag @param {number | null} seen @param {number} [now] */
+    start(repository, kind, tag, seen, now = Date.now()) {
+      /** @type {PendingAction} */
+      const entry = { repository, kind, tag, since: now, deadline: now + timeoutMs, seen };
+      entries.set(key(repository, waitSlot(kind)), entry);
+      return entry;
+    },
+    pending,
+    /** Whether any dispatched action for `repository` is still waiting on GitHub. @param {string | null | undefined} repository @param {any} v @param {number} [now] */
+    any(repository, v, now = Date.now()) {
+      if (!repository) return false;
+      for (const slot of /** @type {WaitSlot[]} */ (["release", "public", "staging", "production"])) {
+        if (pending(repository, slot, v, now)) return true;
+      }
+      return false;
+    },
+  };
+}
 
 /**
  * Mount the release cut-form, post-action await tracking, mutation flows, and adder/patcher dialogs.
@@ -49,35 +113,16 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
   /** Whether the person has chosen a version themselves since the form was last reset. Until then the suggested bump is the choice. */
   let chosen = false;
 
-  /** The tag just cut, whose runs are awaited until `until`, and the tag being cut right now.
-   * `after` is the failed attempt a retry replaces: still seeing that run is not the new one arriving. */
-  let awaited = { tag: "", rebuild: false, until: 0, after: /** @type {number | null} */ (null) };
+  /** The tag being cut right now, and post-dispatch waits scoped by repository and action kind. */
   let cutting = "";
+  const waits = releaseWaits();
 
-  /**
-   * The version just submitted for public testing, whose run is awaited until `until` as a cut's runs are. `after`
-   * is the previous run it replaces: still seeing that run is not the new one arriving.
-   */
-  let promoted = { repository: "", tag: "", until: 0, after: /** @type {number | null} */ (null) };
-  /** The commit just sent to each environment, whose run is awaited in the same way. @type {Record<Environment, typeof promoted>} */
-  const deploying = { staging: { ...promoted }, production: { ...promoted } };
-
-  /** Whether GitHub has yet to list the run a start on the chosen repository waits for. @param {typeof promoted} start @param {number | undefined} run the newest run shown */
-  const pending = (start, run) => Date.now() < start.until && start.repository === selected() && (run ?? null) === start.after;
-  /** The commit on its way to an environment without a run to show yet. @param {any} v @param {Environment} environment */
-  const awaitingDeployment = (v, environment) => (pending(deploying[environment], v?.deployment?.[environment].latestRun?.id) ? deploying[environment].tag : "");
+  /** @param {WaitSlot} slot @param {any} v */
+  const waiting = (slot, v) => waits.pending(selected(), slot, v);
+  /** @param {any} v */
+  const awaitingAny = (v) => waits.any(selected(), v);
   /** Whether a deployment to an environment is on its way. @param {any} v @param {Environment} environment */
-  const deploymentActive = (v, environment) => Boolean(v?.deployment?.[environment].latestRun?.active || awaitingDeployment(v, environment));
-  /** Whether the submission is still waiting for GitHub to list its run. @param {any} v */
-  const awaitingPromotion = (v) => promoted.tag === publicTag(v) && pending(promoted, promotion(v)?.run.id);
-  /**
-   * Whether the page is still waiting on the tag it cut: GitHub can take a moment to list a new tag and to start its
-   * runs, and until both show, the view is still the release before it, whose finished runs must not end the wait.
-   * @param {any} v
-   */
-  const awaiting = (v) => Date.now() < awaited.until && (awaited.rebuild
-    ? (v?.rebuild?.run?.id ?? null) === awaited.after
-    : (v?.attempt?.tag !== awaited.tag || v.attempt.run.id === awaited.after) && (v?.latest?.tag !== awaited.tag || !v.runs.length));
+  const deploymentActive = (v, environment) => Boolean(v?.deployment?.[environment].latestRun?.active || waiting(environment, v));
 
   /** The tag the form would cut. */
   function chosenTag() {
@@ -93,7 +138,6 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
 
   function resetSelection() {
     preflight.cancel();
-    awaited = { tag: "", rebuild: false, until: 0, after: null };
     offeredRetry = "";
     resetForm();
     $("e-tag").textContent = "";
@@ -170,7 +214,7 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     try {
       const { release } = await api("POST", rebuild ? "/api/releases/rebuild" : "/api/releases", { repository, tag, sha: at.sha, expectedRevision: build?.revision });
       notify(rebuild ? `Started a new TestFlight build of ${tag} in ${repository}` : dispatch ? `Started the release of ${release.tag} in ${repository}` : `Tagged ${release.tag} in ${repository}`);
-      awaited = { tag: release.tag, rebuild, until: Date.now() + AWAIT_RUNS_MS, after: rebuild ? (v.rebuild.run?.id ?? null) : v.attempt?.tag === release.tag ? v.attempt.run.id : null };
+      waits.start(repository, rebuild ? "rebuild" : "cut", release.tag, rebuild ? (v.rebuild.run?.id ?? null) : v.attempt?.tag === release.tag ? v.attempt.run.id : null);
       resetForm();
     } catch (err) {
       const fields = /** @type {any} */ (err).data?.fields;
@@ -192,7 +236,7 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     try {
       await api("POST", "/api/releases/public", { repository, tag });
       notify(`Started the TestFlight submission workflow for ${repository} ${tag}`);
-      promoted = { repository, tag, until: Date.now() + AWAIT_RUNS_MS, after };
+      waits.start(repository, "public", tag, after);
     } finally {
       await refresh();
     }
@@ -213,7 +257,7 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
       const { deployment } = await api("POST", `/api/releases/${staging ? "staging" : "promote"}`, { repository, sha });
       notify(staging ? `Started deploying ${short} of ${repository} to staging` : `Started promoting ${short} of ${repository} to production`);
       // A run already shown, such as one started elsewhere meanwhile, is not waited for.
-      if (deployment.run?.id !== after) deploying[environment] = { repository, tag: sha, until: Date.now() + AWAIT_RUNS_MS, after };
+      if (deployment.run?.id !== after) waits.start(repository, environment, sha, after);
     } finally {
       await refresh();
     }
@@ -261,18 +305,16 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
       submit.disabled = !n;
     };
     list.onchange = syncSubmit;
-    const kept = recallAnswer("repositories");
     adder.open(() => {
-      if (Array.isArray(kept)) fill(kept);
-      else list.replaceChildren(bone("w3"));
+      list.replaceChildren(bone("w3"));
       syncSubmit();
     });
     // The kept list shows at once; what GitHub says now replaces it unless something is already ticked.
-    void api("GET", "/api/meta").then((meta) => {
-      if (meta.repositoriesError) return ($("e-repository").textContent = meta.repositoriesError), undefined;
-      keepAnswer("repositories", meta.repositories);
-      if (!list.querySelector("input[name=repositories]:checked")) fill(meta.repositories);
+    void installedRepositories((installed) => {
+      if (!list.querySelector("input[name=repositories]:checked")) fill(installed);
       syncSubmit();
+    }).catch((err) => {
+      $("e-repository").textContent = /** @type {Error} */ (err).message;
     });
   }
 
@@ -300,15 +342,11 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     get cutting() {
       return cutting;
     },
-    get awaitedTag() {
-      return awaited.tag;
-    },
     chosenTag,
     syncForm,
     resetSelection,
-    awaiting,
-    awaitingPromotion,
-    awaitingDeployment,
+    waiting,
+    awaitingAny,
     deploymentActive,
     cut,
     makePublic,

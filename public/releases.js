@@ -14,7 +14,7 @@ import { api, following, keepAnswer, newer, paintKept, recallAnswer, refresh, st
 import { pageTitle, plural, repositoryName, repositoryOwner, runHref, sameName, when } from "./lib/format.js";
 import { $, badge, bone, button, el, externalLink, githubLink, relativeEl, show, showCount } from "./ui/elements.js";
 import { keyedList, pickItem, runItem, skeletonList } from "./ui/list.js";
-import { promotion, publicTag, releaseActions } from "./ui/release-actions.js";
+import { promotion, publicTag, releaseActions, waitMessage } from "./ui/release-actions.js";
 
 /** @typedef {import("./ui/release-actions.js").Environment} Environment */
 
@@ -314,7 +314,9 @@ function renderDetail() {
     return [...hero("Latest release", v.latest ? externalLink(v.latest.url, v.latest.tag) : "None yet", sub, { off: !v.latest }), ...(error ? [el("p", error, "error small")] : [])];
   });
 
-  show($("d-facts"), [repository, Boolean(v), error, releaseStatus(v), v?.attempt?.run.id ?? v?.runs[0]?.id, v?.patch, v?.next?.patch, v?.head, v?.defaultBranch, v?.public, v?.rebuild, fresh(), actions.awaiting(v), actions.awaitingPromotion(v)], () => {
+  const waitingRelease = actions.waiting("release", v);
+  const waitingPublic = actions.waiting("public", v);
+  show($("d-facts"), [repository, Boolean(v), error, releaseStatus(v), v?.attempt?.run.id ?? v?.runs[0]?.id, v?.patch, v?.next?.patch, v?.head, v?.defaultBranch, v?.public, v?.rebuild, fresh(), waitingRelease, waitingPublic], () => {
     if (!v && error) return [];
     const { facts, fact } = factList();
     if (!v) {
@@ -338,7 +340,7 @@ function renderDetail() {
       const parts = /** @type {(Node | string)[]} */ ([el("code", v.rebuild.tag)]);
       const build = v.rebuild.run;
       if (build) parts.push(" ", runLink(build));
-      if (v.rebuild.available && !actions.awaiting(v)) {
+      if (v.rebuild.available && !waitingRelease) {
         const publish = button("Publish new build", "refresh-cw", () => actions.cut(undefined, true), "quiet");
         publish.disabled = !fresh();
         parts.push(" ", publish);
@@ -349,11 +351,11 @@ function renderDetail() {
       // GitHub reports submission runs. Only Apple knows whether external testers have access.
       const tag = publicTag(v);
       const submission = promotion(v);
-      if (actions.awaitingPromotion(v)) {
-        fact("Submission run", [`Waiting for GitHub to start ${tag}…`], "muted");
+      if (waitingPublic) {
+        fact("Submission run", [waitMessage(waitingPublic)], "muted");
       } else {
         if (submission) fact("Submission run", [el("code", tag), " ", runLink(submission.run)]);
-        if (!submission?.run.active && !v.rebuild?.run?.active && !actions.awaiting(v)) {
+        if (!submission?.run.active && !v.rebuild?.run?.active && !waitingRelease) {
           const submit = button(`${submission ? "Resubmit" : "Submit"} ${tag} for review`, null, () => actions.makePublic(repository, tag), "submit-build");
           submit.disabled = !fresh();
           fact("Public testing", [submit]);
@@ -369,16 +371,16 @@ function renderDetail() {
 
   const deployment = v?.deployment;
   $("d-deployment").hidden = !deployment;
-  const waits = deployment && [actions.awaitingDeployment(v, "staging"), actions.awaitingDeployment(v, "production")];
+  const waits = deployment && [actions.waiting("staging", v), actions.waiting("production", v)];
   show($("d-deployment"), [repository, deployment, v?.head.sha, v?.htmlUrl, waits, fresh()], () => {
     if (!deployment) return [];
     const { facts, fact } = factList();
     const list = el("ul", undefined, "pick-list flush");
     for (const environment of /** @type {Environment[]} */ (["staging", "production"])) {
       const { workflow, deployedSha, latestRun, badge: status } = deployment[environment];
-      const waiting = actions.awaitingDeployment(v, environment);
+      const waiting = actions.waiting(environment, v);
       const parts = /** @type {(Node | string)[]} */ ([deployedSha ? externalLink(`${v.htmlUrl}/commit/${deployedSha}`, deployedSha.slice(0, 7)) : "—"]);
-      parts.push(waiting ? el("span", `Waiting for GitHub to start ${waiting.slice(0, 7)}…`, "muted") : badge(status));
+      parts.push(waiting ? el("span", waitMessage(waiting), "muted") : badge(status));
       const sha = environment === "staging" ? v.head.sha : deployment.staging.deployedSha;
       if (environment === "staging" ? workflow && !actions.deploymentActive(v, environment) : deployment.canPromote && !waiting) {
         const start = environment === "staging" ? button("Deploy staging", "rocket", () => actions.deploy(environment, sha), "quiet") : button(`Promote ${sha.slice(0, 7)}`, null, () => actions.deploy(environment, sha));
@@ -424,20 +426,19 @@ function renderDetail() {
 
   actions.syncForm();
 
-  show($("d-runs"), [repository, v?.runs, v?.latest, v?.attempt, actions.awaiting(v)], () => {
+  show($("d-runs"), [repository, v?.runs, v?.latest, v?.attempt, waitingRelease], () => {
     if (!v) return [...block("Runs").children, skeletonList("pick-list flush", 1)];
     // While the tag just cut is awaited, the release before it is not what was asked about. A tag-last version
     // running or failed comes before the latest release.
-    const waiting = actions.awaiting(v);
-    const attempt = waiting ? null : v.attempt;
-    const tag = waiting ? actions.awaitedTag : (attempt?.tag ?? v.latest?.tag);
+    const attempt = waitingRelease ? null : v.attempt;
+    const tag = waitingRelease ? waitingRelease.tag : (attempt?.tag ?? v.latest?.tag);
     if (!tag) return [];
     const all = el("a", "All runs");
     all.href = `/runs?${new URLSearchParams({ repository })}`;
-    const runs = attempt ? [attempt.run] : waiting ? [] : v.runs;
+    const runs = attempt ? [attempt.run] : waitingRelease ? [] : v.runs;
     const list = el("ul", undefined, "pick-list flush");
     list.append(...runs.map((/** @type {any} */ run) => runItem(run).li));
-    const note = waiting ? `Waiting for GitHub to start ${tag}'s runs…` : runs.length ? "" : `${tag} started no runs`;
+    const note = waitingRelease ? waitMessage(waitingRelease) : runs.length ? "" : `${tag} started no runs`;
     return [...block(attempt ? attempt.badge.label : `Runs for ${tag}`, all).children, note ? el("p", note, "muted small") : list];
   });
 }
@@ -450,8 +451,8 @@ function render() {
 /** Whether something in a release view is still on its way. @param {any} v */
 function moving(v) {
   if (!v) return false;
-  const releasing = v.rebuild?.run?.active || v.runs.some((/** @type {any} */ r) => r.active) || v.attempt?.state === "running" || actions.awaiting(v);
-  return Boolean(releasing || v.deployment?.promoteBlocked?.ci === "running" || promotion(v)?.run.active || actions.awaitingPromotion(v) || actions.deploymentActive(v, "staging") || actions.deploymentActive(v, "production"));
+  const releasing = v.rebuild?.run?.active || v.runs.some((/** @type {any} */ r) => r.active) || v.attempt?.state === "running";
+  return Boolean(releasing || actions.awaitingAny(v) || v.deployment?.promoteBlocked?.ci === "running" || promotion(v)?.run.active || v.deployment?.staging.latestRun?.active || v.deployment?.production.latestRun?.active);
 }
 
 /** Read one repository's release state and show it. @param {string} repository @param {boolean} [asked] As in `readAll`. */

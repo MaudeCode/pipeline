@@ -9,7 +9,7 @@ import { pageTitle, plural, sameName, when } from "./lib/format.js";
 import { dialogChrome, formDialog } from "./ui/dialog.js";
 import { $, agoEl, button, checkbox, copyField, el, relativeEl, show, showCount } from "./ui/elements.js";
 import { notify } from "./ui/notify.js";
-import { repositoryChoices, repositoryLink, repositoryPicker } from "./ui/repositories.js";
+import { installedRepositories, repositoryChoices, repositoryLink, repositoryPicker } from "./ui/repositories.js";
 
 /** The permissions a token holds per schedule: none, own or all. `create` is a checkbox of its own. */
 const SCOPED = { read: "Read", edit: "Edit", pause: "Pause and resume", trigger: "Trigger", delete: "Delete", attempts: "Resolve attempts" };
@@ -295,12 +295,9 @@ secretDialog.addEventListener("close", () => {
   $("copy-status").textContent = "";
 });
 // The repository list comes from GitHub, so it loads after the first paint.
-void api("GET", "/api/meta")
-  .then((meta) => {
-    if (meta.repositoriesError) return notify(meta.repositoriesError, true);
-    installed = meta.repositories;
-    renderTokens();
-    renderRepositories(new FormData(form).getAll("repositories").map(String));
-    syncRepositoryScope(form);
-  })
-  .catch((err) => notify(err.message, true));
+void installedRepositories((listed) => {
+  installed = listed;
+  renderTokens();
+  renderRepositories(new FormData(form).getAll("repositories").map(String));
+  syncRepositoryScope(form);
+}).catch((err) => notify(err.message, true));

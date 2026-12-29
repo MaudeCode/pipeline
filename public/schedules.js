@@ -5,7 +5,7 @@ import { listFilters } from "./ui/filters.js";
 import { splitPage } from "./ui/split.js";
 import { updateRows, pickItem, skeletonItems } from "./ui/list.js";
 import { api, readGroup, refresh, start } from "./lib/api.js";
-import { describeCron, pageTitle, sameName, when } from "./lib/format.js";
+import { describeCron, formatZoned, pageTitle, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList, hero } from "./ui/detail.js";
 import { $, badge, button, el, relativeEl, show, showCount, untilEl } from "./ui/elements.js";
 import { notify } from "./ui/notify.js";
@@ -188,14 +188,11 @@ function buildDetail(s) {
       const { next } = result;
       if (version !== previewRead || reloadDetail !== reload) return;
       validUntil = next.length ? Date.parse(next[0]) : Infinity;
-      show(upcomingList, next, () => {
-        const format = new Intl.DateTimeFormat(undefined, { timeZone: s.timezone, weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-        return next.map((/** @type {string} */ t) => {
-          const li = el("li");
-          li.append(el("span", format.format(new Date(t))), relativeEl(t, true));
-          return li;
-        });
-      });
+      show(upcomingList, next, () => next.map((/** @type {string} */ t) => {
+        const li = el("li");
+        li.append(el("span", formatZoned(t, s.timezone)), relativeEl(t, true));
+        return li;
+      }));
     } catch (err) {
       if (version !== previewRead || reloadDetail !== reload) return;
       validUntil = 0;

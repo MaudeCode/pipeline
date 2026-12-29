@@ -37,18 +37,18 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Searchable dropdown | `Combobox` | `ui/combobox.js` |
 | A list's filters: the button, its panel of fields, the chips, the URL | `listFilters` | `ui/filters.js` |
 | A panel opened below its button or above it near the bottom edge | `attachPopover`, `markFilter` | `ui/popover.js` |
-| Repositories as filter choices, the installed list, the organization and repository selects that pick one, a checkbox picker for several, a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositorySelects`, `repositoryPicker`, `repositoryLink` | `ui/repositories.js` |
+| Repositories as filter choices, cached and fresh installed repositories with `/api/meta` metadata, the organization and repository selects that pick one, a checkbox picker for several, a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositorySelects`, `repositoryPicker`, `repositoryLink` | `ui/repositories.js` |
 | Feature and verified inclusion links | `flagLink`, `releaseLink` | `ui/flags.js` |
 | Build notes previews, pending launches and editor | `readEdition`, `renderEdition` | `ui/edition.js` |
 | Schedule editor modal: organization/repository selects, workflow/ref/time zone pickers, repeat builder, cron preview and save | `scheduleEditor` | `ui/schedule-editor.js` |
-| Release cut-version form, post-action await timers, cut/public/deploy confirmations and add/patch dialogs | `releaseActions`, `publicTag`, `promotion` | `ui/release-actions.js` |
+| Release cut-version form, repository-scoped post-action waits, cut/public/deploy confirmations and add/patch dialogs | `releaseActions`, `releaseWaits`, `waitMessage`, `publicTag`, `promotion` | `ui/release-actions.js` |
 | One dispatch on a timeline | `dispatchItem` | `ui/timeline.js` |
 | API calls and selection-scoped read cancellation (re-exported by `lib/api.js`) | `api`, `readGroup` | `lib/http.js` |
 | What the page showed last visit, current-build server answers, safe first-paint fallback and fresher-copy comparison (re-exported by `lib/api.js`) | `recall`, `keep`, `recallAnswer`, `keepAnswer`, `newer`, `paintKept` | `lib/cache.js` |
 | Page start, SSE live reload (`refresh(undefined, true)` skips saved answers), confirmed revision writes with one retry using the same receipt, and adaptive GitHub polling (re-exported by `lib/api.js`) | `start`, `refresh`, `following`, `saveRevision` | `lib/live.js` |
-| Date and time, time of day, timeline day heading | `when`, `TIME`, `dayLabel` | `lib/format.js` |
+| Date and time, zoned date and time, time of day, timeline day heading | `when`, `formatZoned`, `TIME`, `dayLabel` | `lib/format.js` |
 | Relative time, short past and future times, elapsed time | `relative`, `ago`, `until`, `duration` | `lib/format.js` |
-| Repeat patterns and cron sentences | `CRON_SHAPES`, `describeCron` | `lib/format.js` |
+| Cron builder shape parsing and cron sentences | `parseCronShape`, `describeCron` | `lib/format.js` |
 | Compare names ignoring case, split repository names and group repositories by owner | `sameName`, `repositoryName`, `repositoryOwner`, `groupRepositories` | `lib/format.js` |
 | Link to a run in Pipeline, plural forms, browser tab title | `runHref`, `plural`, `pageTitle` | `lib/format.js` |
 
