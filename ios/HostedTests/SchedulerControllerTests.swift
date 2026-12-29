@@ -46,6 +46,11 @@ final class SchedulerControllerTests: XCTestCase {
         func overlay() -> UIContentUnavailableView? {
             controller.view.subviews.compactMap { $0 as? UIContentUnavailableView }.first
         }
+        controller.receiveRailMessage([
+            "generation": 0,
+            "tabs": [["path": "/", "name": "Schedules"], ["path": "/runs", "name": "Runs"]],
+            "actions": [], "tab": "/", "context": "schedules", "back": false, "modal": false
+        ])
         let login = try XCTUnwrap(HTTPURLResponse(url: runs, statusCode: 503, httpVersion: nil,
                                                   headerFields: ["X-Scheduler-Page": "login"]))
         let failure = try XCTUnwrap(HTTPURLResponse(url: runs, statusCode: 503, httpVersion: nil, headerFields: nil))
@@ -69,6 +74,52 @@ final class SchedulerControllerTests: XCTestCase {
         controller.retryUnavailable()
         XCTAssertNil(overlay())
         XCTAssertEqual(web.requests.count, 2)
+    }
+
+    func testSignedInHeaderAllowsUnlistedPageRestorationAndLoginClearsIt() throws {
+        let (controller, web, origin) = try fixture()
+        let connections = origin.appendingPathComponent("connections")
+        let signedIn = try XCTUnwrap(HTTPURLResponse(url: connections, statusCode: 200, httpVersion: nil,
+                                                     headerFields: ["X-Scheduler-Page": "connections"]))
+        XCTAssertEqual(controller.navigationPolicy(for: signedIn, isMainFrame: true), .allow)
+        web.currentURL = connections
+        controller.webView(web, didCommit: nil)
+        controller.receiveRailMessage([
+            "generation": 1,
+            "tabs": [["path": "/", "name": "Schedules"], ["path": "/tokens", "name": "Settings"]],
+            "actions": [], "tab": "/tokens", "context": "settings", "back": false, "modal": false
+        ])
+        controller.receiveRailMessage(["generation": 1, "position": ["url": "/connections?kind=kanvil", "scroll": 40]])
+        controller.webViewWebContentProcessDidTerminate(web)
+        XCTAssertEqual(web.requests.map { $0.url?.absoluteString }, [origin.absoluteString + "/connections?kind=kanvil"])
+
+        let login = try XCTUnwrap(HTTPURLResponse(url: origin, statusCode: 200, httpVersion: nil,
+                                                  headerFields: ["X-Scheduler-Page": "login"]))
+        XCTAssertEqual(controller.navigationPolicy(for: login, isMainFrame: true), .allow)
+        web.currentURL = origin
+        controller.webView(web, didCommit: nil)
+        let failure = try XCTUnwrap(HTTPURLResponse(url: connections, statusCode: 503, httpVersion: nil, headerFields: nil))
+        XCTAssertEqual(controller.navigationPolicy(for: failure, isMainFrame: true), .cancel)
+        controller.retryUnavailable()
+        XCTAssertEqual(web.requests.last?.url, origin)
+    }
+
+    func testControllerMatchesOriginWithNormalizedDefaultPorts() throws {
+        let (controller, _, origin) = try fixture()
+        let scheme = try XCTUnwrap(origin.scheme)
+        let host = try XCTUnwrap(origin.host)
+        let expectedPort = origin.port ?? (scheme == "https" ? 443 : 80)
+        XCTAssertTrue(controller.matchesOrigin(scheme: scheme, host: host, port: expectedPort))
+        if origin.port == nil {
+            XCTAssertTrue(controller.matchesOrigin(scheme: scheme, host: host, port: nil))
+            XCTAssertTrue(controller.matchesOrigin(scheme: scheme, host: host, port: 0))
+        } else {
+            XCTAssertFalse(controller.matchesOrigin(scheme: scheme, host: host, port: nil))
+            XCTAssertFalse(controller.matchesOrigin(scheme: scheme, host: host, port: 0))
+        }
+        XCTAssertFalse(controller.matchesOrigin(scheme: scheme, host: host, port: expectedPort + 1))
+        XCTAssertFalse(controller.matchesOrigin(scheme: scheme == "https" ? "http" : "https", host: host, port: expectedPort))
+        XCTAssertFalse(controller.matchesOrigin(scheme: scheme, host: "other.example", port: expectedPort))
     }
 
     func testCancelledSignInIsSilentButExchangeFailureOffersAnotherAttempt() throws {

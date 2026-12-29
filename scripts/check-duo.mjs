@@ -248,6 +248,18 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
     await page.locator("#flag-list a", { hasText: "mobile" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("state"), "internal");
     assert.equal(await page.locator("#flag-list a").count(), 1);
+    // Settings subpages are derived from PAGES via data-settings-root, including Connections.
+    await command("navigate", "/tokens");
+    await page.locator('.subnav a[href="/connections"]').click();
+    await page.waitForFunction(() => location.pathname === "/connections" && window.railState?.tab === "/tokens");
+    await command("navigate", "/runs");
+    await page.waitForFunction(() => location.pathname === "/runs");
+    await command("navigate", "/tokens");
+    await page.waitForFunction(() => location.pathname === "/connections" && window.railState?.tab === "/tokens");
+    // A login visit clears Duo sessionStorage keys through reveal.js reusing REVEAL_KEYS.
+    await page.evaluate(() => sessionStorage.setItem("scheduler.duo.related", "/runs"));
+    await page.goto(origin + "/login");
+    await page.waitForFunction(() => sessionStorage.getItem("scheduler.duo.tabs") === null && sessionStorage.getItem("scheduler.duo.related") === null);
     // The shipped 1.8 rail and an unrecognized wrapper both retain reachable web filters.
     for (const version of [1, 0]) {
       const fallback = await context.newPage();

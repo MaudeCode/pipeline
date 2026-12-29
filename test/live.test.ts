@@ -327,17 +327,18 @@ test("every page has the same sidebar, marking itself or its section as the curr
   h = await harness();
   const sidebar = async (path: string) => (await h.call("GET", path)).text.match(/<aside.*?<\/aside>/s)?.[0] ?? "";
   // Every link names itself, since narrow widths hide the visible label.
-  const link = (path: string, label: string, current = false) => `<a href="${path}" aria-label="${label}" title="${label}"${current ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-`;
+  const link = (path: string, label: string, current = false) =>
+    new RegExp(`<a href="${path}" aria-label="${label}" title="${label}" data-symbol="[^"]+"(?: data-settings-root="[^"]+")?${current ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-`);
   const schedules = await sidebar("/");
-  expect(schedules).toContain(link("/", "Schedules", true));
-  expect(schedules).toContain(link("/history", "History"));
-  // Tokens and the webhook are one entry, Settings, current on both.
-  expect(schedules).toContain(link("/tokens", "Settings"));
+  expect(schedules).toMatch(link("/", "Schedules", true));
+  expect(schedules).toMatch(link("/history", "History"));
+  // Tokens, webhook, and connections are one entry, Settings, current on all of them.
+  expect(schedules).toMatch(link("/tokens", "Settings"));
   expect(schedules).not.toContain('href="/webhook"');
   expect(schedules).toContain('action="/logout"');
-  for (const [path, current, label] of [["/history", "/history", "History"], ["/runs", "/runs", "Runs"], ["/releases", "/releases", "Releases"], ["/feature-flags", "/feature-flags", "Feature Flags"], ["/tokens", "/tokens", "Settings"], ["/webhook", "/tokens", "Settings"]]) {
+  for (const [path, current, label] of [["/history", "/history", "History"], ["/runs", "/runs", "Runs"], ["/releases", "/releases", "Releases"], ["/feature-flags", "/feature-flags", "Feature Flags"], ["/tokens", "/tokens", "Settings"], ["/webhook", "/tokens", "Settings"], ["/connections", "/tokens", "Settings"]]) {
     const page = await sidebar(path!);
-    expect(page).toContain(link(current!, label!, true));
+    expect(page).toMatch(link(current!, label!, true));
     expect(page.replace(' aria-current="page"', "")).toBe(schedules.replace(' aria-current="page"', ""));
   }
   // Each settings page has tabs for all of them, marking itself, and after them the way to sign out, which a tab bar has no room for.
