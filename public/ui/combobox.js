@@ -28,6 +28,17 @@ export class Combobox {
     this.shown = [];
     this.strict = true;
     this.active = -1;
+    this.committed = "";
+    this.list.popover = "manual";
+    /** @param {Event} e */
+    this._reposition = (e) => {
+      if (e.target !== this.list) this.position();
+    };
+    const dialog = this.input.closest("dialog");
+    dialog?.addEventListener("close", () => this.close());
+    dialog?.addEventListener("transitionend", (e) => {
+      if (e.target === dialog && !this.list.hidden) this.position();
+    });
     this.input.addEventListener("focus", () => this.open(""));
     this.input.addEventListener("click", () => this.open(""));
     this.input.addEventListener("input", () => {
@@ -50,6 +61,7 @@ export class Combobox {
 
   set value(value) {
     this.hidden.value = value;
+    this.committed = value;
     this.input.value = this.options.find((o) => o.value === value)?.label ?? value;
   }
 
@@ -59,6 +71,7 @@ export class Combobox {
     this.strict = strict;
     this.input.disabled = false;
     this.input.placeholder = strict ? `Search ${this.list.getAttribute("aria-label")?.toLowerCase()}` : "";
+    if (document.activeElement === this.input && options.length) this.open(this.input.value);
   }
 
   /** Empty and disabled, with `text` as the placeholder. @param {string} text */
@@ -66,6 +79,7 @@ export class Combobox {
     this.close();
     this.options = [];
     this.hidden.value = "";
+    this.committed = "";
     this.input.value = "";
     this.input.placeholder = text;
     this.input.disabled = true;
@@ -73,26 +87,67 @@ export class Combobox {
 
   /** @param {string} query */
   open(query) {
+    const wasClosed = this.list.hidden;
     const q = query.trim().toLowerCase();
     // A query equal to the current label shows everything, so reopening is not pre-filtered.
     const current = this.options.find((o) => o.value === this.hidden.value)?.label.toLowerCase();
     this.shown = !q || q === current ? this.options : this.options.filter((o) => `${o.label} ${o.value}`.toLowerCase().includes(q));
     if (!this.options.length) return this.close();
-    this.active = Math.max(0, this.shown.findIndex((o) => o.value === this.hidden.value));
+    this.active = this.strict && this.shown.length ? Math.max(0, this.shown.findIndex((o) => o.value === this.hidden.value)) : -1;
     this.render();
     this.list.hidden = false;
+    if (!this.list.matches(":popover-open")) this.list.showPopover();
+    this.position();
+    this.highlight(-1, this.active);
     this.input.setAttribute("aria-expanded", "true");
+    if (wasClosed) {
+      window.addEventListener("resize", this._reposition);
+      window.addEventListener("scroll", this._reposition, true);
+    }
   }
 
   close() {
+    if (!this.list.hidden) {
+      window.removeEventListener("resize", this._reposition);
+      window.removeEventListener("scroll", this._reposition, true);
+    }
     this.list.hidden = true;
+    if (this.list.matches(":popover-open")) this.list.hidePopover();
     this.input.setAttribute("aria-expanded", "false");
     this.input.removeAttribute("aria-activedescendant");
   }
 
+  /** Anchor the top-layer listbox to the input, flipping above when space below is tighter than above. */
+  position() {
+    if (this.list.hidden) return;
+    const rect = this.input.getBoundingClientRect();
+    const gap = 4;
+    const edge = 8;
+    const maxCap = 240;
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - gap - edge);
+    const spaceAbove = Math.max(0, rect.top - gap - edge);
+    const flipUp = spaceBelow < Math.min(maxCap, this.list.scrollHeight + 2) && spaceAbove > spaceBelow;
+    const available = flipUp ? spaceAbove : spaceBelow;
+    const maxHeight = Math.max(48, Math.min(maxCap, Math.floor(available)));
+    const width = Math.min(Math.round(rect.width), window.innerWidth - 2 * edge);
+    const left = Math.min(Math.max(Math.round(rect.left), edge), Math.max(edge, window.innerWidth - width - edge));
+    this.list.style.width = `${width}px`;
+    this.list.style.left = `${left}px`;
+    this.list.style.maxHeight = `${maxHeight}px`;
+    if (flipUp) {
+      this.list.style.top = "auto";
+      this.list.style.bottom = `${Math.round(window.innerHeight - rect.top + gap)}px`;
+    } else {
+      this.list.style.bottom = "auto";
+      this.list.style.top = `${Math.round(rect.bottom + gap)}px`;
+    }
+  }
+
   render() {
     if (!this.shown.length) {
-      this.list.replaceChildren(el("li", "No matches", "none"));
+      const none = el("li", "No matches", "none");
+      none.setAttribute("role", "presentation");
+      this.list.replaceChildren(none);
       this.input.removeAttribute("aria-activedescendant");
       return;
     }
@@ -108,7 +163,6 @@ export class Combobox {
         return li;
       }),
     );
-    this.highlight(-1, this.active);
   }
 
   /** Move the active highlight in O(1) without rebuilding option nodes. @param {number} prev @param {number} next */
@@ -133,19 +187,29 @@ export class Combobox {
       if (!isOpen) return this.open("");
       if (!this.shown.length) return;
       const prev = this.active;
-      const step = e.key === "ArrowDown" ? 1 : -1;
-      const next = Math.min(Math.max(prev + step, 0), this.shown.length - 1);
+      const next =
+        e.key === "ArrowDown"
+          ? prev < 0 ? 0 : Math.min(prev + 1, this.shown.length - 1)
+          : prev < 0 ? this.shown.length - 1 : Math.max(prev - 1, 0);
+      if (next === prev) return;
+      this.active = next;
+      this.highlight(prev, next);
+    } else if ((e.key === "Home" || e.key === "End") && isOpen && this.shown.length) {
+      e.preventDefault();
+      const prev = this.active;
+      const next = e.key === "Home" ? 0 : this.shown.length - 1;
       if (next === prev) return;
       this.active = next;
       this.highlight(prev, next);
     } else if (e.key === "Enter" && isOpen) {
       e.preventDefault();
-      if (this.shown[this.active]) this.choose(this.shown[this.active]);
+      if (this.active >= 0 && this.shown[this.active]) this.choose(this.shown[this.active]);
+      else if (!this.strict) this.commit();
     } else if (e.key === "Escape" && isOpen) {
-      // Close the list without closing the dialog around it.
+      // Close the list and revert without committing or closing the dialog around it.
       e.preventDefault();
       e.stopPropagation();
-      this.commit();
+      this.cancel();
     }
   }
 
@@ -158,10 +222,19 @@ export class Combobox {
     if (changed) this.onChange?.(option.value);
   }
 
+  /** Close the listbox and revert to the previously committed value. */
+  cancel() {
+    this.value = this.committed;
+    this.close();
+  }
+
   /** Leave the field showing a valid choice: an exact typed match is taken, anything else reverts. */
   commit() {
     this.close();
-    if (!this.strict) return;
+    if (!this.strict) {
+      this.committed = this.hidden.value;
+      return;
+    }
     const typed = this.input.value.trim().toLowerCase();
     // Text matching the current choice keeps it, so another option with the same label (two workflows
     // both named "Deploy") cannot take its place on blur or save.

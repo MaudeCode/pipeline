@@ -41,17 +41,34 @@ let rememberedWidth = null;
  */
 function resizable(split) {
   const list = /** @type {HTMLElement} */ (split.querySelector(".list-pane"));
+  if (!list.id) list.id = "list-pane";
   const grip = document.createElement("div");
   grip.className = "grip";
+  grip.tabIndex = 0;
   grip.setAttribute("role", "separator");
   grip.setAttribute("aria-orientation", "vertical");
   grip.setAttribute("aria-label", "Resize the list");
-  grip.title = "Drag to resize, double tap to reset";
+  grip.setAttribute("aria-controls", list.id);
+  grip.title = "Drag or use arrow keys to resize, double tap or Enter to reset";
   list.after(grip);
+  /** @param {number} [containerWidth] */
+  const maxWidth = (containerWidth = split.clientWidth) => Math.max(LIST_MIN, Math.round(containerWidth - DETAIL_MIN));
+  const defaultWidth = () => Math.round(list.getBoundingClientRect().width) || Number.parseInt(getComputedStyle(split).getPropertyValue("--list"), 10) || 300;
   /** @param {number | null} width @param {number} [containerWidth] */
   const set = (width, containerWidth = split.clientWidth) => {
-    if (width === null) split.style.removeProperty("--list");
-    else split.style.setProperty("--list", `${Math.round(Math.min(Math.max(width, LIST_MIN), Math.max(LIST_MIN, containerWidth - DETAIL_MIN)))}px`);
+    const max = maxWidth(containerWidth);
+    /** @type {number} */
+    let current;
+    if (width === null) {
+      split.style.removeProperty("--list");
+      current = Math.min(Math.max(defaultWidth(), LIST_MIN), max);
+    } else {
+      current = Math.round(Math.min(Math.max(width, LIST_MIN), max));
+      split.style.setProperty("--list", `${current}px`);
+    }
+    grip.setAttribute("aria-valuemin", String(LIST_MIN));
+    grip.setAttribute("aria-valuemax", String(max));
+    grip.setAttribute("aria-valuenow", String(current));
   };
   /** @param {number | null} width */
   const save = (width) => {
@@ -62,7 +79,33 @@ function resizable(split) {
   rememberedWidth = typeof recalled === "number" && Number.isFinite(recalled) ? recalled : null;
   set(rememberedWidth);
   // A width chosen on a wide window still leaves the detail its room on a narrower one.
-  addEventListener("resize", () => rememberedWidth !== null && set(rememberedWidth));
+  addEventListener("resize", () => set(rememberedWidth));
+  document.body.addEventListener("transitionend", (e) => {
+    if (e.target === document.body && e.propertyName === "grid-template-columns") set(rememberedWidth);
+  });
+  grip.addEventListener("keydown", (e) => {
+    const containerWidth = split.clientWidth;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const step = e.shiftKey ? 60 : 20;
+      const next = Math.round(Math.min(Math.max(list.getBoundingClientRect().width + (e.key === "ArrowRight" ? step : -step), LIST_MIN), maxWidth(containerWidth)));
+      set(next, containerWidth);
+      save(next);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      set(LIST_MIN, containerWidth);
+      save(LIST_MIN);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      const max = maxWidth(containerWidth);
+      set(max, containerWidth);
+      save(max);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      save(null);
+      set(null, containerWidth);
+    }
+  });
   grip.addEventListener("pointerdown", (down) => {
     down.preventDefault();
     grip.setPointerCapture(down.pointerId);
@@ -158,23 +201,47 @@ export function splitPage({ param, back, render, changed, params, up }) {
     if (selected === null && state?.railList) listUrls.set(state.railList, url.href);
   }
 
-  /** A newly chosen item starts at its top; beside the list the detail pane scrolls on its own, and it is the same element from one item to the next. */
-  const toTop = () => $("split").querySelector(".detail-pane")?.scrollTo(0, 0);
+  const split = $("split");
+  const pane = /** @type {HTMLElement} */ (split.querySelector(".list-pane"));
+  const detail = /** @type {HTMLElement} */ (split.querySelector(".detail-pane"));
 
-  const pane = /** @type {HTMLElement} */ ($("split").querySelector(".list-pane"));
+  /** A newly chosen item starts at its top; beside the list the detail pane scrolls on its own, and it is the same element from one item to the next. */
+  const toTop = () => detail.scrollTo(0, 0);
+
+  /** Focus a pane's heading when single-pane navigation moves into it, so focus never drops to `document.body`. @param {HTMLElement} container */
+  function focusHeading(container) {
+    const heading = /** @type {HTMLElement | null} */ (container.querySelector(".detail-title h2, .page-head h2, h2"));
+    if (!heading || !heading.checkVisibility()) return;
+    if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
+
   /** The activated row and its position before a narrow detail covered the list.
    * @type {{href: string, offset: number, scroll: number} | null} */
   let anchor = null;
+  /** Which pane should receive focus after the next single-pane draw. @type {"detail" | "list" | null} */
+  let pendingFocus = null;
   function restoreList() {
-    if (!anchor || !pane.checkVisibility()) return;
-    const row = Array.from(pane.querySelectorAll("a")).find(a => a.href === anchor?.href);
+    if (!anchor || !pane.checkVisibility()) return null;
+    const row = Array.from(pane.querySelectorAll("a")).find(a => a.href === anchor?.href) ?? null;
     pane.scrollTop = row ? pane.scrollTop + row.getBoundingClientRect().top - pane.getBoundingClientRect().top - anchor.offset : anchor.scroll;
     anchor = null;
+    return row;
   }
   function draw() {
-    $("split").classList.toggle("has-selection", selected !== null);
+    split.classList.toggle("has-selection", selected !== null);
     render();
-    if (selected === null) restoreList();
+    const focusTarget = pendingFocus;
+    pendingFocus = null;
+    if (selected === null) {
+      const row = restoreList();
+      if (focusTarget === "list" && !wide()) {
+        if (row && row.checkVisibility()) row.focus({ preventScroll: true });
+        else focusHeading(pane);
+      }
+    } else if (focusTarget === "detail" && !wide()) {
+      focusHeading(detail);
+    }
   }
 
   /** @param {string | number | null} id @param {boolean} [push] @param {boolean} [animate] false when the list itself is changing under an open control, such as its filter */
@@ -189,6 +256,10 @@ export function splitPage({ param, back, render, changed, params, up }) {
       listUrls.set(from, location.href);
     }
     selected = id === null ? null : String(id);
+    if (!wide()) {
+      if (before === null && selected !== null) pendingFocus = "detail";
+      else if (before !== null && selected === null) pendingFocus = "list";
+    }
     if (selected !== before) toTop();
     changed?.(selected, false);
     syncUrl(push, railFrom);
@@ -203,7 +274,7 @@ export function splitPage({ param, back, render, changed, params, up }) {
     canPop: () => Boolean(history.state?.railDetail && history.state?.railFrom && listUrls.get(history.state.railFrom) === listUrl()),
     choose,
   };
-  resizable($("split"));
+  resizable(split);
 
   /** The items the page last settled against, in list order. @type {(string | number)[]} */
   let listed = [];
@@ -221,6 +292,10 @@ export function splitPage({ param, back, render, changed, params, up }) {
   window.addEventListener("popstate", () => {
     const before = selected;
     selected = new URLSearchParams(location.search).get(param);
+    if (!wide()) {
+      if (before === null && selected !== null) pendingFocus = "detail";
+      else if (before !== null && selected === null) pendingFocus = "list";
+    }
     if (selected !== before) toTop();
     changed?.(selected, true);
     draw();
