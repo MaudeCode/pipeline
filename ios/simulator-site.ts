@@ -6,14 +6,20 @@ const idp = await FakeOidc.start();
 idp.autoApproveAs = { sub: "simulator", name: "Duo operator", groups: ["operators"] };
 const testing = Bun.argv.includes("--test");
 let unavailable = false;
-const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT ?? 0), async fetch(req) {
+// As in src/main.ts. Bun's default closes a connection idle for 10 s, and a POST sent on it as it closes is lost.
+const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT ?? 0), idleTimeout: 120, async fetch(req) {
   const path = new URL(req.url).pathname;
   if (testing && req.method === "POST" && path.startsWith("/fixture/")) {
     // Each XCTest starts with its own schedules and sign-in session, regardless of execution order.
     if (path === "/fixture/retry" || path === "/fixture/background") {
+      const asked = performance.now();
       site = site.then(async previous => {
+        const began = performance.now();
         await previous.cleanup();
-        return makeSite();
+        const cleaned = performance.now();
+        const next = await makeSite();
+        console.log(`Fixture reset: waited ${Math.round(began - asked)} ms, cleanup ${Math.round(cleaned - began)} ms, new site ${Math.round(performance.now() - cleaned)} ms`);
+        return next;
       });
       unavailable = path === "/fixture/retry";
       await site;
@@ -23,6 +29,9 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT 
     } else if (path === "/fixture/signed-in") {
       return new Response(null, { status: (await site).servedSchedules ? 204 : 202 });
     } else {
+      // iOS reports the app in the background seconds before WebKit hides the page on a busy Mac. A page that never
+      // hid keeps its event stream and has nothing to read again, so the rename waits for that stream to close.
+      if (path === "/fixture/resume" && (await site).streams !== 0) return new Response(null, { status: 202 });
       // The next read must see the new name on the same schedule.
       const change = path === "/fixture/pull" ? ["Site link check", "Updated link check"]
         : path === "/fixture/resume" ? ["API nightly", "Resumed nightly"] : null;
@@ -36,9 +45,16 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT 
   if (unavailable && path === "/") return new Response("Unavailable", { status: 503 });
   const current = await site;
   const response = await current.app.fetch(req);
+  if (testing && path === "/api/events" && response.status === 200) {
+    current.streams = (current.streams ?? 0) + 1;
+    req.signal.addEventListener("abort", () => current.streams!--);
+  }
   // Keep the signal with this fixture, even if a previous launch finishes a request after reset.
   if (testing && req.method === "GET" && path === "/" && response.status === 200 &&
-      response.headers.get("X-Scheduler-Page") === "schedules") current.servedSchedules = true;
+      response.headers.get("X-Scheduler-Page") === "schedules" && !current.servedSchedules) {
+    current.servedSchedules = true;
+    console.log("Fixture sign-in: served the signed-in page");
+  }
   return response;
 } });
 const origin = `http://localhost:${server.port}`;
@@ -48,7 +64,8 @@ async function makeSite() {
     PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "operators",
   } });
   world.fake.latencyMs = 250;
-  return { ...world, servedSchedules: false };
+  // Event streams the page holds open, undefined until it opens the first.
+  return { ...world, servedSchedules: false, streams: undefined as number | undefined };
 }
 // Requests arriving during startup or a fixture reset wait for the new database.
 let site = makeSite();

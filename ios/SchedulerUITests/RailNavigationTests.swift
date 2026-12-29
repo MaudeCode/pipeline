@@ -33,7 +33,8 @@ final class RailNavigationTests: XCTestCase {
         request.httpMethod = "POST"
         let (_, response) = try await URLSession.shared.data(for: request)
         let status = try XCTUnwrap(response as? HTTPURLResponse).statusCode
-        if action == "signed-in" && status == 202 { return false }
+        // The site has not seen what this action waits for yet.
+        if ["signed-in", "resume"].contains(action) && status == 202 { return false }
         XCTAssertEqual(status, 204, "Fixture \(action)")
         return status == 204
     }
@@ -88,7 +89,7 @@ final class RailNavigationTests: XCTestCase {
             let state = app.state
             return state == .runningBackground || state == .runningBackgroundSuspended
         }
-        try await fixture("resume")
+        try await waitFor("the page to close its event stream") { try await self.fixture("resume") }
         app.activate()
         try await waitFor("refreshed schedule detail") { app.webViews.staticTexts["Resumed nightly"].exists }
         XCTAssertTrue(app.buttons["Schedules"].isSelected)

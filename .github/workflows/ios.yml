@@ -115,4 +115,9 @@ jobs:
             [.runtimes[] | select(.isAvailable and any(.supportedDeviceTypes[]?; .identifier == $type))] | last.identifier')
           device=$(xcrun simctl create "Pipeline CI $GITHUB_RUN_ID" "$device_type" "$runtime")
           trap 'xcrun simctl delete "$device"' EXIT
+          # A first boot with every service on keeps this 3-core Mac saturated through the tests, which then time out.
+          # launchd reads these overrides as the simulator boots. Sign-in and WebKit need the services left on.
+          overrides="/private/var/tmp/com.apple.CoreSimulator.SimDevice.$device"
+          mkdir -p -m 700 "$overrides"
+          cp ios/ci-services-off.plist "$overrides/disabled.plist"
           SCHEDULER_TEST_DEVICE="$device" bun ios/simulator-site.ts --test
