@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { groupRepositories } from "../public/lib/format.js";
-import { installedRepositories } from "../public/ui/repositories.js";
+import { installedRepositories, repositorySelects } from "../public/ui/repositories.js";
 import { browserGlobals } from "./browser-globals";
 import { harness } from "./harness";
 
@@ -63,6 +63,50 @@ test("installedRepositories delivers cached then fresh repositories, passes meta
   } finally {
     fetch.mockRestore();
   }
+});
+
+test("repositorySelects preserves a user-picked repository across refreshes and notifies when it disappears", () => {
+  class FakeOption {
+    disabled = false;
+    constructor(public text: string, public value: string) {}
+  }
+  class FakeSelect extends EventTarget {
+    options: FakeOption[] = [];
+    value = "";
+    disabled = false;
+    replaceChildren(...children: FakeOption[]) {
+      this.options = children;
+    }
+  }
+  using _browser = browserGlobals(new EventTarget(), { Option: FakeOption });
+  const org = new FakeSelect();
+  const repo = new FakeSelect();
+  let changes = 0;
+  const selects = repositorySelects(org as unknown as HTMLSelectElement, repo as unknown as HTMLSelectElement, () => { changes++; });
+
+  // Cached list loads while editing an existing schedule, then the user switches to another repository.
+  selects.choose("org-a/one");
+  selects.list(["org-a/one", "org-b/two"]);
+  expect(org.value).toBe("org-a");
+  expect(repo.value).toBe("org-a/one");
+
+  org.value = "org-b";
+  org.dispatchEvent(new Event("change"));
+  repo.value = "org-b/two";
+  repo.dispatchEvent(new Event("change"));
+  expect(changes).toBe(2);
+
+  // Fresh list adds another repository while keeping the picked one: active selection stays intact, no extra onChange.
+  selects.list(["org-a/one", "org-b/two", "org-c/three"]);
+  expect(org.value).toBe("org-b");
+  expect(repo.value).toBe("org-b/two");
+  expect(changes).toBe(2);
+
+  // Fresh list drops the picked repository: repository clears and onChange fires so dependent pickers reload.
+  selects.list(["org-a/one", "org-b/other"]);
+  expect(org.value).toBe("org-b");
+  expect(repo.value).toBe("");
+  expect(changes).toBe(3);
 });
 
 test("the schedule editor submits repository only: the organization picker has no name", async () => {

@@ -45,6 +45,7 @@ export function repositorySelects(org, repository, onChange = () => {}) {
   /** Null until the repositories are known, when nothing can be called missing. @type {ReturnType<typeof groupRepositories> | null} */
   let groups = null;
   let stored = "";
+  let picked = false;
 
   /** `name` as GitHub currently spells it, if listed. @param {string} name @param {string[]} listed */
   const listedAs = (name, listed) => listed.find((l) => sameName(l, name)) ?? name;
@@ -57,37 +58,53 @@ export function repositorySelects(org, repository, onChange = () => {}) {
     select.value = value;
   };
 
-  /** @param {string} owner @param {string} chosen */
-  const showRepositories = (owner, chosen) => {
+  /** @param {string} owner @param {string} chosen @param {boolean} [matchOnly] */
+  const showRepositories = (owner, chosen, matchOnly = false) => {
     const listed = groups?.find((g) => g.owner === owner)?.repositories ?? [];
     const kept = stored && sameName(repositoryOwner(stored), owner) ? listedAs(stored, listed) : "";
-    fill(repository, owner ? "Choose a repository" : "Choose an organization first", keepCurrent(listed.map((r) => ({ value: r, label: repositoryName(r) })), kept, repositoryName(kept)), chosen && listedAs(chosen, listed));
+    const options = keepCurrent(listed.map((r) => ({ value: r, label: repositoryName(r) })), kept, repositoryName(kept));
+    const value = chosen ? (matchOnly ? (options.find((o) => sameName(o.value, chosen))?.value ?? "") : listedAs(chosen, listed)) : "";
+    fill(repository, owner ? "Choose a repository" : "Choose an organization first", options, value);
     repository.disabled = !owner;
   };
 
-  const showStored = () => {
+  /** @param {string} [currentOrg] @param {string} [currentRepo] */
+  const render = (currentOrg, currentRepo) => {
     const owners = (groups ?? []).map((g) => g.owner);
     const kept = stored && listedAs(repositoryOwner(stored), owners);
-    const owner = kept || (owners.length === 1 ? String(owners[0]) : "");
-    fill(org, "Choose an organization", keepCurrent(owners.map((o) => ({ value: o, label: o })), kept), owner);
-    showRepositories(owner, stored);
+    const options = keepCurrent(owners.map((o) => ({ value: o, label: o })), kept);
+    const owner = currentOrg !== undefined
+      ? (options.find((o) => sameName(o.value, currentOrg))?.value ?? "")
+      : (kept || (owners.length === 1 ? String(owners[0]) : ""));
+    fill(org, "Choose an organization", options, owner);
+    showRepositories(owner, currentRepo ?? stored, currentRepo !== undefined);
   };
 
   org.addEventListener("change", () => {
+    picked = true;
     showRepositories(org.value, "");
     onChange();
   });
-  repository.addEventListener("change", onChange);
+  repository.addEventListener("change", () => {
+    picked = true;
+    onChange();
+  });
 
   return {
     /** @param {string[]} repositories */
     list(repositories) {
+      const previousOrg = org.value;
+      const previousRepo = repository.value;
       groups = groupRepositories(repositories);
-      showStored();
+      if (picked) {
+        render(previousOrg, previousRepo);
+        if (!sameName(previousRepo, repository.value)) onChange();
+      } else render();
     },
     choose(name = "") {
       stored = name;
-      showStored();
+      picked = false;
+      render();
     },
   };
 }
