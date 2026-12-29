@@ -14,18 +14,18 @@
     <div class="field">
       <label for="f-issuerId">Issuer ID</label>
       <input id="f-issuerId" name="issuerId" class="mono" autocomplete="off" spellcheck="false" autofocus data-1p-ignore />
-      <p class="field-error" id="e-issuerId"></p>
+      <p class="field-error" role="alert" id="e-issuerId"></p>
     </div>
     <div class="field">
       <label for="f-keyId">Key ID</label>
       <input id="f-keyId" name="keyId" class="mono" autocomplete="off" spellcheck="false" data-1p-ignore />
-      <p class="field-error" id="e-keyId"></p>
+      <p class="field-error" role="alert" id="e-keyId"></p>
     </div>
     <div class="field">
       <label for="f-privateKey">Private key</label>
       <textarea id="f-privateKey" name="privateKey" class="mono" rows="4" autocomplete="off" spellcheck="false" placeholder="-----BEGIN PRIVATE KEY-----" data-1p-ignore></textarea>
       <p class="field-hint">A team key's .p8 file.</p>
-      <p class="field-error" id="e-privateKey"></p>
+      <p class="field-error" role="alert" id="e-privateKey"></p>
     </div>
   </form>
 </dialog>
@@ -35,13 +35,13 @@
     <div class="field">
       <label for="f-url">Address</label>
       <input id="f-url" name="url" type="url" inputmode="url" autocomplete="off" placeholder="https://" autofocus data-1p-ignore />
-      <p class="field-error" id="e-url"></p>
+      <p class="field-error" role="alert" id="e-url"></p>
     </div>
     <div class="field">
       <label for="f-token">Token</label>
       <input id="f-token" name="token" type="password" class="mono" autocomplete="off" data-1p-ignore />
       <p class="field-hint">Needs the read and write scopes.</p>
-      <p class="field-error" id="e-token"></p>
+      <p class="field-error" role="alert" id="e-token"></p>
     </div>
   </form>
 </dialog>

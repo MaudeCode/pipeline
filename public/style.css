@@ -276,7 +276,7 @@ main.split { display: grid; grid-template-columns: var(--list) minmax(0, 1fr); g
 .pick-list .trail { grid-column: 3; grid-row: 2; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-sm); color: var(--fg-faint); text-align: right; }
 .list-pane .empty { padding: var(--space-6) var(--space-4); }
 /* A panel opened under its button (`attachPopover`), such as a list's filters. */
-.popover-panel { max-height: calc(100dvh - 16px); overflow-y: auto; position: fixed; inset: auto; margin: 0; width: min(300px, calc(100vw - 16px)); padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-raised); color: var(--fg); box-shadow: var(--shadow-pop); }
+.popover-panel { max-height: var(--pop-max, calc(100dvh - 16px)); overflow-y: auto; position: fixed; inset: auto; margin: 0; width: min(300px, calc(100vw - 16px)); padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-raised); color: var(--fg); box-shadow: var(--shadow-pop); }
 .popover-panel .field:first-child { margin-top: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .popover-panel:popover-open { transition: opacity 120ms, scale 120ms; transform-origin: top right; @starting-style { opacity: 0; scale: 0.97; } }
@@ -705,7 +705,6 @@ body.login-page { display: block; overflow-y: auto; }
 :root[data-duo] .side, :root[data-duo] [data-rail-tool], :root[data-duo] .back:not(.up) { display: none; }
 :root[data-duo] .subnav-session { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; }
 :root[data-duo] .filter-close { display: flex; margin-left: auto; }
-:root[data-duo] .popover-panel { max-height: calc(100dvh - 16px); overflow-y: auto; }
 :root[data-duo] :is(#status, #live-status) { bottom: var(--space-3); }
 
 /* UIKit's own back button is there only while one pane shows. */

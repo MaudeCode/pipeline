@@ -34,7 +34,7 @@
             <label><input type="radio" name="bump" value="custom" data-1p-ignore /><span>Custom</span><input id="f-tag" class="mono" placeholder="v1.2.3-rc.1" aria-label="Version tag" autocomplete="off" spellcheck="false" autocapitalize="off" data-1p-ignore /></label>
           </fieldset>
           <p class="muted small" id="h-suggested"></p>
-          <p class="field-error" id="e-tag"></p>
+          <p class="field-error" id="e-tag" role="alert"></p>
           <div class="cut-actions">
             <button type="submit" class="primary" id="cut-button" disabled><svg aria-hidden="true"><use href="/icons.svg#tag"></use></svg><span>Cut release</span></button>
             <span class="muted small" id="h-cut"></span>
@@ -56,7 +56,7 @@
 <dialog id="adder" data-title="Add repositories" data-submit="Add">
   <form novalidate>
       <div id="adder-list" class="repository-list"></div>
-      <p class="field-error" id="e-repository"></p>
+      <p class="field-error" id="e-repository" role="alert"></p>
   </form>
 </dialog>
 
@@ -65,9 +65,9 @@
     <p class="muted small">When the latest release is this many days old, the next patch is cut from the head of the default branch, even with no new commits. Leave it empty to turn it off.</p>
     <div class="limit-field">
       <label for="f-patch-days">Days without a release</label>
-      <input id="f-patch-days" name="patchAfterDays" type="number" min="1" max="3650" step="1" inputmode="numeric" placeholder="Off" autocomplete="off" data-1p-ignore />
+      <input id="f-patch-days" name="patchAfterDays" type="number" min="1" max="3650" step="1" inputmode="numeric" placeholder="Off" autocomplete="off" autofocus data-1p-ignore />
     </div>
-    <p class="field-error" id="e-patchAfterDays"></p>
+    <p class="field-error" id="e-patchAfterDays" role="alert"></p>
   </form>
 </dialog>
 

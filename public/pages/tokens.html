@@ -21,7 +21,7 @@
       <div class="field">
         <label for="f-name">Name</label>
         <input id="f-name" name="name" required maxlength="100" autocomplete="off" autofocus data-1p-ignore />
-        <p class="field-error" id="e-name"></p>
+        <p class="field-error" role="alert" id="e-name"></p>
       </div>
 
       <div class="form-columns token-access">
@@ -32,7 +32,7 @@
             <tbody></tbody>
           </table>
           <p class="field-hint">Own: the schedules this token created. It can only act on schedules it can read.</p>
-          <p class="field-error" id="e-permissions"></p>
+          <p class="field-error" role="alert" id="e-permissions"></p>
         </fieldset>
         <div>
           <fieldset>
@@ -42,7 +42,7 @@
           <fieldset>
             <legend>Limits</legend>
             <div id="limits"></div>
-            <p class="field-error" id="e-limits"></p>
+            <p class="field-error" role="alert" id="e-limits"></p>
           </fieldset>
         </div>
       </div>
@@ -54,7 +54,7 @@
           <label class="check"><input type="radio" name="scope" value="selected" data-1p-ignore /> <span id="scope-selected-label">Selected</span></label>
         </div>
         <div id="repository-list" class="repository-list" hidden></div>
-        <p class="field-error" id="e-repositories"></p>
+        <p class="field-error" role="alert" id="e-repositories"></p>
       </fieldset>
   </form>
 </dialog>

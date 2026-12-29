@@ -369,6 +369,9 @@ test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses c
       super();
       this.tagName = tag;
     }
+    get firstElementChild(): FakeNode | null {
+      return this.children[0] ?? null;
+    }
     setAttribute(name: string, value: string) {
       this.attrs.set(name, value);
     }
@@ -420,6 +423,7 @@ test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses c
   const fakeDocument = Object.assign(new EventTarget(), {
     body,
     createElement: (tag: string) => new FakeNode(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeNode(tag),
     getElementById: (id: string) => {
       const find = (root: FakeNode): FakeNode | null => {
         for (const child of root.children) {
@@ -476,6 +480,254 @@ test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses c
       expect(status?.popoverOpen).toBe(false);
       expect(status?.parentElement).toBe(body);
       expect(observers.at(-1)?.disconnected).toBe(true);
+
+      // #live-status mounts its empty role="status" node before populating text on a microtask.
+      const retry = async () => {};
+      notify("Reconnecting…", false, retry);
+      const live = fakeDocument.getElementById("live-status");
+      expect(live).not.toBeNull();
+      expect(live?.parentElement).toBe(body);
+      expect(live?.popoverOpen).toBe(true);
+      const label = live?.children[0];
+      expect(label?.getAttribute("role")).toBe("status");
+      expect(label?.textContent).toBe("");
+      await Promise.resolve();
+      expect(label?.textContent).toBe("Reconnecting…");
+
+      // Clearing before the next microtask prevents stale text from landing on a removed notice.
+      notify("", false, retry);
+      expect(fakeDocument.getElementById("live-status")).toBeNull();
+      notify("Live updates delayed", false, retry);
+      const second = fakeDocument.getElementById("live-status");
+      notify("", false, retry);
+      await Promise.resolve();
+      expect(second?.children[0]?.textContent).toBe("");
+    } finally {
+      notify("");
+      notify("", false, async () => {});
+    }
+  });
+});
+
+test("formDialog() links validation errors, focuses the first invalid control, clears aria-invalid, and notifies for unknown fields", async () => {
+  class FakeElement extends EventTarget {
+    tagName: string;
+    id = "";
+    name = "";
+    type = "";
+    className = "";
+    textContent = "";
+    title = "";
+    popover = "";
+    popoverOpen = false;
+    tabIndex = 0;
+    autofocus = false;
+    disabled = false;
+    dataset: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    parentElement: FakeElement | null = null;
+    children: FakeElement[] = [];
+    focused = false;
+    constructor(tag: string) {
+      super();
+      this.tagName = tag.toLowerCase();
+    }
+    get childNodes(): FakeElement[] {
+      return [...this.children];
+    }
+    get firstElementChild(): FakeElement | null {
+      return this.children[0] ?? null;
+    }
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, value);
+      if (name === "id") this.id = value;
+      if (name === "name") this.name = value;
+      if (name === "type") this.type = value;
+      if (name === "disabled") this.disabled = true;
+    }
+    getAttribute(name: string) {
+      return this.attrs.get(name) ?? null;
+    }
+    hasAttribute(name: string) {
+      return this.attrs.has(name) || (name === "autofocus" && this.autofocus) || (name === "disabled" && this.disabled);
+    }
+    removeAttribute(name: string) {
+      this.attrs.delete(name);
+      if (name === "disabled") this.disabled = false;
+    }
+    append(...nodes: FakeElement[]) {
+      for (const node of nodes) {
+        if (node.parentElement) node.parentElement.children = node.parentElement.children.filter((c) => c !== node);
+        if (node.popoverOpen) node.popoverOpen = false;
+        node.parentElement = this;
+        this.children.push(node);
+      }
+    }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+      this.parentElement = null;
+      this.popoverOpen = false;
+    }
+    contains(target: FakeElement | null) {
+      let cur = target;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    matches(selector: string): boolean {
+      if (selector === ":popover-open") return this.popoverOpen;
+      if (selector === ":disabled") return this.disabled;
+      if (selector === "[autofocus]") return this.autofocus || this.attrs.has("autofocus");
+      if (selector === ".dialog-head") return this.className.split(/\s+/).includes("dialog-head");
+      if (selector === ".field-error") return this.className.split(/\s+/).includes("field-error");
+      if (selector === "[aria-invalid]") return this.attrs.has("aria-invalid");
+      if (selector === "form") return this.tagName === "form";
+      if (selector === ".field") return this.className.split(/\s+/).includes("field");
+      if (selector === "fieldset") return this.tagName === "fieldset";
+      if (selector.includes(",")) return selector.split(",").some((part) => this.matches(part.trim()));
+      if (selector === 'input:not([type="hidden"]):not(:disabled)') return this.tagName === "input" && this.type !== "hidden" && !this.disabled;
+      if (selector === "select:not(:disabled)") return this.tagName === "select" && !this.disabled;
+      if (selector === "textarea:not(:disabled)") return this.tagName === "textarea" && !this.disabled;
+      return false;
+    }
+    closest(selector: string): FakeElement | null {
+      let cur: FakeElement | null = this;
+      while (cur) {
+        if (cur.matches(selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(selector: string): FakeElement[] {
+      const found: FakeElement[] = [];
+      const walk = (node: FakeElement) => {
+        for (const child of node.children) {
+          if (child.matches(selector)) found.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return found;
+    }
+    querySelector(selector: string): FakeElement | null {
+      return this.querySelectorAll(selector)[0] ?? null;
+    }
+    showPopover() {
+      this.popoverOpen = true;
+    }
+    hidePopover() {
+      this.popoverOpen = false;
+    }
+    showModal() {}
+    close() {}
+    reset() {}
+    focus() {
+      this.focused = true;
+      focusedNode = this;
+    }
+    get elements() {
+      const controls = this.querySelectorAll("input, select, textarea");
+      return {
+        namedItem: (name: string) => controls.find((c) => c.name === name) ?? null,
+      };
+    }
+  }
+
+  let focusedNode: FakeElement | null = null;
+  const body = new FakeElement("body");
+  const dialog = new FakeElement("dialog");
+  dialog.id = "sample";
+  dialog.dataset.title = "Sample";
+  dialog.dataset.submit = "Save";
+  const form = new FakeElement("form");
+  const nameWrap = new FakeElement("div");
+  nameWrap.className = "field";
+  const nameInput = new FakeElement("input");
+  nameInput.id = "f-name";
+  nameInput.name = "name";
+  const nameErr = new FakeElement("p");
+  nameErr.className = "field-error";
+  nameErr.id = "e-name";
+  nameWrap.append(nameInput, nameErr);
+
+  const daysWrap = new FakeElement("div");
+  daysWrap.className = "field";
+  const daysInput = new FakeElement("input");
+  daysInput.id = "f-patch-days";
+  daysInput.name = "patchAfterDays";
+  daysInput.setAttribute("aria-describedby", "h-days");
+  const daysErr = new FakeElement("p");
+  daysErr.className = "field-error";
+  daysErr.id = "e-patchAfterDays";
+  daysWrap.append(daysInput, daysErr);
+
+  form.append(nameWrap, daysWrap);
+  dialog.append(form);
+  body.append(dialog);
+
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
+  const fakeDocument = Object.assign(new EventTarget(), {
+    body,
+    createElement: (tag: string) => new FakeElement(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
+    getElementById: (id: string) => {
+      const find = (root: FakeElement): FakeElement | null => {
+        for (const child of root.children) {
+          if (child.id === id) return child;
+          const nested = find(child);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      return find(body);
+    },
+    querySelectorAll: () => [],
+  });
+
+  await withGlobals({
+    document: fakeDocument,
+    window: new EventTarget(),
+    HTMLElement: FakeElement,
+    MutationObserver: FakeMutationObserver,
+  }, async () => {
+    const { formDialog } = await import("../public/ui/dialog.js");
+    const { notify } = await import("../public/ui/notify.js");
+
+    let nextError: Error | null = null;
+    const modal = formDialog("sample", ["name", "patchAfterDays"], async () => {
+      if (nextError) throw nextError;
+    });
+
+    try {
+      expect(nameErr.getAttribute("role")).toBe("alert");
+      expect(daysErr.getAttribute("role")).toBe("alert");
+
+      // Known field errors set aria-invalid, preserve and append aria-describedby, and focus the first invalid field.
+      nextError = Object.assign(new Error("Invalid"), {
+        data: { fields: { patchAfterDays: "Must be >= 1", mystery: "Unexpected field error" } },
+      });
+      form.dispatchEvent(new Event("submit"));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(daysErr.textContent).toBe("Must be >= 1");
+      expect(daysInput.getAttribute("aria-invalid")).toBe("true");
+      expect(daysInput.getAttribute("aria-describedby")).toBe("h-days e-patchAfterDays");
+      expect(focusedNode).toBe(daysInput);
+      // Unknown field keys fall back to notify() instead of throwing.
+      expect(fakeDocument.getElementById("status")?.textContent).toBe("Unexpected field error");
+
+      // Reopening clears errors and aria-invalid.
+      modal.open();
+      expect(daysErr.textContent).toBe("");
+      expect(daysInput.getAttribute("aria-invalid")).toBeNull();
     } finally {
       notify("");
     }
