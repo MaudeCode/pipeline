@@ -79,6 +79,21 @@ export function parseUrl(value: string | undefined): URL | null {
   }
 }
 
+/** Parse an HTTPS-or-loopback URL. Records an error when `errors` is given. */
+function requireBaseUrl(
+  raw: string | undefined,
+  name?: string,
+  errors?: string[],
+  allow?: (url: URL) => boolean,
+): URL | null {
+  const url = parseUrl(raw?.trim());
+  if (!url || (!isSecureOrLoopback(url) && !allow?.(url))) {
+    if (errors && name) errors.push(`${name} must be an https URL`);
+    return null;
+  }
+  return url;
+}
+
 /** Parse an HTTPS-or-loopback base URL and strip trailing slashes. Records an error when `errors` is given. */
 export function normalizeBaseUrl(
   raw: string | undefined,
@@ -86,12 +101,8 @@ export function normalizeBaseUrl(
   errors?: string[],
   allow?: (url: URL) => boolean,
 ): string | null {
-  const url = parseUrl(raw?.trim());
-  if (!url || (!isSecureOrLoopback(url) && !allow?.(url))) {
-    if (errors && name) errors.push(`${name} must be an https URL`);
-    return null;
-  }
-  return url.origin + url.pathname.replace(/\/+$/, "");
+  const url = requireBaseUrl(raw, name, errors, allow);
+  return url ? url.origin + url.pathname.replace(/\/+$/, "") : null;
 }
 
 function loadOidc(env: Env, errors: string[]): OidcConfig | null {
@@ -111,13 +122,13 @@ function loadOidc(env: Env, errors: string[]): OidcConfig | null {
     errors.push(`OIDC sign-in is partially configured; also set ${missing.map((n) => (n === "OIDC_CLIENT_SECRET" ? "OIDC_CLIENT_SECRET (or OIDC_CLIENT_SECRET_FILE)" : n)).join(", ")}`);
     return null;
   }
-  const issuerUrl = normalizeBaseUrl(values.OIDC_ISSUER_URL, "OIDC_ISSUER_URL", errors);
+  const issuer = requireBaseUrl(values.OIDC_ISSUER_URL, "OIDC_ISSUER_URL", errors);
   const publicUrl = normalizeBaseUrl(values.PUBLIC_URL, "PUBLIC_URL", errors);
   const allowedGroups = values.OIDC_ALLOWED_GROUPS!.split(",").map((g) => g.trim()).filter(Boolean);
   if (allowedGroups.length === 0) errors.push("OIDC_ALLOWED_GROUPS must list at least one group");
-  if (!issuerUrl || !publicUrl) return null;
+  if (!issuer || !publicUrl) return null;
   return {
-    issuer: new URL(issuerUrl),
+    issuer,
     clientId: values.OIDC_CLIENT_ID!,
     clientSecret: clientSecret!,
     publicUrl,

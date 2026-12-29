@@ -481,4 +481,17 @@ test("normalizeBaseUrl validates HTTPS or loopback URLs, strips trailing slashes
     "OIDC_ISSUER_URL must be an https URL",
     "COWTAIL_URL must be an https URL",
   ]);
+
+  // OIDC issuer identifiers keep their configured trailing slash while PUBLIC_URL strips it.
+  const oidcConfig = loadConfig({
+    FAKE_GITHUB: "1",
+    OPERATOR_TOKEN: "x".repeat(16),
+    OIDC_ISSUER_URL: "https://sso.example.com/realm/",
+    OIDC_CLIENT_ID: "pipeline",
+    OIDC_CLIENT_SECRET: "secret",
+    PUBLIC_URL: "https://pipeline.example.com/app/",
+    OIDC_ALLOWED_GROUPS: "ops",
+  });
+  expect(oidcConfig.oidc?.issuer.href).toBe("https://sso.example.com/realm/");
+  expect(oidcConfig.oidc?.publicUrl).toBe("https://pipeline.example.com/app");
 });
