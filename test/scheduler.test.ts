@@ -348,3 +348,87 @@ test("maintenance prunes deployments past 48h or unlinked lookup limits while ke
     { title: `Deploy Staging ${shaFresh}`, runId: fresh.body.deployment.run.id, checks: 2 },
   ]);
 });
+
+test("advance computes due occurrences outside the write lock and re-checks concurrent pause or timing edits inside the transaction", async () => {
+  h = await harness({ start: "2026-11-02T12:00:00Z" });
+  const paused = await h.createSchedule({ name: "PausedRace", cron: "*/10 * * * *" });
+  const retimed = await h.createSchedule({ name: "RetimedRace", cron: "*/10 * * * *" });
+  h.clock.set("2026-11-02T12:15:00Z");
+
+  const { store } = h.app;
+  const origLocked = store.locked.bind(store);
+  const origGet = store.getSchedule.bind(store);
+  let lockDepth = 0;
+  let unlockedReads = 0;
+  let mutatedPaused = false;
+  let mutatedRetimed = false;
+  const lockSpy = spyOn(store, "locked").mockImplementation(async (fn) => {
+    lockDepth++;
+    try {
+      return await origLocked(fn);
+    } finally {
+      lockDepth--;
+    }
+  });
+  const getSpy = spyOn(store, "getSchedule").mockImplementation(async (id) => {
+    const row = await origGet(id);
+    if (lockDepth === 0 && row) {
+      unlockedReads++;
+      if (id === paused.id && !mutatedPaused) {
+        mutatedPaused = true;
+        await h.sql("UPDATE schedules SET enabled = 0, next_run_at = NULL WHERE id = ?", paused.id);
+      }
+      if (id === retimed.id && !mutatedRetimed) {
+        mutatedRetimed = true;
+        // Move cron to */5 (due at 12:15 instead of 12:10) while keeping cursorAt at 12:00.
+        await h.sql("UPDATE schedules SET cron = '*/5 * * * *' WHERE id = ?", retimed.id);
+      }
+    }
+    return row;
+  });
+  try {
+    await h.tick();
+  } finally {
+    getSpy.mockRestore();
+    lockSpy.mockRestore();
+  }
+
+  expect(unlockedReads).toBe(2);
+  expect(await h.history(paused.id)).toEqual([]);
+  const retimedHistory = await h.history(retimed.id);
+  expect(retimedHistory.map((o) => ({ scheduledAt: o.scheduledAt, status: o.status }))).toEqual([
+    { scheduledAt: "2026-11-02T12:15:00.000Z", status: "attempted" },
+    { scheduledAt: "2026-11-02T12:10:00.000Z", status: "skipped" },
+    { scheduledAt: "2026-11-02T12:05:00.000Z", status: "skipped" },
+  ]);
+});
+
+test("pollRuns bounds concurrency to 4 workers and stops starting new iterations after app.leave()", async () => {
+  h = await harness({ start: "2026-11-02T00:00:00Z" });
+  const runIds: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    const s = await h.createSchedule({ name: `Poll ${i}`, cron: "0 0 1 1 *" });
+    const res = await h.call("POST", `/api/schedules/${s.id}/trigger`);
+    runIds.push(res.body.occurrence.latestAttempt.run.id);
+  }
+  const holds = runIds.map((id) => h.fake.holdNext(`/repos/${REPOS[0]}/actions/runs/${id}`));
+  const polling = h.tick();
+  try {
+    await within(Promise.all(holds.slice(0, 4).map((x) => x.captured)), "four concurrent run polls", 1_000);
+    expect(Bun.peek.status(holds[4]!.captured)).toBe("pending");
+    expect(Bun.peek.status(holds[5]!.captured)).toBe("pending");
+
+    // Releasing one frees a slot for the 5th while the 6th waits; calling leave() prevents the 6th from starting.
+    holds[0]!.release();
+    await within(holds[4]!.captured, "fifth run poll after first finishes", 1_000);
+    expect(Bun.peek.status(holds[5]!.captured)).toBe("pending");
+
+    h.app.leave();
+    for (const hold of holds.slice(1, 5)) hold.release();
+    await polling;
+    expect(Bun.peek.status(holds[5]!.captured)).toBe("pending");
+  } finally {
+    for (const hold of holds) hold.release();
+    await polling;
+  }
+});

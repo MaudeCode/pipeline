@@ -484,6 +484,7 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
       await Promise.allSettled(streams.splice(0).map((s) => s.close()));
       // Free any requests a timed-out test left hanging before waiting for its ticks.
       fake.stop();
+      for (const a of apps) a.leave();
       await Promise.allSettled(apps.map((a) => a.drain()));
       for (const a of apps) await a.close().catch(() => {});
       await postgres?.drop();

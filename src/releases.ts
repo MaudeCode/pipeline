@@ -53,9 +53,10 @@ type ReleasesDeps = {
     variant?: BuildRun["variant"],
   ) => Promise<ReleaseBuild | null>;
   changedProduct: (build: ReleaseBuild, tag: string, successfulRun?: number) => Promise<boolean>;
+  isLeaving: () => boolean;
 };
 
-export function createReleases({ store, source, github, log, now, answerFor, observer, releaseBuild, changedProduct }: ReleasesDeps) {
+export function createReleases({ store, source, github, log, now, answerFor, observer, releaseBuild, changedProduct, isLeaving }: ReleasesDeps) {
   const fromGitHub = createFromGitHub(log);
 
   /**
@@ -386,8 +387,9 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
    */
   async function patchStale(): Promise<void> {
     for (;;) {
+      if (isLeaving()) return;
       const next = (await store.leads()) && (await store.claimPatchCheck(now() - PATCH_CHECK_MS, now()));
-      if (!next) return;
+      if (!next || isLeaving()) return;
       const { repository, days } = next;
       try {
         const state = await github.releaseState(repository);
@@ -406,7 +408,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
         // ponytail: a tag-last release of another version still running is not waited for; its tag makes this patch's preflight refuse it, and the next check cuts after it.
         const tag = nextReleases(latest).patch;
         // Lost meanwhile, it is left for the next day's check, as after a stop.
-        if (!(await store.leads())) return;
+        if (isLeaving() || !(await store.leads())) return;
         const cut = await cutRelease(SCHEDULER, { repository, tag, sha: state.head.sha });
         if (!cut.ok) throw new HttpError(cut.status, (await cut.json()) as Record<string, unknown>);
         // Counts only once that tag is the latest release, so a patch that fails is tried again.

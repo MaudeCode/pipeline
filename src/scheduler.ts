@@ -2,7 +2,8 @@ import { nextOccurrence, occurrences, parseCron } from "./cron";
 import { DatabaseUnavailable } from "./database";
 import { GitHubError, type GitHubClient, type WorkflowRun } from "./github";
 import type { Logger } from "./log";
-import { DAY_MS, HOUR_MS, MINUTE_MS, type AttemptOutcome, type AttemptRow, type ClaimedAttempt, type DeploymentRow, type ScheduleFields, type Store } from "./store";
+import { runPool } from "./pool";
+import { DAY_MS, HOUR_MS, MINUTE_MS, type AttemptOutcome, type AttemptRow, type ClaimedAttempt, type DeploymentRow, type ScheduleFields, type ScheduleRow, type Store } from "./store";
 import { sameRepository } from "./validation";
 
 /** A missed occurrence still runs if it is at most this late. */
@@ -20,6 +21,34 @@ const RECONCILE_MAX_CHECKS = 10;
 const POLL_INTERVAL_MS = MINUTE_MS;
 const POLL_MAX_AGE_MS = 48 * HOUR_MS;
 const BATCH = 20;
+const CONCURRENCY = 4;
+
+type DueComputation = {
+  due: number[];
+  total: number;
+  latest: number | undefined;
+  /** `undefined` when the cursor does not need advancing; `null` when the cron has no future run. */
+  nextRunAt: number | null | undefined;
+};
+
+function computeDue(s: Pick<ScheduleRow, "cron" | "timezone" | "cursorAt" | "nextRunAt">, now: number): DueComputation {
+  const cron = parseCron(s.cron);
+  const due: number[] = [];
+  let total = 0;
+  for (const t of occurrences(cron, s.timezone, Math.max(s.cursorAt, now - LOOKBACK_MS), now)) {
+    total++;
+    due.push(t);
+    if (due.length > SKIP_RECORD_LIMIT + 1) due.shift();
+  }
+  const latest = due.at(-1);
+  // Advance the cursor whenever something was due, next_run_at was missing, or next_run_at fell in the past
+  // (including beyond LOOKBACK_MS).
+  const nextRunAt =
+    latest !== undefined || s.nextRunAt === null || s.nextRunAt <= now
+      ? nextOccurrence(cron, s.timezone, now)
+      : undefined;
+  return { due, total, latest, nextRunAt };
+}
 
 type TriggerResult = { occurrenceId: number } | { retryAfterMs: number } | "not_found" | "conflict";
 
@@ -37,6 +66,7 @@ export class Scheduler {
     private github: GitHubClient,
     private now: () => number,
     private log: Logger,
+    private leaving: () => boolean = () => false,
   ) {}
 
   private next(s: Pick<ScheduleFields, "cron" | "timezone">, after: number): number | null {
@@ -171,21 +201,25 @@ export class Scheduler {
   /**
    * Move one schedule's cursor to `now`. The most recent due occurrence is claimed when it is
    * within the catch-up window; every other due occurrence is recorded as skipped.
+   * Due occurrences are computed outside the write lock and verified inside before committing.
    */
-  private advance(id: number, now: number): Promise<ClaimedAttempt | null> {
+  private async advance(id: number, now: number): Promise<ClaimedAttempt | null> {
+    const initial = await this.store.getSchedule(id);
+    if (!initial?.enabled || initial.cursorAt >= now || (initial.nextRunAt !== null && initial.nextRunAt > now)) return null;
+    const precomputed = computeDue(initial, now);
     return this.store.locked(async () => {
       const s = await this.store.getSchedule(id);
       if (!s?.enabled || s.cursorAt >= now || (s.nextRunAt !== null && s.nextRunAt > now)) return null;
-      const cron = parseCron(s.cron);
-      const due: number[] = [];
-      let total = 0;
-      for (const t of occurrences(cron, s.timezone, Math.max(s.cursorAt, now - LOOKBACK_MS), now)) {
-        total++;
-        due.push(t);
-        if (due.length > SKIP_RECORD_LIMIT + 1) due.shift();
-      }
+      const unchanged =
+        s.cursorAt === initial.cursorAt &&
+        s.cron === initial.cron &&
+        s.timezone === initial.timezone &&
+        s.nextRunAt === initial.nextRunAt;
+      const computed = unchanged ? precomputed : computeDue(s, now);
+      const due = [...computed.due];
+      let total = computed.total;
       let claim: ClaimedAttempt | null = null;
-      const latest = due.at(-1);
+      const latest = computed.latest;
       if (latest !== undefined && now - latest <= CATCH_UP_MS) {
         due.pop();
         total--;
@@ -210,10 +244,8 @@ export class Scheduler {
           lookbackStart: new Date(now - LOOKBACK_MS).toISOString(),
         });
       }
-      // Advance the cursor whenever something was due, next_run_at was missing, or next_run_at fell in the past
-      // (including beyond LOOKBACK_MS). Future schedules return above without writing.
-      if (latest !== undefined || s.nextRunAt === null || s.nextRunAt <= now) {
-        await this.store.advanceCursor(id, now, nextOccurrence(cron, s.timezone, now));
+      if (computed.nextRunAt !== undefined) {
+        await this.store.advanceCursor(id, now, computed.nextRunAt);
       }
       return claim;
     });
@@ -252,12 +284,14 @@ export class Scheduler {
   }
 
   private async reconcileUnlinked(): Promise<void> {
+    if (this.leaving()) return;
     const now = this.now();
-    for (const attempt of await this.store.unlinkedAttempts(now, RECONCILE_INTERVAL_MS, RECONCILE_MAX_CHECKS, BATCH)) {
-      if (!(await this.store.leads())) return;
+    const attempts = await this.store.unlinkedAttempts(now, RECONCILE_INTERVAL_MS, RECONCILE_MAX_CHECKS, BATCH);
+    await runPool(attempts, CONCURRENCY, async (attempt) => {
+      if (this.leaving() || !(await this.store.leads())) return false;
       // A rate limit says nothing about this attempt or its installation's others, and spends none of their checks.
       if (!this.github.limited(attempt.request.repository)) await this.reconcile(attempt);
-    }
+    });
   }
 
   /**
@@ -291,13 +325,25 @@ export class Scheduler {
   }
 
   private async pollRuns(): Promise<void> {
+    if (this.leaving()) return;
     const now = this.now();
-    for (const attempt of await this.store.runsToPoll(now, POLL_INTERVAL_MS, POLL_MAX_AGE_MS, BATCH)) {
-      if (!(await this.checkRun(attempt, true))) return;
-    }
-    for (const deployment of await this.store.deploymentsToPoll(now, POLL_INTERVAL_MS, POLL_MAX_AGE_MS, RECONCILE_MAX_CHECKS, BATCH)) {
-      if (!(await this.checkDeployment(deployment, true))) return;
-    }
+    let stopped = false;
+    const attempts = await this.store.runsToPoll(now, POLL_INTERVAL_MS, POLL_MAX_AGE_MS, BATCH);
+    await runPool(attempts, CONCURRENCY, async (attempt) => {
+      if (this.leaving() || !(await this.checkRun(attempt, true))) {
+        stopped = true;
+        return false;
+      }
+    });
+    if (stopped || this.leaving()) return;
+    const deployments = await this.store.deploymentsToPoll(now, POLL_INTERVAL_MS, POLL_MAX_AGE_MS, RECONCILE_MAX_CHECKS, BATCH);
+    await runPool(deployments, CONCURRENCY, async (deployment) => {
+      if (this.leaving() || !(await this.checkDeployment(deployment, true))) {
+        stopped = true;
+        return false;
+      }
+    });
+    if (stopped || this.leaving()) return;
     if (await this.store.leads()) await this.store.pruneDeployments(now - POLL_MAX_AGE_MS, RECONCILE_MAX_CHECKS);
   }
 

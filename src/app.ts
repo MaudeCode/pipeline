@@ -216,9 +216,12 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       }
     },
   });
+  /** Whether this copy was told to stop and is waiting for requests to go elsewhere. */
+  let leaving = false;
+  const isLeaving = () => leaving;
   const heedLimits = async () => (await store.limits(now())).forEach((l) => github.block(l.installation, l.endsAt));
   await heedLimits();
-  const scheduler = new Scheduler(store, github, now, log);
+  const scheduler = new Scheduler(store, github, now, log, isLeaving);
   const oidc = config.oidc && new Oidc(config.oidc, config.cookieSecure, now, log, store);
   const publicUrl = config.publicUrl ?? config.oidc?.publicUrl ?? config.cowtail?.publicUrl ?? null;
   const auth = new Auth(
@@ -405,6 +408,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     observer,
     releaseBuild,
     changedProduct,
+    isLeaving,
   });
 
   answers = createAnswers({
@@ -456,6 +460,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     installedChanged: events.installedChanged,
     revision: events.revision,
     webhookLimiter: webhookFailureLimiter,
+    isLeaving,
   });
 
   /** Authorize when requested, parse JSON, resolve its target repository for this caller, and run `validate`. */
@@ -518,8 +523,6 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   }
 
   let lastTickAt: number | null = null;
-  /** Whether this copy was told to stop and is waiting for requests to go elsewhere. */
-  let leaving = false;
   let logDownloads = 0;
 
   /** Whether the background work was this copy's when it last renewed. */
@@ -550,14 +553,14 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
           log.error("Renewing this copy failed", { error: err });
           return false;
         });
-        if (leads && queryRelay && notifier && !monitoring) {
+        if (leads && queryRelay && notifier && !monitoring && !leaving) {
           monitoring = notifier.monitor(store, queryRelay, now)
             .catch(() => log.warn("Relay monitoring failed"))
             .finally(() => { monitoring = undefined; });
         }
-        await Promise.all([pass(leads), leads && webhookWorker.catchUp()]);
-        if (leads) await webhookWorker.rereadMarked();
-        if (leads && config.apple.length) {
+        await Promise.all([pass(leads), leads && !leaving && webhookWorker.catchUp()]);
+        if (leads && !leaving) await webhookWorker.rereadMarked();
+        if (leads && !leaving && config.apple.length) {
           await observeApple(store, config, send, now, deadline);
           await events.publish();
           await deliverCleanups(store, config, send, now, deadline);
@@ -603,9 +606,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       dispatching = undefined;
       await events.publish();
     }
-    if (maintenance || !leads) return;
+    if (maintenance || !leads || leaving) return;
     try {
-      maintenance = scheduler.maintain().then(() => github.countAs("patch", releases.patchStale));
+      maintenance = scheduler.maintain().then(() => (leaving ? undefined : github.countAs("patch", releases.patchStale)));
       await maintenance;
     } catch (err) {
       log.error("Scheduler maintenance failed", { error: err });
@@ -615,7 +618,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     }
   }
 
-  /** Ends once the ticks under way have, and what deliveries made out of date is read again. */
+  /**
+   * Ends once the ticks under way have finished. On shutdown (`leaving`), pending settle timers are cancelled
+   * without starting fresh GitHub rereads (durable marks stay persisted for another copy or the next boot).
+   */
   async function drain(): Promise<void> {
     if (leaving) await relay?.drained;
     await Promise.allSettled(ticks);
@@ -1847,6 +1853,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     /** From here on `/readyz` says that this copy is stopping, while everything else is answered as before. */
     leave() {
       leaving = true;
+      webhookWorker.cancelSettling();
       relay?.leave();
     },
     drain,
@@ -1857,6 +1864,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     async close() {
       relay?.leave();
       await relay?.drained;
+      events.endStreams(true);
       webhookWorker.close();
       return store.close();
     },

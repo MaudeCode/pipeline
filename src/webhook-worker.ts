@@ -6,6 +6,7 @@ import { connectedApps, unseal } from "./connections";
 import type { GitHubClient } from "./github";
 import { HttpError, json } from "./http";
 import type { Logger } from "./log";
+import { runPool } from "./pool";
 import { webhookEventsView } from "./projection";
 import type { Scheduler } from "./scheduler";
 import { DELIVERIES_KEPT_MS, MINUTE_MS, SAVED_KINDS, type CatchUp, type Change, type SavedKind, type Store, type WebhookRow } from "./store";
@@ -19,6 +20,7 @@ const DELIVERY_PAGES = 10;
 /** Saved answers are read again once deliveries about their repository pause for this long, or this long after the first at most. */
 const SETTLE_MS = 1_000;
 const SETTLE_LIMIT_MS = 5_000;
+const CONCURRENCY = 4;
 
 /** A repository whose saved answers are to be read again, and what pages are told of then: the changes, each once, and `seen` as in `Change`. */
 type Reread = { repository: string; changes: Map<string, Change>; seen?: string };
@@ -42,11 +44,12 @@ type WebhookWorkerDeps = {
   installedChanged: () => Promise<void>;
   revision: () => string;
   webhookLimiter: RateLimiter;
+  isLeaving: () => boolean;
 };
 
 export function createWebhookWorker({
   store, source, github, scheduler, log, now, operatorToken, givenApple, trustedApps, serverApp,
-  detach, answerAbout, publish, installedChanged, revision, webhookLimiter,
+  detach, answerAbout, publish, installedChanged, revision, webhookLimiter, isLeaving,
 }: WebhookWorkerDeps) {
   // Deliveries are hints. One worker acts on them: it checks linked runs, keeping at most one follow-up per run, and
   // then reads the saved answers again, one repository at a time. A burst of runs larger than the queue falls back to
@@ -65,7 +68,7 @@ export function createWebhookWorker({
   const work = () => void (checking ??= Promise.resolve().then(() => github.countAs("webhook", checkDeliveries)));
 
   async function queueRun(repository: string, runId: number): Promise<void> {
-    if (pendingRuns.size >= 100 || pendingRuns.has(runId) || !((await store.openRun(repository, runId)) ?? (await store.openDeployment(repository, runId)))) return;
+    if (isLeaving() || pendingRuns.size >= 100 || pendingRuns.has(runId) || !((await store.openRun(repository, runId)) ?? (await store.openDeployment(repository, runId)))) return;
     pendingRuns.set(runId, repository);
     work();
   }
@@ -79,6 +82,7 @@ export function createWebhookWorker({
 
   /** Start the local reread only when the durable marks have committed. */
   function scheduleReread(repository: string, changes: Change[]): (seen: string) => void {
+    if (isLeaving()) return () => {};
     const key = repositoryKey(repository);
     const entry: Settling = settling.get(key) ?? { repository, changes: new Map(), since: performance.now() };
     settling.set(key, entry);
@@ -120,7 +124,9 @@ export function createWebhookWorker({
 
   /** Queue what is still marked: by a process that stopped, or after a re-read that failed. */
   async function rereadMarked(): Promise<void> {
+    if (isLeaving()) return;
     const marked = await store.markedAnswers(source);
+    if (isLeaving()) return;
     const active = new Set(marked.map((m) => repositoryKey(m.repository)));
     for (const key of failing.keys()) if (!active.has(key)) failing.delete(key);
     for (const { repository } of marked) {
@@ -133,16 +139,19 @@ export function createWebhookWorker({
 
   async function checkDeliveries(): Promise<void> {
     try {
-      while (pendingRuns.size || due.size) {
-        await checkPendingRuns();
-        const [key, next] = due.entries().next().value ?? [];
-        if (!key || !next) continue;
-        due.delete(key);
-        try {
-          await reread(key, next);
-        } catch (err) {
-          log.error("Acting on deliveries failed", { repository: next.repository, error: err });
-        }
+      while (!isLeaving() && (pendingRuns.size || due.size)) {
+        if (pendingRuns.size) await checkPendingRuns();
+        if (isLeaving() || !due.size) continue;
+        const batch = [...due.entries()];
+        due.clear();
+        await runPool(batch, CONCURRENCY, async ([key, next]) => {
+          if (isLeaving()) return false;
+          try {
+            await reread(key, next);
+          } catch (err) {
+            log.error("Acting on deliveries failed", { repository: next.repository, error: err });
+          }
+        });
       }
     } catch (err) {
       log.error("Acting on deliveries failed", { error: err });
@@ -152,18 +161,22 @@ export function createWebhookWorker({
   }
 
   async function checkPendingRuns(): Promise<void> {
-    for (const [id, repository] of pendingRuns) {
-      pendingRuns.delete(id);
+    const batch = [...pendingRuns.entries()];
+    pendingRuns.clear();
+    let checked = false;
+    await runPool(batch, CONCURRENCY, async ([id, repository]) => {
+      if (isLeaving()) return false;
       try {
         const attempt = await store.openRun(repository, id);
         const deployment = attempt ? null : await store.openDeployment(repository, id);
-        if (!attempt && !deployment) continue;
+        if (!attempt && !deployment) return;
         await (attempt ? scheduler.checkRun(attempt) : scheduler.checkDeployment(deployment!));
-        await publish();
+        checked = true;
       } catch (err) {
         log.error("Checking pending run failed", { repository, runId: id, error: err });
       }
-    }
+    });
+    if (checked) await publish();
   }
 
   /**
@@ -171,13 +184,16 @@ export function createWebhookWorker({
    * have read some of them since; pages are told all the same. One that fails stays marked, for a later tick to read and tell of.
    */
   async function reread(key: string, { repository, changes, seen }: Reread): Promise<void> {
+    if (isLeaving()) return;
     const leads = await store.leads();
+    if (isLeaving()) return;
     if (leads && github.limited(repository)) return;
     // One the App has left can't be read, and its mark would have it tried for good.
     if (leads && (await github.canonicalRepository(repository).catch(() => repository)) === null) {
       failing.delete(key);
       return store.unmark(repository);
     }
+    if (isLeaving()) return;
     const marked = leads ? await store.markedAnswersFor(source, repository) : [];
     const results = await Promise.allSettled(marked.map((m) => answerAbout(m.kind, m.repository)));
     const failed = marked.filter((_, i) => results[i]!.status === "rejected").map((m): string => m.kind);
@@ -203,11 +219,12 @@ export function createWebhookWorker({
    * after a minute when the last catch-up failed.
    */
   async function catchUp(): Promise<void> {
+    if (isLeaving()) return;
     const hook = await store.getWebhook();
     const interval = hook?.catchUp?.error ? MINUTE_MS : DELIVERIES_EVERY_MS;
     const isDue = hook && (!hook.caughtUp || !hook.catchUp || Math.abs(now() - hook.catchUp.at) >= interval);
     // What it finds can be about any repository, so it waits while any is limited.
-    if (!isDue || catching || github.limited()) return;
+    if (!isDue || catching || github.limited() || isLeaving()) return;
     try {
       await (catching = github.countAs("webhook", () => findMissed(hook)));
     } catch (err) {
@@ -223,11 +240,14 @@ export function createWebhookWorker({
    * every repository, once: a list that still can't be read a look later says nothing new.
    */
   async function findMissed({ secret, catchUp: last }: WebhookRow): Promise<void> {
+    if (isLeaving()) return;
     const found: CatchUp = { at: now(), copy: store.copy, error: null, failed: 0, everything: null, seen: last?.seen ?? null, reachedAt: last?.reachedAt ?? null };
     let missed: string[] | null = null;
     try {
       const { deliveries, newest, reached } = await github.deliveriesSince(found.seen, found.reachedAt === null ? 1 : DELIVERY_PAGES);
+      if (isLeaving()) return;
       await readEvents();
+      if (isLeaving()) return;
       const failed = deliveries.filter((d) => !d.received);
       // Read to its end, the list holds all there was since a look no older than what GitHub keeps.
       const gap = reached === "limit" || (reached === "end" && found.at - (found.reachedAt ?? 0) >= DELIVERIES_KEPT_MS);
@@ -235,6 +255,7 @@ export function createWebhookWorker({
         await installedChanged();
         await publish();
       }
+      if (isLeaving()) return;
       const about = await Promise.all([...new Set(failed.flatMap((d) => d.repositoryId ?? []))].map((id) => github.repositoryById(id)));
       const known = about.filter((r) => r !== null);
       found.failed = failed.length;
@@ -247,7 +268,7 @@ export function createWebhookWorker({
       if (last?.error) missed = [];
     }
     // Turned off or given a new secret meanwhile, it is a webhook this says nothing of. After a pause another copy may have looked.
-    if ((await store.getWebhook())?.secret !== secret || !(await store.leads())) return;
+    if (isLeaving() || (await store.getWebhook())?.secret !== secret || !(await store.leads())) return;
     await markEverythingMany(missed ?? (await store.knownRepositories(source)));
     await store.recordCatchUp(secret, found);
     if (found.failed) log.info("Found failed webhook deliveries", { failed: found.failed, repositories: missed });
@@ -356,8 +377,19 @@ export function createWebhookWorker({
       : appleDelivery(req, path.slice(APPLE_PATH.length), expectedId);
   }
 
+  function cancelSettling(): void {
+    for (const { timer } of settling.values()) clearTimeout(timer);
+    settling.clear();
+    due.clear();
+    pendingRuns.clear();
+  }
+
   async function drain(): Promise<void> {
-    for (const key of settling.keys()) settled(key);
+    if (isLeaving()) {
+      cancelSettling();
+    } else {
+      for (const key of settling.keys()) settled(key);
+    }
     await checking;
   }
 
@@ -366,7 +398,7 @@ export function createWebhookWorker({
   }
 
   function close(): void {
-    for (const { timer } of settling.values()) clearTimeout(timer);
+    cancelSettling();
   }
 
   return {
@@ -376,6 +408,7 @@ export function createWebhookWorker({
     catchUp,
     receive,
     clearFailure,
+    cancelSettling,
     drain,
     close,
   };

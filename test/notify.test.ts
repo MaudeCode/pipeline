@@ -316,3 +316,74 @@ test("Relay incidents persist across repeated checks and recover only from a fre
   expect(posts.slice(4).map(p => p.kind)).toEqual(["fyi", "fyi", "fyi", "fyi"]);
   expect(new Set(posts.map(p => p.dedupeKey)).size).toBe(8);
 });
+
+test("CowtailNotifier cancels response bodies on every response and caps concurrent POSTs at 4", async () => {
+  let cancelled = 0;
+  let waitForCancel: { target: number; done: ReturnType<typeof Promise.withResolvers<void>> } | null = null;
+  const untilCancelled = (target: number) => {
+    if (cancelled >= target) return Promise.resolve();
+    const done = Promise.withResolvers<void>();
+    waitForCancel = { target, done };
+    return done.promise;
+  };
+  const gates: ReturnType<typeof Promise.withResolvers<Response>>[] = [];
+  const makeResponse = (status: number) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([123, 125]));
+        },
+        cancel() {
+          cancelled++;
+          if (waitForCancel && cancelled >= waitForCancel.target) {
+            const { done } = waitForCancel;
+            waitForCancel = null;
+            done.resolve();
+          }
+        },
+      }),
+      { status },
+    );
+
+  h = await harness({
+    env: COWTAIL,
+    fetch: (async (_url: string, _init?: RequestInit) => {
+      const gate = Promise.withResolvers<Response>();
+      gates.push(gate);
+      return gate.promise;
+    }) as typeof fetch,
+  });
+
+  const emit = (id: number) =>
+    h.app.store.onOutcome?.({
+      type: "dispatch_failed",
+      scheduleId: id,
+      schedule: `S${id}`,
+      repository: REPOS[0],
+      workflow: "nightly.yml",
+      occurrenceId: id,
+      attemptId: id,
+      state: "rejected",
+      error: "boom",
+    });
+
+  for (let i = 1; i <= 6; i++) emit(i);
+  expect(gates).toHaveLength(4);
+  expect(h.logs.filter((l) => l.includes("too many in flight"))).toHaveLength(2);
+
+  const fourCancelled = untilCancelled(4);
+  gates[0]!.resolve(makeResponse(201));
+  gates[1]!.resolve(makeResponse(500));
+  gates[2]!.resolve(makeResponse(201));
+  gates[3]!.resolve(makeResponse(201));
+  await fourCancelled;
+  expect(cancelled).toBe(4);
+
+  // Once slots free up, a new notification is sent and its body is cancelled too.
+  emit(7);
+  expect(gates).toHaveLength(5);
+  const fiveCancelled = untilCancelled(5);
+  gates[4]!.resolve(makeResponse(201));
+  await fiveCancelled;
+  expect(cancelled).toBe(5);
+});

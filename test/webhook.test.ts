@@ -556,3 +556,71 @@ test("a transient failure in reread logs and preserves remaining due repository 
   expect(h.logs.some((line) => line.includes("transient reread failure"))).toBe(true);
   expect(await changesUntilSentinel()).toContainEqual({ resource: "run", repository: REPOS[1], id: 20 });
 });
+
+test("shutdown drain cancels settling timers without starting new GitHub reads and preserves durable marks", async () => {
+  const { send } = await saved([TAG_LAST_RELEASE]);
+  expect((await send("workflow_run", { id: 77 })).status).toBe(204);
+
+  const requests = await requestsDuring(h.fake, async () => {
+    h.app.leave();
+    await h.app.drain();
+  });
+  expect(requests).toEqual([]);
+  expect(await h.app.store.markedAnswers(h.app.source)).toEqual([{ kind: "runs", repository }]);
+});
+
+test("checkDeliveries processes due rereads with concurrency 4 and checkPendingRuns publishes once per batch", async () => {
+  const repos = Array.from({ length: 5 }, (_, i) => `example-org/pool-${i}`);
+  h = await harness({ repositories: repos });
+  const { secret } = (await h.call("POST", "/api/webhook")).body;
+  for (const repo of repos) await h.call("GET", `/api/runs?repository=${repo}`);
+
+  const holds = repos.map((repo) => h.fake.holdNext(`/repos/${repo}/actions/runs`));
+  for (const repo of repos) {
+    expect((await deliver(secret, "workflow_run", { repository: { full_name: repo }, workflow_run: { id: 1 } })).status).toBe(204);
+  }
+  const draining = h.app.drain();
+  try {
+    await within(Promise.all(holds.slice(0, 4).map((x) => x.captured)), "four concurrent repository rereads", 1_000);
+    expect(Bun.peek.status(holds[4]!.captured)).toBe("pending");
+    holds[0]!.release();
+    await within(holds[4]!.captured, "fifth repository reread after one slot frees", 1_000);
+  } finally {
+    for (const hold of holds) hold.release();
+    await draining;
+  }
+
+  // Batching in checkPendingRuns: two runs queued together publish in one change frame.
+  const schedules = await Promise.all(repos.slice(0, 3).map((repo, i) => h.createSchedule({ name: `Batch ${i}`, repository: repo })));
+  const runIds: number[] = [];
+  for (const s of schedules) {
+    const res = await h.call("POST", `/api/schedules/${s.id}/trigger`);
+    runIds.push(res.body.occurrence.latestAttempt.run.id);
+    h.fake.completeRun(runIds.at(-1)!, "success");
+  }
+  await h.app.drain();
+  await listen();
+
+  const holdFirst = h.fake.holdNext(`/repos/${repos[0]}/actions/runs/${runIds[0]}`);
+  try {
+    expect((await deliver(secret, "workflow_run", { repository: { full_name: repos[0] }, workflow_run: { id: runIds[0] } })).status).toBe(204);
+    await holdFirst.captured;
+    expect((await deliver(secret, "workflow_run", { repository: { full_name: repos[1] }, workflow_run: { id: runIds[1] } })).status).toBe(204);
+    expect((await deliver(secret, "workflow_run", { repository: { full_name: repos[2] }, workflow_run: { id: runIds[2] } })).status).toBe(204);
+  } finally {
+    holdFirst.release();
+    await h.app.drain();
+  }
+
+  await h.createSchedule({ name: "batch-sentinel", repository: repos[0] });
+  const attemptFrames: Array<Array<{ resource: string; id?: number }>> = [];
+  while (true) {
+    const frame = await stream!.nextJson();
+    const attempts = (frame.changes ?? []).filter((c: { resource: string }) => c.resource === "attempts");
+    if (attempts.length) attemptFrames.push(attempts);
+    if ((frame.changes ?? []).some((c: { resource: string }) => c.resource === "schedules")) break;
+  }
+  expect(attemptFrames.some((changes) =>
+    changes.some((c) => c.id === schedules[1]!.id) && changes.some((c) => c.id === schedules[2]!.id),
+  )).toBe(true);
+});
