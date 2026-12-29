@@ -10,10 +10,10 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 |---|---|---|
 | Find an element by ID, create an element, icon, button or checkbox | `$`, `el`, `svgIcon`, `button`, `checkbox` | `ui/elements.js` |
 | Count beside a heading, hidden when zero | `showCount` | `ui/elements.js` |
-| Settings tabs over each settings page, ending in the version and sign-out where the navigation is a tab bar | `subnav` (from `settings: true` in `PAGES`) | `src/app.ts` |
-| The sidebar open or folded to a rail, and its toggle | `SIDE_TOGGLE` in `src/app.ts`, state in `public/reveal.js` | both |
+| Settings tabs over each settings page, ending in the version and sign-out where the navigation is a tab bar | `subnav` (from `settings: true` in `PAGES`) | `src/pages.ts` |
+| The sidebar open or folded to a rail, and its toggle | `SIDE_TOGGLE` in `src/pages.ts`, state in `public/reveal.js` | both |
 | Connect the page's navigation and actions to the native Duo rail | `startRail` | `lib/duo.js` |
-| App brand image, sign-in and sidebar | `BRAND_ICON` | `src/app.ts` |
+| App brand image, sign-in and sidebar | `BRAND_ICON` | `src/pages.ts` |
 | Status badge, tone dot (a turning ring while something runs) | `badge`, `toneDot` | `ui/elements.js` |
 | Link that leaves the site, "Open on GitHub" | `externalLink`, `githubLink` | `ui/elements.js` |
 | Relative time that stays current; the same in a few characters, past ("11m") and to come ("in 12h"); a running time that counts up each second | `relativeEl`, `agoEl`, `untilEl`, `durationEl` | `ui/elements.js` |
@@ -53,7 +53,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Compare names ignoring case, split repository names and group repositories by owner | `sameName`, `repositoryName`, `repositoryOwner`, `groupRepositories` | `lib/format.js` |
 | Link to a run in Pipeline, plural forms, browser tab title | `runHref`, `plural`, `pageTitle` | `lib/format.js` |
 
-The server owns the document: `public/layout.html` is the one shell, `public/pages/<name>.html` holds a page's `<main>` and dialogs, and `PAGES` in `src/app.ts` lists the pages (the sidebar, titles and script tags come from it). Scripts and the stylesheet are linked under `/v/<version>/`, cached for good in a release.
+The server owns the document: `public/layout.html` is the one shell, `public/pages/<name>.html` holds a page's `<main>` and dialogs, and `PAGES` in `src/pages.ts` lists the pages (the sidebar, titles and script tags come from it). Scripts and the stylesheet are linked under `/v/<version>/`, cached for good in a release.
 
 ## Principles
 
@@ -233,7 +233,7 @@ The header and actions do not shrink. The body scrolls within the dynamic safe c
 Name, then a **Workflow** section (organization, repository, workflow, branch or tag, inputs) and a **Timing** section (repeat builder and cron on the left, time zone and the next three runs on the right). The cron expression is read-only unless Repeat is Custom. `describeCron()` turns the four builder shapes into a sentence; anything else shows as code.
 
 ## Icons
-The app mark is the obsidian and indigo glass trigger-and-chevron mark in `design/Scheduler.icon`, with its 1024 px render in `design/icon.png`. `BRAND_ICON` in `src/app.ts` supplies the same decorative 24 px image to the sign-in heading and sidebar. The favicon, Apple touch icon and manifest icons in `public/` are rendered from that source.
+The app mark is the obsidian and indigo glass trigger-and-chevron mark in `design/Scheduler.icon`, with its 1024 px render in `design/icon.png`. `BRAND_ICON` in `src/pages.ts` supplies the same decorative 24 px image to the sign-in heading and sidebar. The favicon, Apple touch icon and manifest icons in `public/` are rendered from that source.
 
 `public/icons.svg` sprite (Lucide). In a page fragment, `<svg><use href="/icons.svg#name"/></svg>`; in script, `svgIcon("name")`. The server inlines the sprite into every page, so icons are there at first paint. Size and stroke come from the button or brand style. Add an icon to the sprite, never inline a path.
 

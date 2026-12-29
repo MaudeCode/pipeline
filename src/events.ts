@@ -1,0 +1,204 @@
+import type { Auth, Principal } from "./auth";
+import type { GitHubClient } from "./github";
+import { authorize, encoder, HttpError, json, WRITTEN } from "./http";
+import { SAVED_KINDS, type Change, type SavedKind, type Store } from "./store";
+
+/** Comment lines on the event stream, so neither Bun's idle timeout nor a proxy closes a quiet stream. */
+const HEARTBEAT_MS = 5_000;
+const PUBLIC_STREAMS = 32;
+const PUBLIC_STREAMS_PER_PEER = 4;
+const PUBLIC_STREAM_LIFETIME_MS = 5 * 60_000;
+
+// Only scoped operator streams receive record identifiers. Public feeds get a refresh signal alone.
+type Stream = { tokenId: number | null; change(scoped: string, changes: Change[] | null): void; end(): void };
+
+type EventsDeps = {
+  store: Store;
+  github: GitHubClient;
+  auth: Auth;
+  now: () => number;
+  writtenAt: Map<string, number>;
+  heedLimits: () => Promise<void>;
+  applyConnections: () => Promise<void>;
+  detach: (kind?: SavedKind, repository?: string) => void;
+  webhooksWork: () => Promise<boolean>;
+  reviewBadge: () => Promise<{ reviewCount: number; reviewTitle: string }>;
+};
+
+export async function createEvents({ store, github, auth, now, writtenAt, heedLimits, applyConnections, detach, webhooksWork, reviewBadge }: EventsDeps) {
+  const streams = new Set<Stream>();
+  // Bounded across all public names. Removing a stream also forgets its peer.
+  const publicPeers = new Map<Stream, string>();
+  /** Whether the server is stopping, so a stream still being let in ends too. */
+  let ended = false;
+  /** The change log's entry open pages were last told up to. The log outlives this process, and so does what this says. */
+  let published = await store.revision();
+  const revision = () => `${store.database}:${published}`;
+  /** The entry of this database's log a revision names, or null for another's. */
+  const entryOf = (rev: string | null) => {
+    const [database, entry] = rev?.split(":") ?? [];
+    return database === store.database && Number.isSafeInteger(Number(entry)) ? Number(entry) : null;
+  };
+
+  /** Telling pages and letting one in take turns, so a page hears of each change once: in what it is let in with, or after. */
+  let telling: Promise<unknown> = Promise.resolve();
+  function inStep<T>(work: () => Promise<T>): Promise<T> {
+    const turn = telling.then(work);
+    telling = turn.catch(() => {});
+    return turn;
+  }
+
+  /**
+   * Act on what another copy logged for the others, as if it had happened here. What GitHub was asked about its
+   * repository can be out of date, and so is the saved answer it names.
+   */
+  async function hear({ resource, repository, by }: Change): Promise<void> {
+    if (!by || by === store.copy) return;
+    if (resource === "limits") await heedLimits();
+    if (resource === "installed") github.invalidateInstalled();
+    if (resource === "connections") await applyConnections();
+    if (!repository) return;
+    github.invalidateReads(repository);
+    if (resource === WRITTEN) writtenAt.set(repository.toLowerCase(), now());
+    const kind = SAVED_KINDS.find((k) => k === resource);
+    if (kind) detach(kind, repository);
+  }
+
+  /** The log no longer has all that happened, so anything may have. */
+  async function missedAll(): Promise<void> {
+    github.invalidateReads();
+    github.invalidateInstalled();
+    await applyConnections();
+    detach();
+    await heedLimits();
+    endTokenStreams();
+  }
+
+  /** What of the log pages are told. */
+  const forPages = (changes: Change[] | null) => changes && changes.filter((c) => !c.by);
+
+  /**
+   * Hear what was logged since this was last done, by any copy, and tell open pages of it. `extra` goes in the log
+   * first. With `upTo`, only if that entry has not been heard yet.
+   */
+  async function publish(extra: Change[] = [], upTo = Infinity): Promise<void> {
+    await store.record(extra);
+    await inStep(async () => {
+      if (published >= upTo) return;
+      const newest = await store.revision();
+      if (newest === published) return;
+      const logged = await store.changesBetween(published, newest);
+      if (!logged) await missedAll();
+      for (const change of logged ?? []) {
+        await hear(change);
+        if (change.resource === "tokens" && change.id !== undefined) endTokenStreams(change.id);
+      }
+      const changes = forPages(logged);
+      const review = !changes || changes.some((c) => c.resource === "attempts" || c.resource === "schedules") ? await reviewBadge() : null;
+      const webhooks = await webhooksWork();
+      const previous = revision();
+      published = newest;
+      // Without `changes`, the log no longer had them all, and a page reads everything.
+      const scoped = JSON.stringify({ previous, revision: revision(), ...(changes && { changes }), webhooks, ...review });
+      for (const stream of streams) stream.change(scoped, changes);
+    });
+  }
+
+  /** The App was added to repositories or left some, so the run list across all of them covers others than it did. */
+  async function installedChanged(): Promise<void> {
+    github.invalidateInstalled();
+    await store.record([{ resource: "runs" }, { resource: "installed", by: store.copy }]);
+  }
+
+  /** A stream outlives the request that authorized it, so changing a token, or any, ends its streams; a client that reconnects is judged anew. */
+  function endTokenStreams(tokenId?: number): void {
+    for (const s of streams) if (s.tokenId !== null && (tokenId === undefined || s.tokenId === tokenId)) s.end();
+  }
+
+  async function events(req: Request, principal: Principal | { kind: "changelog"; repository: string; peer: string }): Promise<Response> {
+    const url = new URL(req.url);
+    const scoped = principal.kind === "operator" && url.searchParams.get("scoped") === "1";
+    // A browser that reconnects by itself sends the last `id` it got, with the address it first asked for.
+    const since = entryOf(req.headers.get("last-event-id") ?? url.searchParams.get("since"));
+    let end: (() => void) | undefined;
+    const open = async () => {
+      if (principal.kind === "changelog") {
+        let fromPeer = 0;
+        for (const peer of publicPeers.values()) if (peer === principal.peer) fromPeer++;
+        if (publicPeers.size >= PUBLIC_STREAMS || fromPeer >= PUBLIC_STREAMS_PER_PEER) return null;
+      }
+      const changes = forPages(scoped && since !== null ? await store.changesBetween(since, published) : null);
+      const sync = scoped && { revision: revision(), ...(changes && { changes }), webhooks: await webhooksWork(), ...(await reviewBadge()) };
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          const send = (text: string) => {
+            try {
+              controller.enqueue(encoder.encode(text));
+            } catch {
+              stream.end();
+            }
+          };
+          const event = (name: string, data: unknown) => `event: ${name}\n${scoped ? `id: ${revision()}\n` : ""}data: ${data}\n\n`;
+          const refresh = event("refresh", "{}");
+          let heartbeat: ReturnType<typeof setInterval> | undefined;
+          let expiry: ReturnType<typeof setTimeout> | undefined;
+          const stream: Stream = {
+            tokenId: principal.kind === "token" ? principal.token.id : null,
+            change: (data, changes) => {
+              if (principal.kind === "changelog") {
+                if (!changes || changes.some(c => c.resource === "changelog" && c.repository === principal.repository)) send(refresh);
+              } else if (scoped || !changes || changes.length) send(event("change", scoped ? data : published));
+            },
+            end: () => {
+              if (!streams.delete(stream)) return;
+              publicPeers.delete(stream);
+              clearInterval(heartbeat);
+              clearTimeout(expiry);
+              req.signal.removeEventListener("abort", stream.end);
+              try {
+                controller.close();
+              } catch {
+                // Already closed by the client.
+              }
+            },
+          };
+          end = stream.end;
+          streams.add(stream);
+          if (principal.kind === "changelog") {
+            publicPeers.set(stream, principal.peer);
+            expiry = setTimeout(stream.end, PUBLIC_STREAM_LIFETIME_MS);
+          }
+          heartbeat = setInterval(() => send(": ping\n\n"), HEARTBEAT_MS);
+          req.signal.addEventListener("abort", stream.end);
+          send("retry: 3000\n\n" + (principal.kind === "changelog" ? refresh : sync ? event("sync", JSON.stringify(sync)) : ""));
+          if (ended || req.signal.aborted) stream.end();
+        },
+        cancel: () => end?.(),
+      });
+    };
+    try {
+      // A public stream starts with an unconditional refresh. Admit it synchronously
+      // so even refused connections never queue behind a change-log read.
+      const body = await (principal.kind === "changelog" ? open() : inStep(open));
+      if (!body) return json({ error: "Too many connections" }, 429, { "Cache-Control": "no-store", "Retry-After": "30" });
+      // A token changed after it was judged and before its stream was there to end is judged again.
+      if (principal.kind === "token") {
+        const again = await auth.authenticate(req);
+        if (!again) throw new HttpError(401, { error: "Authentication required" });
+        authorize(again, "read");
+      }
+      return new Response(body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
+    } catch (err) {
+      end?.();
+      throw err;
+    }
+  }
+
+  /** Ends open event streams, whose clients reconnect. `stopping` ends those let in later too, which would keep the server from stopping. */
+  function endStreams(stopping = false): void {
+    ended = stopping;
+    for (const s of [...streams]) s.end();
+  }
+
+  return { revision, publish, installedChanged, events, endStreams };
+}
