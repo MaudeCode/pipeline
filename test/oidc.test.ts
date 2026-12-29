@@ -21,7 +21,7 @@ afterEach(async () => {
 
 const ADA: FakeUser = { sub: "user-ada", name: "Ada Lovelace", email: "ada@example.test", groups: ["scheduler-admins"] };
 
-async function setup() {
+async function setup(env: Record<string, string> = {}) {
   // openid-client validates JWT dates against the system clock. Keep the issuer on that same instant.
   const issuedAt = Date.parse("2026-11-02T12:00:00Z");
   setSystemTime(issuedAt);
@@ -33,6 +33,7 @@ async function setup() {
       OIDC_CLIENT_SECRET: idp.clientSecret,
       PUBLIC_URL: "http://localhost:8080",
       OIDC_ALLOWED_GROUPS: "scheduler-admins, operators",
+      ...env,
     },
   });
 }
@@ -50,8 +51,12 @@ function setCookie(res: Response, name: string): string | undefined {
 const cookieValue = (header: string | undefined) => header?.split(";")[0]!.split("=")[1] ?? "";
 
 /** Start a sign-in, let the provider approve it, and deliver the callback. */
-async function signIn(user: FakeUser, opts: { fault?: TokenFault; tamper?: (url: URL) => void; withoutCookie?: boolean; delayMs?: number; nativeChallenge?: string } = {}) {
-  const start = await browser("/auth/oidc/login" + (opts.nativeChallenge ? `?native_challenge=${opts.nativeChallenge}` : ""));
+async function signIn(user: FakeUser, opts: { fault?: TokenFault; tamper?: (url: URL) => void; withoutCookie?: boolean; delayMs?: number; nativeChallenge?: string; nativeCallback?: string } = {}) {
+  const params = new URLSearchParams();
+  if (opts.nativeChallenge !== undefined) params.set("native_challenge", opts.nativeChallenge);
+  if (opts.nativeCallback !== undefined) params.set("native_callback", opts.nativeCallback);
+  const query = params.size ? `?${params.toString()}` : "";
+  const start = await browser(`/auth/oidc/login${query}`);
   const loginCookie = setCookie(start, "gs_oidc");
   const back = new URL(idp.approve(start.headers.get("location")!, user, opts.fault));
   opts.tamper?.(back);
@@ -144,6 +149,73 @@ describe("OIDC sign-in", () => {
     const cookie = `gs_session=${cookieValue(setCookie(signedIn, "gs_session"))}`;
     expect((await (await browser("/api/meta", { cookie })).json()).session.name).toBe(ADA.name);
     expect((await exchange(verifier)).status).toBe(401);
+  });
+
+  test("system sign-in uses HTTPS Universal Link callback when requested on an HTTPS PUBLIC_URL and keeps custom-scheme fallback for older clients", async () => {
+    await setup({ PUBLIC_URL: "https://pipeline.example.test" });
+    const verifier = "u".repeat(43);
+    const nativeChallenge = createHash("sha256").update(verifier).digest("base64url");
+
+    const { callback } = await signIn(ADA, { nativeChallenge, nativeCallback: "https" });
+    expect(callback.status).toBe(302);
+    expect(setCookie(callback, "gs_session")).toBeUndefined();
+    const handoff = new URL(callback.headers.get("location")!);
+    expect(handoff.origin).toBe("https://pipeline.example.test");
+    expect(handoff.pathname).toBe("/auth/native/callback");
+    expect(handoff.searchParams.get("state")).toBe(nativeChallenge);
+    const code = handoff.searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    const signedIn = await h.app.fetch(new Request(`${TEST_ORIGIN}/auth/native/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, verifier }),
+    }));
+    expect(signedIn.status).toBe(200);
+    const cookie = `gs_session=${cookieValue(setCookie(signedIn, "gs_session"))}`;
+    expect((await (await browser("/api/meta", { cookie })).json()).session.name).toBe(ADA.name);
+
+    // Older clients omitting native_callback keep the custom-scheme handoff during rolling upgrades.
+    const legacy = await signIn(ADA, { nativeChallenge });
+    const legacyHandoff = new URL(legacy.callback.headers.get("location")!);
+    expect([legacyHandoff.protocol, legacyHandoff.host, legacyHandoff.pathname]).toEqual(["house.thezoo.githubscheduler:", "sign-in", ""]);
+
+    // Malformed or uncoupled native_callback values are rejected without starting login.
+    expect((await browser(`/auth/oidc/login?native_challenge=${nativeChallenge}&native_callback=other`)).status).toBe(400);
+    expect((await browser("/auth/oidc/login?native_callback=https")).status).toBe(400);
+  });
+
+  test("HTTPS native callback is rejected when PUBLIC_URL is plain HTTP", async () => {
+    await setup({ PUBLIC_URL: "http://localhost:8080" });
+    const nativeChallenge = createHash("sha256").update("h".repeat(43)).digest("base64url");
+    const response = await browser(`/auth/oidc/login?native_challenge=${nativeChallenge}&native_callback=https`);
+    expect(response.status).toBe(400);
+    expect(setCookie(response, "gs_oidc")).toBeUndefined();
+  });
+
+  test("apple-app-site-association is served unauthenticated only when IOS_APPLE_TEAM_ID is configured", async () => {
+    await setup();
+    expect((await browser("/.well-known/apple-app-site-association")).status).toBe(404);
+
+    await h.restart({ IOS_APPLE_TEAM_ID: "Q28NF3NH3D" });
+    const res = await browser("/.well-known/apple-app-site-association");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/^application\/json\b/);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      applinks: {
+        details: [
+          {
+            appIDs: ["Q28NF3NH3D.house.thezoo.githubscheduler"],
+            components: [{ "/": "/auth/native/callback" }],
+          },
+        ],
+      },
+      webcredentials: {
+        apps: ["Q28NF3NH3D.house.thezoo.githubscheduler"],
+      },
+    });
+    expect((await browser("/.well-known/apple-app-site-association", { method: "POST" })).status).toBe(404);
   });
 
   test("an expired phone handoff cannot establish a session", async () => {
@@ -828,6 +900,14 @@ describe("OIDC configuration", () => {
     expect(error({ ...oidc, OIDC_ALLOWED_GROUPS: " , " })).toContain("OIDC_ALLOWED_GROUPS must list at least one group");
     expect(error({ ...oidc, OIDC_ISSUER_URL: "http://sso.example.test" })).toContain("OIDC_ISSUER_URL must be an https URL");
     expect(loadConfig(base).oidc).toBeNull();
+  });
+
+  test("IOS_APPLE_TEAM_ID defaults unset and validates Apple Team ID format", () => {
+    expect(loadConfig(base).iosAppleTeamId).toBeNull();
+    expect(loadConfig({ ...base, IOS_APPLE_TEAM_ID: "  " }).iosAppleTeamId).toBeNull();
+    expect(loadConfig({ ...base, IOS_APPLE_TEAM_ID: "Q28NF3NH3D" }).iosAppleTeamId).toBe("Q28NF3NH3D");
+    expect(error({ IOS_APPLE_TEAM_ID: "q28nf3nh3d" })).toContain("IOS_APPLE_TEAM_ID");
+    expect(error({ IOS_APPLE_TEAM_ID: "SHORT" })).toContain("IOS_APPLE_TEAM_ID");
   });
 
   test("the client secret can come from a file", () => {

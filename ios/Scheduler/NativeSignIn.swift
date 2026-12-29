@@ -5,9 +5,7 @@ import WebKit
 
 @MainActor
 final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
-    // Keep in sync with DUO_CALLBACK_SCHEME in src/oidc.ts.
-    private static let callbackScheme = "house.thezoo.githubscheduler"
-    typealias SignInSession = @MainActor (URL) async throws -> URL
+    typealias SignInSession = @MainActor (URL, SchedulerOrigin.NativeCallback) async throws -> URL
 
     private let signInSession: SignInSession?
     private var signInTask: Task<Void, Never>?
@@ -45,15 +43,13 @@ final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                 try Task.checkCancellation()
                 let verifier = Self.base64URL(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
                 let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
-                guard let start = SchedulerOrigin.nativeLoginURL(origin: origin, challenge: challenge) else {
+                guard let expectedCallback = SchedulerOrigin.nativeCallback(origin: origin),
+                      let start = SchedulerOrigin.nativeLoginURL(origin: origin, challenge: challenge) else {
                     throw SignInError.presentation
                 }
-                let callback = try await (self.signInSession ?? self.systemSignIn)(start)
+                let callback = try await (self.signInSession ?? self.systemSignIn)(start, expectedCallback)
                 try Task.checkCancellation()
-                guard let fields = URLComponents(url: callback, resolvingAgainstBaseURL: false),
-                      fields.scheme == Self.callbackScheme, fields.host == "sign-in", fields.path.isEmpty,
-                      fields.queryItems?.first(where: { $0.name == "state" })?.value == challenge,
-                      let code = fields.queryItems?.first(where: { $0.name == "code" })?.value,
+                guard let code = SchedulerOrigin.nativeHandoffCode(callback: callback, origin: origin, expected: expectedCallback, challenge: challenge),
                       isScheduler(web.url) else { throw SignInError.denied }
                 // The POST runs in WebKit's cookie store. Only Pipeline sets the HttpOnly session cookie.
                 _ = try await web.callAsyncJavaScript("""
@@ -87,10 +83,19 @@ final class NativeSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         return alert
     }
 
-    private func systemSignIn(_ url: URL) async throws -> URL {
+    static func sessionCallback(for callback: SchedulerOrigin.NativeCallback) -> ASWebAuthenticationSession.Callback {
+        switch callback {
+        case let .https(host, path):
+            .https(host: host, path: path)
+        case let .customScheme(scheme):
+            .customScheme(scheme)
+        }
+    }
+
+    private func systemSignIn(_ url: URL, callback: SchedulerOrigin.NativeCallback) async throws -> URL {
         defer { authentication = nil }
         return try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(Self.callbackScheme)) { result, error in
+            let session = ASWebAuthenticationSession(url: url, callback: Self.sessionCallback(for: callback)) { result, error in
                 if let result { continuation.resume(returning: result) }
                 else { continuation.resume(throwing: error ?? SignInError.denied) }
             }

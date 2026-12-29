@@ -39,6 +39,7 @@
 		3800861A702B645F2C25C0E2 /* Scheduler.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = Scheduler.icon; sourceTree = "<group>"; };
 		3E6F7FCD4014A6FC8D9AEAD2 /* Scheduler.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Scheduler.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		46FD1622F79EB4B2696B2261 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		A76A00000000000000000007 /* Scheduler.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Scheduler.entitlements; sourceTree = "<group>"; };
 		5188D04EC29F99DDD02E3199 /* SchedulerUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SchedulerUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		66978E7DC06C39670F4DCCD9 /* SchedulerRail.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = SchedulerRail.js; sourceTree = "<group>"; };
 		160000000000000000000023 /* SchedulerTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SchedulerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -81,6 +82,7 @@
 				A76A00000000000000000005 /* UnavailableOverlay.swift */,
 				66978E7DC06C39670F4DCCD9 /* SchedulerRail.js */,
 				46FD1622F79EB4B2696B2261 /* Info.plist */,
+				A76A00000000000000000007 /* Scheduler.entitlements */,
 			);
 			path = Scheduler;
 			sourceTree = "<group>";
@@ -272,6 +274,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = Scheduler;
+				CODE_SIGN_ENTITLEMENTS = Scheduler/Scheduler.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = Scheduler/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -355,6 +358,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = Scheduler;
+				CODE_SIGN_ENTITLEMENTS = Scheduler/Scheduler.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = Scheduler/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

@@ -242,8 +242,10 @@ final class SchedulerControllerTests: XCTestCase {
         let origin = try configuredOrigin()
         let attackerChallenge = "attacker_0123456789012345678901234567890123"
         var capturedURL: URL?
-        let nativeSignIn = NativeSignIn { url in
+        var capturedCallback: SchedulerOrigin.NativeCallback?
+        let nativeSignIn = NativeSignIn { url, callback in
             capturedURL = url
+            capturedCallback = callback
             throw ASWebAuthenticationSessionError(.canceledLogin)
         }
         let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
@@ -278,10 +280,84 @@ final class SchedulerControllerTests: XCTestCase {
         XCTAssertEqual(components.path, "/auth/oidc/login")
         XCTAssertNil(components.fragment)
         let queryItems = try XCTUnwrap(components.queryItems)
-        XCTAssertEqual(queryItems.map(\.name), ["native_challenge"])
-        let challenge = try XCTUnwrap(queryItems.first?.value)
+        let isHttps = origin.scheme?.lowercased() == "https"
+        XCTAssertEqual(queryItems.map(\.name), isHttps ? ["native_challenge", "native_callback"] : ["native_challenge"])
+        let challenge = try XCTUnwrap(queryItems.first { $0.name == "native_challenge" }?.value)
         XCTAssertNotEqual(challenge, attackerChallenge)
         XCTAssertEqual(challenge.count, 43)
+        if isHttps {
+            XCTAssertEqual(queryItems.first { $0.name == "native_callback" }?.value, "https")
+        }
+        XCTAssertEqual(capturedCallback, SchedulerOrigin.nativeCallback(origin: origin))
+    }
+
+    func testNativeSignInUsesHttpsCallbackOnHttpsOriginAndRejectsCustomScheme() async throws {
+        let httpsOrigin = try XCTUnwrap(URL(string: "https://pipeline.example"))
+        let expectedCallback = try XCTUnwrap(SchedulerOrigin.nativeCallback(origin: httpsOrigin))
+        XCTAssertEqual(expectedCallback, .https(host: "pipeline.example", path: "/auth/native/callback"))
+
+        let sessionCallback = NativeSignIn.sessionCallback(for: expectedCallback)
+        XCTAssertTrue(sessionCallback.matchesURL(try XCTUnwrap(URL(string: "https://pipeline.example/auth/native/callback?code=ok&state=s"))))
+        XCTAssertFalse(sessionCallback.matchesURL(try XCTUnwrap(URL(string: "house.thezoo.githubscheduler://sign-in?code=ok&state=s"))))
+        XCTAssertFalse(sessionCallback.matchesURL(try XCTUnwrap(URL(string: "https://other.example/auth/native/callback?code=ok&state=s"))))
+        XCTAssertFalse(sessionCallback.matchesURL(try XCTUnwrap(URL(string: "https://pipeline.example/wrong?code=ok&state=s"))))
+
+        var capturedURL: URL?
+        var capturedCallback: SchedulerOrigin.NativeCallback?
+        let nativeSignIn = NativeSignIn { url, callback in
+            capturedURL = url
+            capturedCallback = callback
+            let challenge = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "native_challenge" })?.value ?? ""
+            return try XCTUnwrap(URL(string: "house.thezoo.githubscheduler://sign-in?code=spoofed&state=\(challenge)"))
+        }
+        let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let presenter = UIViewController()
+        presenter.view.addSubview(web)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = presenter
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            nativeSignIn.cancel()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        defer { _ = window }
+
+        final class LoadWaiter: NSObject, WKNavigationDelegate {
+            var expected: WKNavigation?
+            var finished = false
+            func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                if navigation === expected { finished = true }
+            }
+        }
+        let waiter = LoadWaiter()
+        web.navigationDelegate = waiter
+        waiter.expected = web.loadHTMLString(
+            #"<!doctype html><html><body><a id="login" data-native-handoff="1" href="/auth/oidc/login">Sign in</a></body></html>"#,
+            baseURL: httpsOrigin
+        )
+        try await waitFor("https sign-in page load") { waiter.finished }
+
+        nativeSignIn.startSignIn(origin: httpsOrigin, in: web, presenter: presenter) { url in
+            guard let url else { return false }
+            return SchedulerOrigin.matches(origin: httpsOrigin, scheme: url.scheme, host: url.host, port: url.port)
+        }
+        try await waitFor("denied sign-in alert") {
+            !nativeSignIn.isSigningIn && presenter.presentedViewController is UIAlertController
+        }
+
+        let start = try XCTUnwrap(capturedURL)
+        let items = try XCTUnwrap(URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(items.map(\.name), ["native_challenge", "native_callback"])
+        XCTAssertEqual(items.first { $0.name == "native_callback" }?.value, "https")
+        XCTAssertEqual(capturedCallback, expectedCallback)
+        let alert = try XCTUnwrap(presenter.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.message, "Pocket ID sign-in was denied or expired.")
     }
 
     func testCancelledSignInIsSilentButExchangeFailureOffersAnotherAttempt() throws {

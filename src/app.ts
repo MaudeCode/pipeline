@@ -18,7 +18,7 @@ import {
 import { Logger, registerDatabaseSecret } from "./log";
 import { createMcp } from "./mcp";
 import { CowtailNotifier } from "./notify";
-import { CALLBACK_PATH, Oidc, PKCE_TOKEN_PATTERN, SignInBusyError } from "./oidc";
+import { AASA_PATH, appleAppSiteAssociation, CALLBACK_PATH, Oidc, PKCE_TOKEN_PATTERN, SignInBusyError } from "./oidc";
 import { createPages, DUO_USER_AGENT_PREFIX, SECURITY_HEADERS, sessionView, signedInDocument } from "./pages";
 import {
   buildView, catalogView, changelogView, cleanupView, distributionView, FLAG_STATES, flagView, jobView,
@@ -1632,6 +1632,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         return json({ error: "Unavailable" }, 503, { "Cache-Control": "no-store" });
       }
     }
+    if (method === "GET" && path === AASA_PATH && config.iosAppleTeamId) {
+      return json(appleAppSiteAssociation(config.iosAppleTeamId));
+    }
     if (path === "/healthz") return json({ status: "ok" });
     if (path === "/readyz") {
       // Null when the database does not answer.
@@ -1669,7 +1672,15 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (method === "GET" && path === "/auth/oidc/login" && oidc) {
       const challenge = url.searchParams.get("native_challenge");
       if (challenge !== null && !PKCE_TOKEN_PATTERN.test(challenge)) return json({ error: "Invalid sign-in challenge" }, 400);
-      return beginOidc(req, server, { nativeChallenge: challenge ?? undefined });
+      const callback = url.searchParams.get("native_callback");
+      if (callback !== null) {
+        if (!challenge || callback !== "https") return json({ error: "Invalid sign-in callback" }, 400);
+        if (!oidc.supportsHttpsNativeCallback) return json({ error: "HTTPS native callback requires an HTTPS PUBLIC_URL" }, 400);
+      }
+      return beginOidc(req, server, {
+        nativeChallenge: challenge ?? undefined,
+        nativeCallback: callback === "https" ? "https" : undefined,
+      });
     }
     if (method === "POST" && path === "/auth/native/exchange" && oidc) {
       const retry = nativeExchangeLimiter.take(clientKey(req, server));
@@ -1694,7 +1705,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       }
       if (result.nativeChallenge) {
         return new Response(null, { status: 302, headers: {
-          Location: (await oidc.handoff(result, result.nativeChallenge)).href,
+          Location: (await oidc.handoff(result, result.nativeChallenge, result.nativeCallback)).href,
           "Cache-Control": "no-store", "Set-Cookie": oidc.clearLoginCookie(),
         } });
       }
@@ -1799,7 +1810,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     if (!res.headers.has("cache-control")) res.headers.set("Cache-Control", "no-store");
     // Anything a signed-in browser asks for keeps its session going: a page, or the requests an open page makes.
     // Not when this response already sets the session (signing in or out), which must stand.
-    if (!path.startsWith("/changelog/") && !pages.isStatic(path) && !res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))) {
+    if (!path.startsWith("/changelog/") && path !== AASA_PATH && !pages.isStatic(path) && !res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))) {
       const renewed = await auth.renewSession(req).catch((err) => {
         if (!(err instanceof DatabaseUnavailable)) throw err;
         return null; // The next request renews it.
