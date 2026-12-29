@@ -701,4 +701,67 @@ final class SchedulerControllerTests: XCTestCase {
             "updateFilterSheet must send closeFilters when unavailableOverlay is showing (got \(offlineCommands))"
         )
     }
+
+    func testUserContentControllerDoesNotStronglyRetainSchedulerController() {
+        let web = RecordingWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        weak var weakController: SchedulerController?
+        autoreleasepool {
+            let controller = SchedulerController(webView: web)
+            controller.loadViewIfNeeded()
+            weakController = controller
+        }
+        XCTAssertNil(weakController, "WKUserContentController must not retain SchedulerController strongly")
+    }
+
+    func testAttachSkipsRedundantNavigationBarAndToolbarHiddenUpdates() throws {
+        final class RecordingNavigationController: UINavigationController {
+            var navBarHiddenCalls = 0
+            var toolbarHiddenCalls = 0
+            override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
+                navBarHiddenCalls += 1
+                super.setNavigationBarHidden(hidden, animated: animated)
+            }
+            override func setToolbarHidden(_ hidden: Bool, animated: Bool) {
+                toolbarHiddenCalls += 1
+                super.setToolbarHidden(hidden, animated: animated)
+            }
+        }
+        let (controller, _, _) = try fixture()
+        let tabs: [[String: Any]] = [["path": "/", "name": "Schedules", "symbol": "calendar"]]
+        let actionZero: [[String: Any]] = [[
+            "path": "filter", "name": "Filter schedules", "symbol": "line.3.horizontal.decrease", "badge": 0
+        ]]
+        let actionOne: [[String: Any]] = [[
+            "path": "filter", "name": "Filter schedules", "symbol": "line.3.horizontal.decrease", "badge": 1
+        ]]
+        controller.receiveRailMessage([
+            "generation": 0, "tabs": tabs, "actions": actionZero,
+            "tab": "/", "context": "ctx-1", "back": false, "modal": false
+        ])
+        let content = UIViewController()
+        let nav = RecordingNavigationController(rootViewController: content)
+        nav.setNavigationBarHidden(true, animated: false)
+        nav.setToolbarHidden(false, animated: false)
+        controller.setViewControllers([nav], animated: false)
+        nav.navBarHiddenCalls = 0
+        nav.toolbarHiddenCalls = 0
+
+        // Another publish with unchanged bar/toolbar visibility must not invoke setNavigationBarHidden or setToolbarHidden.
+        controller.receiveRailMessage([
+            "generation": 0, "tabs": tabs, "actions": actionOne,
+            "tab": "/", "context": "ctx-2", "back": false, "modal": false
+        ])
+        XCTAssertEqual(nav.navBarHiddenCalls, 0, "unchanged navigation bar visibility must not call setNavigationBarHidden")
+        XCTAssertEqual(nav.toolbarHiddenCalls, 0, "unchanged toolbar visibility must not call setToolbarHidden")
+
+        // Flipping visibility must apply the update once.
+        controller.receiveRailMessage([
+            "generation": 0, "tabs": tabs, "actions": [],
+            "tab": "/", "context": "ctx-3", "back": true, "backLabel": "Back to schedules", "modal": false
+        ])
+        XCTAssertEqual(nav.navBarHiddenCalls, 1)
+        XCTAssertEqual(nav.toolbarHiddenCalls, 1)
+        XCTAssertFalse(nav.isNavigationBarHidden)
+        XCTAssertTrue(nav.isToolbarHidden)
+    }
 }

@@ -124,7 +124,7 @@ cases.set("flag-import", ({ page, origin, engine }) => checkFlagImport(page, ori
 cases.set("connections", ({ page, origin, h, engine }) => checkConnections(page, origin, h, shotSizes(page, engine, "connections", true)));
 cases.set("flag-history", ({ page, origin }) => checkFlagHistory(page, origin));
 cases.set("flags", ({ page, origin }) => checkFlags(page, origin));
-cases.set("duo", ({ context, origin, engine, h }) => checkDuo(context, origin, sizes, out, engine, h));
+cases.set("duo", ({ browser, context, origin, engine, h }) => checkDuo(browser, context, origin, sizes, out, engine, h));
 cases.set("refreshes", checkLiveRefreshes);
 cases.set("state-races", checkStateRaces);
 cases.set("age", ({ context, origin, h }) => checkAnswerAge(context, origin, h));

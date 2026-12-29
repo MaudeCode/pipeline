@@ -166,8 +166,10 @@ export function firstView(page, path) {
 export async function installRailPage(page, position = null) {
   await page.addInitScript({ content: `
     window.webkit = { messageHandlers: { schedulerRail: { postMessage(state) {
-      if (state.position) window.railPosition = state.position;
-      else if (typeof state.refreshing === "boolean") window.refreshing = state.refreshing;
+      if (state.position) {
+        window.railPosition = state.position;
+        window.railPositionCount = (window.railPositionCount || 0) + 1;
+      } else if (typeof state.refreshing === "boolean") window.refreshing = state.refreshing;
       else window.railState = state;
     } } } };
     ${SCHEDULER_RAIL_SCRIPT}

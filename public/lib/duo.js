@@ -99,11 +99,12 @@ export function startRail(refresh) {
     const back = !!panel || detailOnly() || !!history.state?.railRelated;
     const detailBack = detailOnly() ? /** @type {HTMLElement | null} */ (document.querySelector(".detail-bar .back")) : null;
     const backLabel = !back ? null : panel ? "Close" : (detailBack?.getAttribute("aria-label") || detailBack?.title || "Back");
+    const actionTokens = actions.map(a => `${a.path ?? ""}:${a.badge}:${a.url ?? ""}`).join("\n");
     return {
       tab: current?.pathname === "/feature-flags" ? "/releases" : current?.pathname,
       tabs: destinations.map(a => ({ path: a.pathname, name: a.title, symbol: a.dataset.symbol || undefined, badge: navBadge(a) })),
       filters: filterState(), actions, modal: !!panel, back, backLabel,
-      context: JSON.stringify([documentId, location.href, panel?.id, actions, document.querySelector(".detail-bar [data-rail-tool=github]")?.getAttribute("href")]),
+      context: `${documentId}\0${location.href}\0${panel?.id ?? ""}\0${actionTokens}`,
     };
   }
   let sent = "";
@@ -132,10 +133,20 @@ export function startRail(refresh) {
       return {};
     }
   };
-  const scroller = () => document.querySelector(".list-pane") ?? document.querySelector("main");
+  /** @type {Element | null} */
+  let cachedListPane = null;
+  /** @type {Element | null} */
+  let cachedDetailPane = null;
+  const scroller = () => {
+    if (cachedListPane && cachedListPane.isConnected !== false) return cachedListPane;
+    return (cachedListPane = document.querySelector(".list-pane") ?? document.querySelector("main"));
+  };
   let listScroll = places()[current.pathname]?.scroll ?? 0;
   const address = () => location.pathname + location.search;
-  const detailPane = () => document.querySelector(".detail-pane");
+  const detailPane = () => {
+    if (cachedDetailPane && cachedDetailPane.isConnected !== false) return cachedDetailPane;
+    return (cachedDetailPane = document.querySelector(".detail-pane"));
+  };
   const saved = places()[current.pathname];
   /** @type {Position | null} */
   let restore = saved?.url === address() ? saved : null;
@@ -146,19 +157,38 @@ export function startRail(refresh) {
     return { url: address(), scroll: pendingList || (pane?.checkVisibility() ? pane.scrollTop : listScroll),
       detail: detail?.checkVisibility() ? detail.scrollTop : 0 };
   }
+  const SCROLL_SAVE_DEBOUNCE_MS = 150;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let scrollTimer = null;
+  function cancelScrollSave() {
+    if (scrollTimer !== null) {
+      clearTimeout(scrollTimer);
+      scrollTimer = null;
+    }
+  }
   function savePosition() {
+    cancelScrollSave();
     if (restore && restore.url !== address()) restore = null;
     bridge?.savePosition?.(restore ?? position());
   }
-  let scrollFrame = 0;
+  function flushScrollSave() {
+    if (scrollTimer === null) return;
+    savePosition();
+  }
   document.addEventListener("scroll", event => {
     const pane = scroller();
-    if (event.target === pane && pane?.checkVisibility()) listScroll = pane.scrollTop;
-    else if (event.target !== detailPane()) return;
-    if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
-      scrollFrame = 0;
+    if (pane && event.target === pane) listScroll = pane.scrollTop;
+    else {
+      const detail = cachedDetailPane && cachedDetailPane.isConnected !== false
+        ? cachedDetailPane
+        : (event.target instanceof Element && event.target.matches(".detail-pane") ? detailPane() : null);
+      if (!detail || event.target !== detail) return;
+    }
+    cancelScrollSave();
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
       savePosition();
-    });
+    }, SCROLL_SAVE_DEBOUNCE_MS);
   }, { passive: true, capture: true });
   const remember = () => {
     const all = places();
@@ -235,10 +265,10 @@ export function startRail(refresh) {
       } catch {}
     }
   });
-  addEventListener("pagehide", () => { remember(); editor = null; });
+  addEventListener("pagehide", () => { flushScrollSave(); cancelScrollSave(); remember(); editor = null; });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flushScrollSave(); });
   addEventListener("popstate", () => { editor = null; publish(); });
   shell.schedulerRail = (action, path, context, value, revision = 0) => {
-    const next = state();
     // Filter changes rewrite the URL. Bind edits to this opening of the sheet across those URL changes.
     if (action === "setFilter" || action === "closeFilters") {
       if (!editor || editor.id !== context) return;
@@ -254,6 +284,7 @@ export function startRail(refresh) {
       publish();
       return;
     }
+    const next = state();
     if (context !== next.context) { publish(); return; }
     if (action === "back" && next.back) {
       const panel = activePanel();

@@ -21,6 +21,7 @@ interface Window {
   refreshing: boolean;
   railOpened?: string;
   railPosition: RailPosition;
+  railPositionCount?: number;
   railState: RailState;
   oldRail: RailState;
   schedulerRail(action: string, path: string, context: string, value?: string, revision?: number): void;

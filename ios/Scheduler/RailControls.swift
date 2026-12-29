@@ -36,7 +36,10 @@ extension UITabBarController {
             setTabBarHidden(false, animated: false)
         }
         for (tab, controller) in zip(tabsToShow, viewControllers ?? []) {
-            controller.tabBarItem.badgeValue = tab.badge.flatMap { $0 > 0 ? String($0) : nil }
+            let badgeValue = tab.badge.flatMap { $0 > 0 ? String($0) : nil }
+            if controller.tabBarItem.badgeValue != badgeValue {
+                controller.tabBarItem.badgeValue = badgeValue
+            }
         }
     }
 }
@@ -58,7 +61,7 @@ extension UIViewController {
                 navigationItem.leftBarButtonItem = item
             }
             if item.image != image { item.image = image }
-        } else {
+        } else if navigationItem.leftBarButtonItem != nil {
             navigationItem.leftBarButtonItem = nil
         }
         let previous = toolbarItems ?? []
@@ -75,10 +78,11 @@ extension UIViewController {
                 item.accessibilityLabel = action.name
             }
             if item.image != image { item.image = image }
-            if let count = action.badge, count > 0 { item.badge = .count(count) }
-            else { item.badge = nil }
+            let badge: UIBarButtonItem.Badge? = action.badge.flatMap { $0 > 0 ? .count($0) : nil }
+            if item.badge != badge { item.badge = badge }
             let summary = action.accessibilityValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            item.accessibilityValue = summary?.isEmpty == false ? summary : nil
+            let accessibilityValue = summary?.isEmpty == false ? summary : nil
+            if item.accessibilityValue != accessibilityValue { item.accessibilityValue = accessibilityValue }
             return item
         }
         if !previous.elementsEqual(items, by: { $0 === $1 }) { setToolbarItems(items, animated: false) }
