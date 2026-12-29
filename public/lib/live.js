@@ -4,6 +4,7 @@ import { $, tick } from "../ui/elements.js";
 import { notify } from "../ui/notify.js";
 import { firstView } from "./cache.js";
 import { startRail } from "./duo.js";
+import { sameName } from "./format.js";
 import { abortDeparture, api, currentDeparture, resetDeparture, setActiveRead } from "./http.js";
 
 /** @typedef {{ resource: string, repository?: string, id?: number, seen?: string }} Change `seen` is a revision: an answer at least that new shows the change already. */
@@ -30,7 +31,7 @@ function relevant({ resource, repository }) {
   if (resource === "distribution") return pageName === "releases" || pageName === "connections";
   if (resource === "runs" || resource === "run") {
     const selected = new URLSearchParams(location.search).get("repository");
-    return pageName === "runs" && (!selected || !repository || selected.toLowerCase() === repository.toLowerCase());
+    return pageName === "runs" && (!selected || !repository || sameName(selected, repository));
   }
   return pageName === resource;
 }

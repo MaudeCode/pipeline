@@ -4,7 +4,7 @@ import { installedRepositories, repositoryChoices, repositoryLink } from "./ui/r
 import { showChecked } from "./ui/checked.js";
 import { listFilters } from "./ui/filters.js";
 import { readGroup, following, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
-import { pageTitle, plural, when } from "./lib/format.js";
+import { pageTitle, plural, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList } from "./ui/detail.js";
 import { $, badge, bone, button, durationEl, el, githubLink, relativeEl, show, toneDot } from "./ui/elements.js";
 import { runItem, skeletonItems, skeletonList } from "./ui/list.js";
@@ -240,7 +240,7 @@ async function read(changes, fresh) {
     if (!from) return;
     // A change named for another run is not about the jobs already on screen.
     if (!replacement && detail && "run" in detail && detail.jobs && String(detail.run.id) === id && changes?.every((c) =>
-      (c.resource === "runs" || c.resource === "run") && ((c.id && String(c.id) !== id) || (c.repository && c.repository.toLowerCase() !== from.toLowerCase()))
+      (c.resource === "runs" || c.resource === "run") && ((c.id && String(c.id) !== id) || (c.repository && !sameName(c.repository, from)))
     )) return;
     const next = await detailReads.get(`/api/runs/${id}?${new URLSearchParams({ repository: from })}`)
       .catch((err) => ({ error: err.message, retryable: err.retryable }));

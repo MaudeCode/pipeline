@@ -1,13 +1,13 @@
 // @ts-check
 // Schedule editor modal: cascading org/repository selects, workflow/ref/timezone comboboxes, cron repeat builder, preview, and submission.
-import { CRON_SHAPES } from "../lib/format.js";
+import { formatZoned, parseCronShape } from "../lib/format.js";
 import { api, readGroup } from "../lib/http.js";
 import { refresh } from "../lib/live.js";
 import { Combobox, keepCurrent } from "./combobox.js";
 import { formDialog } from "./dialog.js";
 import { $, el } from "./elements.js";
 import { notify } from "./notify.js";
-import { repositorySelects } from "./repositories.js";
+import { installedRepositories, repositorySelects } from "./repositories.js";
 
 const FIELDS = ["name", "repository", "workflow", "ref", "cron", "timezone", "inputs"];
 const BROWSER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -127,21 +127,14 @@ export function scheduleEditor({ onSaved }) {
 
   /** Put an expression into the builder: its matching Repeat mode, or Custom. @param {string} expression */
   function showCron(expression) {
-    const pad = (/** @type {string} */ n) => n.padStart(2, "0");
-    let mode = "custom";
-    for (const [name, shape] of Object.entries(CRON_SHAPES)) {
-      const m = expression.trim().match(shape);
-      if (!m) continue;
-      const [minute = 0, hour = 0, day = 0] = m.slice(1).map(Number);
-      if (minute > 59 || (name !== "hourly" && hour > 23) || (name === "monthly" && (day < 1 || day > 28))) continue;
-      mode = name;
-      if (name === "hourly") field("f-minute").value = String(minute);
-      else field("f-time").value = `${pad(String(hour))}:${pad(String(minute))}`;
-      if (name === "weekly") field("f-weekday").value = String(day);
-      if (name === "monthly") field("f-monthday").value = String(day);
-      break;
+    const shape = parseCronShape(expression);
+    if (shape) {
+      if (shape.mode === "hourly") field("f-minute").value = String(shape.minute);
+      else field("f-time").value = shape.time;
+      if (shape.mode === "weekly") field("f-weekday").value = String(shape.day);
+      if (shape.mode === "monthly") field("f-monthday").value = String(shape.day);
     }
-    field("f-repeat").value = mode;
+    field("f-repeat").value = shape?.mode ?? "custom";
     field("f-cron").value = expression;
     syncCron();
   }
@@ -160,9 +153,8 @@ export function scheduleEditor({ onSaved }) {
       try {
         const { next } = await api("GET", `/api/cron-preview?${new URLSearchParams({ cron, timezone: timeZone })}`);
         if (seq !== previewSeq) return;
-        const format = new Intl.DateTimeFormat(undefined, { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
         const list = el("ol");
-        list.append(...next.map((/** @type {string} */ t) => el("li", format.format(new Date(t)))));
+        list.append(...next.map((/** @type {string} */ t) => el("li", formatZoned(t, timeZone))));
         $("cron-next").replaceChildren(`Next runs in ${timeZone}`, list);
       } catch (err) {
         if (seq !== previewSeq) return;
@@ -217,10 +209,10 @@ export function scheduleEditor({ onSaved }) {
     },
     /** Repositories and time zones for the editor; the repository list comes from GitHub, so it loads after the first paint. */
     async loadOptions() {
-      const meta = await api("GET", "/api/meta");
-      if (meta.repositoriesError) notify(meta.repositoriesError, true);
-      else repositories.list(meta.repositories);
-      setTimeZones(meta.timeZones);
+      await installedRepositories((listed) => repositories.list(listed), {
+        onMeta: (meta) => setTimeZones(meta.timeZones),
+        onError: (message) => notify(message, true),
+      });
     },
   };
 }

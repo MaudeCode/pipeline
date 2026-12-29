@@ -47,7 +47,7 @@ export function until(iso) {
 }
 
 // The Repeat builder in the schedule editor writes one of these cron shapes; anything else is a custom expression.
-export const CRON_SHAPES = /** @type {const} */ ({
+const CRON_SHAPES = /** @type {const} */ ({
   hourly: /^(\d{1,2}) \* \* \* \*$/,
   daily: /^(\d{1,2}) (\d{1,2}) \* \* \*$/,
   weekly: /^(\d{1,2}) (\d{1,2}) \* \* ([0-6])$/,
@@ -58,21 +58,32 @@ const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
 
 const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
 
-/** The builder shapes in words: "Daily at 03:00". Anything else is null. @param {string} cron */
-export function describeCron(cron) {
-  for (const [name, shape] of Object.entries(CRON_SHAPES)) {
+/**
+ * Parse a cron expression into one of the repeat builder's shapes, or null for a custom or out-of-bounds expression.
+ * @param {string} cron
+ * @returns {{ mode: keyof typeof CRON_SHAPES, minute: number, hour: number, day: number, time: string } | null}
+ */
+export function parseCronShape(cron) {
+  for (const [mode, shape] of /** @type {[keyof typeof CRON_SHAPES, RegExp][]} */ (Object.entries(CRON_SHAPES))) {
     const m = cron.trim().match(shape);
     if (!m) continue;
     const [minute = 0, hour = 0, day = 0] = m.slice(1).map(Number);
-    if (minute > 59 || (name !== "hourly" && hour > 23) || (name === "monthly" && (day < 1 || day > 28))) continue;
-    const at = `${pad(hour)}:${pad(minute)}`;
-    if (name === "hourly") return `Hourly at :${pad(minute)}`;
-    if (name === "daily") return `Daily at ${at}`;
-    if (name === "weekly") return `${WEEKDAYS[day]}s at ${at}`;
-    const ordinal = day === 1 ? "1st" : day === 2 ? "2nd" : day === 3 ? "3rd" : day === 21 ? "21st" : day === 22 ? "22nd" : day === 23 ? "23rd" : `${day}th`;
-    return `Monthly on the ${ordinal} at ${at}`;
+    if (minute > 59 || (mode !== "hourly" && hour > 23) || (mode === "monthly" && (day < 1 || day > 28))) continue;
+    return { mode, minute, hour, day, time: `${pad(hour)}:${pad(minute)}` };
   }
   return null;
+}
+
+/** The builder shapes in words: "Daily at 03:00". Anything else is null. @param {string} cron */
+export function describeCron(cron) {
+  const shape = parseCronShape(cron);
+  if (!shape) return null;
+  if (shape.mode === "hourly") return `Hourly at :${pad(shape.minute)}`;
+  if (shape.mode === "daily") return `Daily at ${shape.time}`;
+  if (shape.mode === "weekly") return `${WEEKDAYS[shape.day]}s at ${shape.time}`;
+  const { day } = shape;
+  const ordinal = day === 1 ? "1st" : day === 2 ? "2nd" : day === 3 ? "3rd" : day === 21 ? "21st" : day === 22 ? "22nd" : day === 23 ? "23rd" : `${day}th`;
+  return `Monthly on the ${ordinal} at ${shape.time}`;
 }
 
 /** GitHub spells owners and repositories case-insensitively. @param {string} a @param {string} b */
@@ -102,6 +113,19 @@ export function groupRepositories(list) {
   }
   for (const group of groups.values()) group.repositories.sort(byName);
   return [...groups.values()].sort((a, b) => byName(a.owner, b.owner));
+}
+
+/** @type {Map<string, Intl.DateTimeFormat>} */
+const zonedFormats = new Map();
+
+/** A moment formatted in a named IANA time zone: "Mon, Nov 2, 03:00 AM". @param {string | number | Date} date @param {string} timeZone */
+export function formatZoned(date, timeZone) {
+  let format = zonedFormats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat(undefined, { timeZone, weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    zonedFormats.set(timeZone, format);
+  }
+  return format.format(date instanceof Date ? date : new Date(date));
 }
 
 export const TIME = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
