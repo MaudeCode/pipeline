@@ -38,7 +38,8 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - &setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
@@ -74,9 +75,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - *checkout
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
+      - *setup-bun
       - run: bun install --frozen-lockfile
       - name: Reject sleeps and network-idle waits before installing browsers
         run: bun scripts/check-browser-rules.mjs
@@ -120,9 +119,7 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Smoke-test the image with a mounted data directory
         run: scripts/container-smoke.sh pipeline:local "${{ steps.build.outputs.version }}"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
+      - *setup-bun
       - name: Smoke-test the image on Postgres, and two copies of it
         run: scripts/with-postgres.sh scripts/container-smoke.sh pipeline:local "${{ steps.build.outputs.version }}"
       - name: Save the tested release image
