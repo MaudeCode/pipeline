@@ -41,6 +41,36 @@ export async function checkDialogPopover({ engine, origin, page, atRest }) {
   assert.equal(await page.locator("#status:popover-open").count(), 1, `${engine}: #status stays visible after the modal closes`);
   await page.locator("#status").click();
 
+  // Toggling a <details> element while #live-status is open must not trigger dialog:modal scans.
+  const detailsScans = await page.evaluate(async () => {
+    const script = document.querySelector('script[type="module"]');
+    if (!(script instanceof HTMLScriptElement)) throw new Error("Missing page module");
+    const { notify } = await import(new URL("./ui/notify.js", script.src).href);
+    const retry = async () => {};
+    notify("Live updates delayed", false, retry);
+    await Promise.resolve();
+    const details = document.createElement("details");
+    document.body.append(details);
+    const original = document.querySelectorAll;
+    let scans = 0;
+    try {
+      document.querySelectorAll = function (/** @type {string} */ selector) {
+        if (selector === "dialog:modal") scans++;
+        return original.call(this, selector);
+      };
+      details.open = true;
+      await Promise.resolve();
+      details.open = false;
+      await Promise.resolve();
+      return scans;
+    } finally {
+      document.querySelectorAll = original;
+      details.remove();
+      notify("", false, retry);
+    }
+  });
+  assert.equal(detailsScans, 0, `${engine}: toggling <details> does not scan dialog:modal while #live-status is visible`);
+
   // 2. Filter popover ARIA attributes, keyboard focus in/out, Escape restoration, resize repositioning, and askFor autofocus.
   await page.goto(origin + "/history");
   await page.locator("#history .timeline li").first().waitFor();

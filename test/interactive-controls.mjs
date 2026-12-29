@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { holdRoute, required } from "./browser-helpers.mjs";
+import { holdRoute, installPausedClock, required, signInPage, waitForEvents } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 
 /** Verify every visible `section.block` in `scope` links `aria-labelledby` to its own `<h3>` with unique IDs.
@@ -32,7 +32,7 @@ async function assertBlocksLabelled(page, scope, label) {
 /** Verify nested-control isolation in `<details>` (Runs jobs and repositoryPicker), valid `.versions` Custom radio
  * keyboard/pointer behavior, and table/landmark ARIA across Tokens, History, Runs, and Releases.
  * @param {import("./browser-helpers.mjs").Demo} demo */
-export async function checkInteractiveControls({ engine, origin, page, h, atRest }) {
+export async function checkInteractiveControls({ engine, origin, browser, page, h, atRest }) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await trackReads(page);
 
@@ -121,7 +121,52 @@ export async function checkInteractiveControls({ engine, origin, page, h, atRest
   await firstOrg.click();
   assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), true, `${engine}: checking org checkbox while open must not collapse <details>`);
 
-  await page.locator('#repository-list input[type="search"]').fill("cli");
+  const filterQueries = await page.evaluate(() => {
+    const list = document.getElementById("repository-list");
+    const search = list?.querySelector('input[type="search"]');
+    if (!(list instanceof HTMLElement) || !(search instanceof HTMLInputElement)) throw new Error("Missing repositoryPicker");
+    const origQS = Element.prototype.querySelector;
+    const origQSA = Element.prototype.querySelectorAll;
+    let queries = 0;
+    /** @param {string} selector */
+    Element.prototype.querySelector = function (selector) {
+      if (list.contains(this)) queries++;
+      return origQS.call(this, selector);
+    };
+    /** @param {string} selector */
+    Element.prototype.querySelectorAll = function (selector) {
+      if (list.contains(this)) queries++;
+      return origQSA.call(this, selector);
+    };
+    const setQuery = (/** @type {string} */ value) => {
+      search.value = value;
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    try {
+      setQuery("cli");
+      const cliMatches = {
+        exampleVisible: !origQS.call(list, 'input[aria-label="All repositories in example-org"]')?.closest(".repository-group")?.hasAttribute("hidden"),
+        acmeVisible: !origQS.call(list, 'input[aria-label="All repositories in acme-labs"]')?.closest(".repository-group")?.hasAttribute("hidden"),
+        noneHidden: Boolean(origQS.call(list, ".none")?.hasAttribute("hidden")),
+      };
+      setQuery("zzz-no-match");
+      const emptyVisible = !origQS.call(list, ".none")?.hasAttribute("hidden");
+      setQuery("");
+      const restored = {
+        exampleVisible: !origQS.call(list, 'input[aria-label="All repositories in example-org"]')?.closest(".repository-group")?.hasAttribute("hidden"),
+        acmeVisible: !origQS.call(list, 'input[aria-label="All repositories in acme-labs"]')?.closest(".repository-group")?.hasAttribute("hidden"),
+      };
+      setQuery("cli");
+      return { queries, cliMatches, emptyVisible, restored };
+    } finally {
+      Element.prototype.querySelector = origQS;
+      Element.prototype.querySelectorAll = origQSA;
+    }
+  });
+  assert.equal(filterQueries.queries, 0, `${engine}: repositoryPicker filtering performs zero per-keystroke DOM queries`);
+  assert.deepEqual(filterQueries.cliMatches, { exampleVisible: false, acmeVisible: true, noneHidden: true }, `${engine}: filtering keeps only matching org`);
+  assert.equal(filterQueries.emptyVisible, true, `${engine}: non-matching query reveals .none message`);
+  assert.deepEqual(filterQueries.restored, { exampleVisible: true, acmeVisible: true }, `${engine}: clearing filter restores all org groups`);
   assert.equal(await page.locator('#repository-list input[aria-label="All repositories in example-org"]').isVisible(), false, `${engine}: filtering hides non-matching org checkbox`);
   assert.equal(await page.locator('#repository-list input[aria-label="All repositories in acme-labs"]').isVisible(), true, `${engine}: filtering keeps matching org checkbox visible`);
   await page.locator("#editor .dialog-head button").first().click();
@@ -223,7 +268,69 @@ export async function checkInteractiveControls({ engine, origin, page, h, atRest
   assert.notEqual(railBrand.h1Display, "none", `${engine}: rail .brand h1 must use sr-only clipping, not display: none`);
   assert.equal(await page.getByRole("link", { name: "Pipeline" }).count(), 1, `${engine}: rail .brand exposes accessible link name "Pipeline"`);
   assert.equal(await page.getByRole("heading", { level: 1, name: "Pipeline" }).count(), 1, `${engine}: rail page retains an accessible <h1>`);
+
+  // Same-breakpoint resize triggers zero data-side or #side-toggle attribute writes.
+  const unchangedResizeMutations = await page.evaluate(async () => {
+    const toggle = document.getElementById("side-toggle");
+    if (!toggle) throw new Error("Missing #side-toggle");
+    let mutations = 0;
+    const observer = new MutationObserver((records) => { mutations += records.length; });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-side"] });
+    observer.observe(toggle, { attributes: true, attributeFilter: ["title", "aria-label", "aria-expanded"] });
+    try {
+      window.dispatchEvent(new Event("resize"));
+      await Promise.resolve();
+      return mutations;
+    } finally {
+      observer.disconnect();
+    }
+  });
+  assert.equal(unchangedResizeMutations, 0, `${engine}: unchanged resize writes neither data-side nor #side-toggle attributes`);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForFunction(() => document.documentElement.dataset.side === "full");
+
+  // 5b. Combobox ArrowDown/ArrowUp moves aria-selected and aria-activedescendant in O(1) without recreating <li> nodes.
+  await page.locator("#new-schedule").click();
+  await page.locator("#editor[open]").waitFor();
+  await page.locator("#f-timezone:not([disabled])").waitFor();
+  await page.locator("#f-timezone").focus();
+  await page.locator('#l-timezone li[role="option"]').first().waitFor();
+  const comboResult = await page.evaluate(() => {
+    const input = document.getElementById("f-timezone");
+    const list = document.getElementById("l-timezone");
+    if (!(input instanceof HTMLInputElement) || !list) throw new Error("Missing timezone combobox");
+    const initialNodes = [...list.children];
+    const startIdx = initialNodes.findIndex((li) => li.getAttribute("aria-selected") === "true");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    const afterDownNodes = [...list.children];
+    const downIdx = afterDownNodes.findIndex((li) => li.getAttribute("aria-selected") === "true");
+    const downDesc = input.getAttribute("aria-activedescendant");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+    const afterUpNodes = [...list.children];
+    const upIdx = afterUpNodes.findIndex((li) => li.getAttribute("aria-selected") === "true");
+    const upDesc = input.getAttribute("aria-activedescendant");
+    return {
+      count: initialNodes.length,
+      startIdx,
+      downIdx,
+      upIdx,
+      downSameNodes: afterDownNodes.length === initialNodes.length && afterDownNodes.every((n, i) => n === initialNodes[i]),
+      upSameNodes: afterUpNodes.length === initialNodes.length && afterUpNodes.every((n, i) => n === initialNodes[i]),
+      downDescMatches: downDesc === afterDownNodes[downIdx]?.id,
+      upDescMatches: upDesc === afterUpNodes[upIdx]?.id,
+      downSelectedCount: afterDownNodes.filter((li) => li.getAttribute("aria-selected") === "true").length,
+    };
+  });
+  assert(comboResult.count > 10, `${engine}: timezone combobox lists many options (${comboResult.count})`);
+  assert.equal(comboResult.downSameNodes, true, `${engine}: Combobox ArrowDown keeps existing <li> node references intact`);
+  assert.equal(comboResult.upSameNodes, true, `${engine}: Combobox ArrowUp keeps existing <li> node references intact`);
+  assert.equal(comboResult.downIdx, Math.min(comboResult.startIdx + 1, comboResult.count - 1), `${engine}: Combobox ArrowDown advances selection`);
+  assert.equal(comboResult.upIdx, comboResult.startIdx, `${engine}: Combobox ArrowUp restores selection`);
+  assert.equal(comboResult.downDescMatches, true, `${engine}: Combobox ArrowDown updates aria-activedescendant`);
+  assert.equal(comboResult.upDescMatches, true, `${engine}: Combobox ArrowUp updates aria-activedescendant`);
+  assert.equal(comboResult.downSelectedCount, 1, `${engine}: exactly one combobox option has aria-selected=true`);
+  await page.locator("#editor .dialog-head button").first().click();
+  await page.locator("#editor:not([open])").waitFor({ state: "attached" });
 
   // 6. Schedules: no aria-live on #detail, skeleton aria-busy, tooltips, and active vs revoked creator token links.
   const cronHold = await holdRoute(page, (url) => url.pathname === "/api/cron-preview");
@@ -399,4 +506,74 @@ export async function checkInteractiveControls({ engine, origin, page, h, atRest
   await readsFinished(page);
   assert.equal(await page.locator("#detail").evaluate((el) => el.classList.contains("idle")), false, `${engine}: Removing a release repository settles wide pane onto the next repository instead of idle`);
   assert.equal(await page.locator("#release").isVisible(), true, `${engine}: Next repository detail is visible after removal`);
+
+  // 9. tick() 1-second duration updates produce zero childList mutations on document.body, and unchanged 60s ticks produce zero .mark title mutations.
+  const timedContext = await browser.newContext({ isMobile: true, hasTouch: true, colorScheme: "dark" });
+  try {
+    const timedPage = await timedContext.newPage();
+    await timedPage.setViewportSize({ width: 1440, height: 900 });
+    await signInPage(timedPage, origin, { waitForDetail: true });
+    const fixedNow = Date.parse("2026-11-02T12:00:00Z");
+    await installPausedClock(timedPage, fixedNow, 0);
+    const connected = waitForEvents(timedPage);
+    await timedPage.goto(origin + "/");
+    await Promise.all([
+      connected,
+      timedPage.locator('#detail .block ol.rows[aria-busy="false"]').waitFor(),
+      timedPage.locator('#detail ol.timeline[aria-busy="false"]').waitFor(),
+    ]);
+    await timedPage.evaluate((baseMs) => {
+      const durationNode = document.createElement("span");
+      durationNode.id = "tick-probe-duration";
+      durationNode.dataset.since = new Date(baseMs).toISOString();
+      durationNode.textContent = "0s";
+      const mark = document.createElement("span");
+      mark.id = "tick-probe-mark";
+      mark.className = "mark";
+      const sr = document.createElement("span");
+      sr.className = "sr-only";
+      const until = document.createElement("span");
+      until.dataset.until = new Date(baseMs + 2 * 3600_000 + 1800_000).toISOString();
+      until.textContent = "in 2h";
+      sr.append(" Auto-patch ", until, " ");
+      mark.append(sr);
+      mark.title = (sr.textContent ?? "").trim();
+      document.body.append(durationNode, mark);
+    }, fixedNow);
+    await timedPage.evaluate(async () => {
+      await Promise.resolve();
+      const state = { childList: 0, title: 0 };
+      const observer = new MutationObserver((records) => {
+        for (const r of records) {
+          if (r.type === "childList") state.childList++;
+          if (r.type === "attributes" && r.attributeName === "title") state.title++;
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["title"] });
+      /** @type {any} */ (window).__tickProbe = { state, observer };
+    });
+    await timedPage.clock.runFor(1_000);
+    await timedPage.clock.runFor(1_000);
+    const afterSeconds = await timedPage.evaluate(() => ({
+      text: document.getElementById("tick-probe-duration")?.textContent ?? "",
+      childList: /** @type {any} */ (window).__tickProbe.state.childList,
+    }));
+    assert.equal(afterSeconds.text, "2s", `${engine}: 1-second duration tick advances text to 2s`);
+    assert.equal(afterSeconds.childList, 0, `${engine}: 1-second duration ticks produce zero childList mutations on document.body`);
+    await timedPage.clock.runFor(60_000);
+    const afterMinute = await timedPage.evaluate(() => {
+      const probe = /** @type {any} */ (window).__tickProbe;
+      probe.observer.disconnect();
+      return {
+        text: document.getElementById("tick-probe-duration")?.textContent ?? "",
+        childList: probe.state.childList,
+        title: probe.state.title,
+      };
+    });
+    assert.equal(afterMinute.text, "1m 02s", `${engine}: duration continues advancing across 60s tick`);
+    assert.equal(afterMinute.childList, 0, `${engine}: relative and duration ticks produce zero childList mutations`);
+    assert.equal(afterMinute.title, 0, `${engine}: unchanged .mark title produces zero attribute mutations`);
+  } finally {
+    await timedContext.close();
+  }
 }

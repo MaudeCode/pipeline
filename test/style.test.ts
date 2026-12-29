@@ -405,12 +405,15 @@ test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses c
     }
   }
 
+  class FakeDialog extends FakeNode {}
+
   const body = new FakeNode("body");
   let modals: FakeNode[] = [];
-  const observers: Array<{ callback: () => void; disconnected: boolean }> = [];
+  let modalQueries = 0;
+  const observers: Array<{ callback: (records: Array<{ target: FakeNode }>) => void; disconnected: boolean }> = [];
   class FakeMutationObserver {
-    entry: { callback: () => void; disconnected: boolean };
-    constructor(callback: () => void) {
+    entry: { callback: (records: Array<{ target: FakeNode }>) => void; disconnected: boolean };
+    constructor(callback: (records: Array<{ target: FakeNode }>) => void) {
       this.entry = { callback, disconnected: false };
       observers.push(this.entry);
     }
@@ -435,10 +438,16 @@ test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses c
       };
       return find(body);
     },
-    querySelectorAll: (selector: string) => (selector === "dialog:modal" ? modals : []),
+    querySelectorAll: (selector: string) => {
+      if (selector === "dialog:modal") {
+        modalQueries++;
+        return modals;
+      }
+      return [];
+    },
   });
 
-  await withGlobals({ document: fakeDocument, window: new EventTarget(), MutationObserver: FakeMutationObserver }, async () => {
+  await withGlobals({ document: fakeDocument, window: new EventTarget(), MutationObserver: FakeMutationObserver, HTMLDialogElement: FakeDialog }, async () => {
     const { notify } = await import("../public/ui/notify.js");
 
     try {
@@ -460,17 +469,23 @@ test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses c
       expect(status?.parentElement).toBe(body);
       expect(status?.popoverOpen).toBe(true);
 
+      // Toggling a non-dialog <details> element does not query dialog:modal.
+      const details = new FakeNode("details");
+      const queriesBeforeDetails = modalQueries;
+      observers.at(-1)?.callback([{ target: details }]);
+      expect(modalQueries).toBe(queriesBeforeDetails);
+
       // Opening a modal dialog moves the active notification into the modal so clicks still reach it.
-      const dialog = new FakeNode("dialog");
+      const dialog = new FakeDialog("dialog");
       body.append(dialog);
       modals = [dialog];
-      observers.at(-1)?.callback();
+      observers.at(-1)?.callback([{ target: dialog }]);
       expect(status?.parentElement).toBe(dialog);
       expect(status?.popoverOpen).toBe(true);
 
       // Closing the modal moves the active notification back to document.body and keeps it open.
       modals = [];
-      observers.at(-1)?.callback();
+      observers.at(-1)?.callback([{ target: dialog }]);
       expect(status?.parentElement).toBe(body);
       expect(status?.popoverOpen).toBe(true);
 
@@ -730,6 +745,111 @@ test("formDialog() links validation errors, focuses the first invalid control, c
       expect(daysInput.getAttribute("aria-invalid")).toBeNull();
     } finally {
       notify("");
+    }
+  });
+});
+
+test("reveal.js attaches one resize listener and skips unchanged side/toggle writes", async () => {
+  const source = await Bun.file(new URL("../public/reveal.js", import.meta.url)).text();
+  const storage = new Map<string, string>();
+  const listeners = new Map<string, Array<(e?: unknown) => void>>();
+  let sideWrites = 0;
+  let currentSide: string | undefined;
+  let titleWrites = 0;
+  let currentTitle = "";
+  let attrWrites = 0;
+  const toggleAttrs = new Map<string, string>();
+  class FakeToggle extends EventTarget {
+    get title() {
+      return currentTitle;
+    }
+    set title(value: string) {
+      titleWrites++;
+      currentTitle = value;
+    }
+    getAttribute(name: string) {
+      return toggleAttrs.get(name) ?? null;
+    }
+    setAttribute(name: string, value: string) {
+      attrWrites++;
+      toggleAttrs.set(name, value);
+    }
+  }
+  const toggle = new FakeToggle();
+  const dataset = {
+    get side() {
+      return currentSide;
+    },
+    set side(value: string | undefined) {
+      sideWrites++;
+      currentSide = value;
+    },
+  };
+  let width = 1440;
+  const fakeWindow = {
+    get innerWidth() {
+      return width;
+    },
+    addEventListener(type: string, fn: (e?: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+  };
+  const fakeDocument = {
+    currentScript: null,
+    documentElement: { dataset },
+    body: { classList: { contains: () => false } },
+    getElementById: (id: string) => (id === "side-toggle" ? toggle : null),
+  };
+  withGlobals({
+    document: fakeDocument,
+    location: { href: "http://localhost/" },
+    localStorage: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => { storage.set(k, v); },
+      removeItem: (k: string) => { storage.delete(k); },
+    },
+    HTMLScriptElement: class {},
+    addEventListener: fakeWindow.addEventListener,
+  }, () => {
+    // Execute with dynamic innerWidth getter via globalThis.
+    Object.defineProperty(globalThis, "innerWidth", { configurable: true, get: () => width });
+    try {
+      new Function(source)();
+      for (const fn of listeners.get("DOMContentLoaded") ?? []) fn();
+      expect(listeners.get("resize")?.length).toBe(1);
+      expect(currentSide).toBe("full");
+      expect(sideWrites).toBe(1);
+      expect(currentTitle).toBe("Collapse sidebar");
+      expect(toggleAttrs.get("aria-expanded")).toBe("true");
+
+      // Resizing within the same breakpoint does zero writes.
+      const beforeSide = sideWrites;
+      const beforeTitle = titleWrites;
+      const beforeAttr = attrWrites;
+      width = 1280;
+      for (const fn of listeners.get("resize") ?? []) fn();
+      expect(sideWrites).toBe(beforeSide);
+      expect(titleWrites).toBe(beforeTitle);
+      expect(attrWrites).toBe(beforeAttr);
+
+      // Crossing <= 1100 transitions to rail once and updates #side-toggle.
+      width = 951;
+      for (const fn of listeners.get("resize") ?? []) fn();
+      expect(currentSide).toBe("rail");
+      expect(sideWrites).toBe(beforeSide + 1);
+      expect(currentTitle).toBe("Expand sidebar");
+      expect(toggleAttrs.get("aria-expanded")).toBe("false");
+
+      // Clicking #side-toggle flips back to full and persists choice.
+      toggle.dispatchEvent(new Event("click"));
+      expect(currentSide).toBe("full");
+      expect(storage.get("side")).toBe("full");
+      expect(currentTitle).toBe("Collapse sidebar");
+      expect(toggleAttrs.get("aria-expanded")).toBe("true");
+    } finally {
+      delete (globalThis as Record<string, unknown>).innerWidth;
     }
   });
 });

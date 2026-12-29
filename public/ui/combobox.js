@@ -108,10 +108,20 @@ export class Combobox {
         return li;
       }),
     );
-    const active = this.list.children[this.active];
+    this.highlight(-1, this.active);
+  }
+
+  /** Move the active highlight in O(1) without rebuilding option nodes. @param {number} prev @param {number} next */
+  highlight(prev, next) {
+    const prior = prev >= 0 && prev !== next ? this.list.children[prev] : null;
+    if (prior) prior.setAttribute("aria-selected", "false");
+    const active = next >= 0 ? this.list.children[next] : null;
     if (active) {
+      if (active.getAttribute("aria-selected") !== "true") active.setAttribute("aria-selected", "true");
       this.input.setAttribute("aria-activedescendant", active.id);
       active.scrollIntoView({ block: "nearest" });
+    } else {
+      this.input.removeAttribute("aria-activedescendant");
     }
   }
 
@@ -121,9 +131,13 @@ export class Combobox {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!isOpen) return this.open("");
+      if (!this.shown.length) return;
+      const prev = this.active;
       const step = e.key === "ArrowDown" ? 1 : -1;
-      this.active = Math.min(Math.max(this.active + step, 0), this.shown.length - 1);
-      this.render();
+      const next = Math.min(Math.max(prev + step, 0), this.shown.length - 1);
+      if (next === prev) return;
+      this.active = next;
+      this.highlight(prev, next);
     } else if (e.key === "Enter" && isOpen) {
       e.preventDefault();
       if (this.shown[this.active]) this.choose(this.shown[this.active]);

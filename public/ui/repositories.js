@@ -108,7 +108,9 @@ export function repositorySelects(org, repository, onChange = () => {}) {
   };
 }
 
-/** One organization: a checkbox and a count for all of it, then a checkbox per repository. @param {ReturnType<typeof groupRepositories>[number]} group @param {string[]} chosen @param {string[] | null} installed */
+/** @typedef {{ group: HTMLDivElement, details: HTMLDetailsElement, boxes: { box: HTMLInputElement, label: HTMLLabelElement, name: string }[] }} RepositoryGroupEntry */
+
+/** One organization: a checkbox and a count for all of it, then a checkbox per repository. @param {ReturnType<typeof groupRepositories>[number]} group @param {string[]} chosen @param {string[] | null} installed @returns {RepositoryGroupEntry} */
 function repositoryGroup({ owner, repositories }, chosen, installed) {
   const boxes = repositories.map((r) => {
     const box = checkbox();
@@ -116,8 +118,9 @@ function repositoryGroup({ owner, repositories }, chosen, installed) {
     box.value = r;
     box.checked = chosen.some((c) => sameName(c, r));
     const label = el("label", undefined, "check");
-    label.append(box, installed && !installed.some((i) => sameName(i, r)) ? `${repositoryName(r)} (not installed)` : repositoryName(r));
-    return { box, label };
+    const shortName = repositoryName(r);
+    label.append(box, installed && !installed.some((i) => sameName(i, r)) ? `${shortName} (not installed)` : shortName);
+    return { box, label, name: shortName.toLowerCase() };
   });
   const all = checkbox();
   all.setAttribute("aria-label", `All repositories in ${owner}`);
@@ -141,28 +144,26 @@ function repositoryGroup({ owner, repositories }, chosen, installed) {
     if (e.target === all) for (const { box } of boxes) box.checked = all.checked;
     sync();
   });
-  return group;
+  return { group, details, boxes };
 }
 
-/** Show the repositories whose short name matches and open the groups holding one. An empty query shows them all, with only the groups holding a selection open. @param {HTMLElement} list @param {string} query */
-function filterRepositories(list, query) {
+/** Show the repositories whose short name matches and open the groups holding one. An empty query shows them all, with only the groups holding a selection open. @param {RepositoryGroupEntry[]} groups @param {HTMLElement} empty @param {string} query */
+function filterRepositories(groups, empty, query) {
   const q = query.trim().toLowerCase();
   let found = false;
-  const groups = list.querySelectorAll(".repository-group");
-  for (const group of groups) {
-    const details = group.querySelector("details");
-    const boxes = /** @type {HTMLInputElement[]} */ ([...group.querySelectorAll("input[name=repositories]")]);
+  const single = groups.length === 1;
+  for (const { group, details, boxes } of groups) {
     let matches = false;
-    for (const box of boxes) {
-      const match = repositoryName(box.value).toLowerCase().includes(q);
-      /** @type {HTMLElement} */ (box.parentElement).hidden = !match;
+    for (const { label, name } of boxes) {
+      const match = name.includes(q);
+      label.hidden = !match;
       matches ||= match;
     }
-    /** @type {HTMLElement} */ (group).hidden = !matches;
-    if (details) details.open = q ? matches : boxes.some((b) => b.checked) || groups.length === 1;
+    group.hidden = !matches;
+    details.open = q ? matches : boxes.some(({ box }) => box.checked) || single;
     found ||= matches;
   }
-  /** @type {HTMLElement} */ (list.querySelector(".none")).hidden = found;
+  empty.hidden = found;
 }
 
 /**
@@ -177,18 +178,20 @@ export function repositoryPicker(list, options, chosen, installed = null) {
   filter.autocomplete = "off";
   filter.setAttribute("aria-label", "Filter repositories");
   filter.setAttribute("data-1p-ignore", "");
-  filter.addEventListener("input", () => filterRepositories(list, filter.value));
+  const groups = groupRepositories(options).map((g) => repositoryGroup(g, chosen, installed));
+  const empty = el("p", "No matches", "field-hint none");
+  filter.addEventListener("input", () => filterRepositories(groups, empty, filter.value));
   filter.addEventListener("keydown", (e) => {
     // Enter would submit the form around it. Escape clears the filter without closing the dialog.
     if (e.key === "Enter") e.preventDefault();
     if (e.key === "Escape" && filter.value) {
       e.preventDefault();
       filter.value = "";
-      filterRepositories(list, "");
+      filterRepositories(groups, empty, "");
     }
   });
-  list.replaceChildren(filter, ...groupRepositories(options).map((g) => repositoryGroup(g, chosen, installed)), el("p", "No matches", "field-hint none"));
-  filterRepositories(list, "");
+  list.replaceChildren(filter, ...groups.map(({ group }) => group), empty);
+  filterRepositories(groups, empty, "");
 }
 
 /** A repository's name as a link to its runs, the place to see what it is doing. @param {string} repository */
