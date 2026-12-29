@@ -10,9 +10,20 @@ const HEARTBEAT_MS = 5_000;
 const PUBLIC_STREAMS = 32;
 const PUBLIC_STREAMS_PER_PEER = 4;
 const PUBLIC_STREAM_LIFETIME_MS = 5 * MINUTE_MS;
+/** Per-stream byte buffer ceiling before a stalled reader is disconnected. */
+const STREAM_BUFFER_BYTES = 64 * 1024;
+const PING_BYTES = encoder.encode(": ping\n\n");
+const REFRESH_BYTES = encoder.encode("event: refresh\ndata: {}\n\n");
 
 // Only scoped operator streams receive record identifiers. Public feeds get a refresh signal alone.
-type Stream = { tokenId: number | null; sessionHash: string | null; change(scoped: string, changes: Change[] | null): void; end(): void };
+type Stream = {
+  kind: "scoped" | "opaque" | "changelog";
+  tokenId: number | null;
+  sessionHash: string | null;
+  change(scopedBytes: Uint8Array | null, opaqueBytes: Uint8Array | null, changes: Change[] | null): void;
+  ping(): void;
+  end(): void;
+};
 
 type EventsDeps = {
   store: Store;
@@ -31,6 +42,8 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
   const streams = new Set<Stream>();
   // Bounded across all public names. Removing a stream also forgets its peer.
   const publicPeers = new Map<Stream, string>();
+  /** One shared heartbeat timer active only while at least one stream is connected. */
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
   /** Whether the server is stopping, so a stream still being let in ends too. */
   let ended = false;
   /** The change log's entry open pages were last told up to. The log outlives this process, and so does what this says. */
@@ -41,6 +54,19 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
     const [database, entry] = rev?.split(":") ?? [];
     return database === store.database && Number.isSafeInteger(Number(entry)) ? Number(entry) : null;
   };
+
+  function startHeartbeat(): void {
+    heartbeat ??= setInterval(() => {
+      for (const stream of [...streams]) stream.ping();
+    }, HEARTBEAT_MS);
+  }
+
+  function stopHeartbeatIfEmpty(): void {
+    if (streams.size === 0 && heartbeat !== undefined) {
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+    }
+  }
 
   /** Telling pages and letting one in take turns, so a page hears of each change once: in what it is let in with, or after. */
   let telling: Promise<unknown> = Promise.resolve();
@@ -117,14 +143,28 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
         if (change.resource === "sessions") endSessionStreams(change.key);
       }
       if (webhookChanged) await syncWebhookSecret();
-      const changes = forPages(logged);
-      const review = !changes || changes.some((c) => c.resource === "attempts" || c.resource === "schedules") ? await reviewBadge() : null;
-      const webhooks = await webhooksWork();
       const previous = revision();
       published = newest;
-      // Without `changes`, the log no longer had them all, and a page reads everything.
-      const scoped = JSON.stringify({ previous, revision: revision(), ...(changes && { changes }), webhooks, ...review });
-      for (const stream of streams) stream.change(scoped, changes);
+      if (streams.size === 0) return;
+      const changes = forPages(logged);
+      let hasScoped = false;
+      let hasOpaque = false;
+      for (const s of streams) {
+        if (s.kind === "scoped") hasScoped = true;
+        else if (s.kind === "opaque") hasOpaque = true;
+      }
+      let scopedBytes: Uint8Array | null = null;
+      if (hasScoped) {
+        const review = !changes || changes.some((c) => c.resource === "attempts" || c.resource === "schedules") ? await reviewBadge() : null;
+        const webhooks = await webhooksWork();
+        // Without `changes`, the log no longer had them all, and a page reads everything.
+        const scoped = JSON.stringify({ previous, revision: revision(), ...(changes && { changes }), webhooks, ...review });
+        scopedBytes = encoder.encode(`event: change\nid: ${revision()}\ndata: ${scoped}\n\n`);
+      }
+      const opaqueBytes = hasOpaque && (!changes || changes.length)
+        ? encoder.encode(`event: change\ndata: ${published}\n\n`)
+        : null;
+      for (const stream of [...streams]) stream.change(scopedBytes, opaqueBytes, changes);
     });
     queuedCatchUp = turn;
     return turn;
@@ -138,12 +178,12 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
 
   /** A stream outlives the request that authorized it, so changing a token, or any, ends its streams; a client that reconnects is judged anew. */
   function endTokenStreams(tokenId?: number): void {
-    for (const s of streams) if (s.tokenId !== null && (tokenId === undefined || s.tokenId === tokenId)) s.end();
+    for (const s of [...streams]) if (s.tokenId !== null && (tokenId === undefined || s.tokenId === tokenId)) s.end();
   }
 
   /** Ending or revoking an operator session ends its open streams here and on sibling copies. */
   function endSessionStreams(sessionHash?: string): void {
-    for (const s of streams) if (s.sessionHash !== null && (sessionHash === undefined || s.sessionHash === sessionHash)) s.end();
+    for (const s of [...streams]) if (s.sessionHash !== null && (sessionHash === undefined || s.sessionHash === sessionHash)) s.end();
   }
 
   async function events(req: Request, principal: Principal | { kind: "changelog"; repository: string; peer: string }): Promise<Response> {
@@ -163,30 +203,40 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
       const sync = scoped && { revision: revision(), ...(changes && { changes }), webhooks: await webhooksWork(), ...(await reviewBadge()) };
       return new ReadableStream<Uint8Array>({
         start(controller) {
-          const send = (text: string) => {
+          const send = (bytes: Uint8Array) => {
+            if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+              stream.end();
+              return;
+            }
             try {
-              controller.enqueue(encoder.encode(text));
+              controller.enqueue(bytes);
             } catch {
               stream.end();
             }
           };
           const event = (name: string, data: unknown) => `event: ${name}\n${scoped ? `id: ${revision()}\n` : ""}data: ${data}\n\n`;
           const refresh = event("refresh", "{}");
-          let heartbeat: ReturnType<typeof setInterval> | undefined;
           let sessionCheck: ReturnType<typeof setInterval> | undefined;
           let expiry: ReturnType<typeof setTimeout> | undefined;
+          const kind = principal.kind === "changelog" ? "changelog" : scoped ? "scoped" : "opaque";
           const stream: Stream = {
+            kind,
             tokenId: principal.kind === "token" ? principal.token.id : null,
             sessionHash,
-            change: (data, changes) => {
+            change: (scopedBytes, opaqueBytes, changes) => {
               if (principal.kind === "changelog") {
-                if (!changes || changes.some(c => c.resource === "changelog" && c.repository === principal.repository)) send(refresh);
-              } else if (scoped || !changes || changes.length) send(event("change", scoped ? data : published));
+                if (!changes || changes.some(c => c.resource === "changelog" && c.repository === principal.repository)) send(REFRESH_BYTES);
+              } else if (scoped) {
+                if (scopedBytes) send(scopedBytes);
+              } else if (opaqueBytes) {
+                send(opaqueBytes);
+              }
             },
+            ping: () => send(PING_BYTES),
             end: () => {
               if (!streams.delete(stream)) return;
               publicPeers.delete(stream);
-              clearInterval(heartbeat);
+              stopHeartbeatIfEmpty();
               clearInterval(sessionCheck);
               clearTimeout(expiry);
               req.signal.removeEventListener("abort", stream.end);
@@ -199,11 +249,11 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
           };
           end = stream.end;
           streams.add(stream);
+          startHeartbeat();
           if (principal.kind === "changelog") {
             publicPeers.set(stream, principal.peer);
             expiry = setTimeout(stream.end, PUBLIC_STREAM_LIFETIME_MS);
           }
-          heartbeat = setInterval(() => send(": ping\n\n"), HEARTBEAT_MS);
           if (sessionHash !== null) {
             let checkingSession = false;
             sessionCheck = setInterval(() => {
@@ -218,11 +268,11 @@ export async function createEvents({ store, github, auth, writtenAt, heedLimits,
             }, CHECKED_MS);
           }
           req.signal.addEventListener("abort", stream.end);
-          send("retry: 3000\n\n" + (principal.kind === "changelog" ? refresh : sync ? event("sync", JSON.stringify(sync)) : ""));
+          send(encoder.encode("retry: 3000\n\n" + (principal.kind === "changelog" ? refresh : sync ? event("sync", JSON.stringify(sync)) : "")));
           if (ended || req.signal.aborted) stream.end();
         },
         cancel: () => end?.(),
-      });
+      }, new ByteLengthQueuingStrategy({ highWaterMark: STREAM_BUFFER_BYTES }));
     };
     try {
       // A public stream starts with an unconditional refresh. Admit it synchronously

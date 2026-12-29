@@ -4,6 +4,7 @@ import { relayHealth, type RelayQuery } from "./relay";
 import type { Store, Outcome } from "./store";
 
 const TIMEOUT_MS = 10_000;
+const MAX_IN_FLIGHT = 4;
 
 type Item = { kind: "failure" | "question" | "fyi"; urgency: "today" | "whenever"; title: string; body?: string };
 
@@ -31,6 +32,7 @@ function item(o: Outcome): Item {
 export class CowtailNotifier {
   /** Relay checks in a row that found a connection missing. */
   private misses = 0;
+  private inFlight = 0;
 
   constructor(
     private config: CowtailConfig,
@@ -98,6 +100,7 @@ export class CowtailNotifier {
       });
       try {
         const res = await this.fetchFn(url, init);
+        void res.body?.cancel().catch(() => {});
         if (res.ok) await store.sentRelayIncident(event);
         else this.log.warn("Cowtail refused a Relay notification", { name, status: res.status });
       } catch {
@@ -108,6 +111,11 @@ export class CowtailNotifier {
 
   notify = (o: Outcome): void => {
     const fields = { type: o.type, ...("scheduleId" in o ? { scheduleId: o.scheduleId } : { runId: o.runId }) };
+    if (this.inFlight >= MAX_IN_FLIGHT) {
+      this.log.warn("Cowtail notification dropped: too many in flight", fields);
+      return;
+    }
+    this.inFlight++;
     let sent: Promise<Response>;
     try {
       const { url, init } = this.request(o);
@@ -115,11 +123,16 @@ export class CowtailNotifier {
     } catch (err) {
       sent = Promise.reject(err);
     }
-    void sent.then(
-      (res) => {
-        if (!res.ok) this.log.warn("Cowtail refused a notification", { ...fields, status: res.status });
-      },
-      (err) => this.log.warn("Cowtail notification failed", { ...fields, error: err }),
-    );
+    void sent
+      .then(
+        (res) => {
+          void res.body?.cancel().catch(() => {});
+          if (!res.ok) this.log.warn("Cowtail refused a notification", { ...fields, status: res.status });
+        },
+        (err) => this.log.warn("Cowtail notification failed", { ...fields, error: err }),
+      )
+      .finally(() => {
+        this.inFlight--;
+      });
   };
 }

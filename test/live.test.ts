@@ -1,7 +1,7 @@
 import { pages } from "./assets";
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { CHANGES_KEPT } from "../src/store";
-import { MINUTE, POSTGRES, REPOS, deliver, firstView, harness, requestsDuring, TEST_ORIGIN, type Harness } from "./harness";
+import { MINUTE, OPERATOR_TOKEN, POSTGRES, REPOS, deliver, firstView, harness, requestsDuring, TEST_ORIGIN, type Harness } from "./harness";
 
 let h: Harness;
 afterEach(async () => {
@@ -528,4 +528,68 @@ test("an operator session event stream ends on logout without affecting other se
   h.clock.advance(31 * 24 * 60 * MINUTE);
   jest.advanceTimersByTime(MINUTE);
   expect(await expiring.next("expired session stream to close")).toBeNull();
+});
+
+test("publish skips reviewBadge and webhooksWork when zero streams are connected", async () => {
+  h = await harness();
+  const reviewSpy = spyOn(h.app.store, "countAttemptsNeedingReview");
+  const webhookSpy = spyOn(h.app.store, "getWebhook");
+  try {
+    const before = firstView((await h.call("GET", "/")).text).revision;
+    reviewSpy.mockClear();
+    webhookSpy.mockClear();
+
+    await h.createSchedule({ name: "IdlePublish" });
+    expect(reviewSpy).toHaveBeenCalledTimes(0);
+    expect(webhookSpy).toHaveBeenCalledTimes(0);
+    const after = (await h.call("GET", "/api/schedules")).headers.get("x-scheduler-revision");
+    expect(after).not.toBe(before);
+
+    const stream = await h.openEvents();
+    expect((await stream.next("sync"))?.event).toBe("sync");
+    reviewSpy.mockClear();
+    webhookSpy.mockClear();
+    await h.createSchedule({ name: "ActivePublish" });
+    expect((await stream.next("change"))?.event).toBe("change");
+    expect(reviewSpy).toHaveBeenCalledTimes(1);
+    expect(webhookSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    reviewSpy.mockRestore();
+    webhookSpy.mockRestore();
+  }
+});
+
+test("SSE streams share one heartbeat timer that stops when the last stream closes, and backpressured streams close", async () => {
+  h = await harness();
+  jest.useFakeTimers();
+  expect(jest.getTimerCount()).toBe(0);
+  const openRaw = (scoped = true) =>
+    h.app.fetch(new Request(`${TEST_ORIGIN}/api/events${scoped ? "?scoped=1" : ""}`, { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }));
+
+  const [res1, res2, res3] = await Promise.all([openRaw(true), openRaw(true), openRaw(false)]);
+  const [r1, r2, r3] = [res1.body!.getReader(), res2.body!.getReader(), res3.body!.getReader()];
+  expect(jest.getTimerCount()).toBe(1);
+
+  await r1.cancel();
+  await r2.cancel();
+  expect(jest.getTimerCount()).toBe(1);
+
+  const decoder = new TextDecoder();
+  expect(decoder.decode((await r3.read()).value)).toBe("retry: 3000\n\n");
+  jest.advanceTimersByTime(5_000);
+  expect(decoder.decode((await r3.read()).value)).toBe(": ping\n\n");
+
+  await r3.cancel();
+  expect(jest.getTimerCount()).toBe(0);
+
+  // A stalled stream that never reads is closed once backpressure fills its buffer.
+  const stalled = await openRaw(true);
+  expect(jest.getTimerCount()).toBe(1);
+  const payload = "x".repeat(4000);
+  for (let i = 0; i < 32 && jest.getTimerCount() > 0; i++) {
+    await h.app.store.record([{ resource: "runs", repository: `${REPOS[0]}/${payload}-${i}` }]);
+    await h.tick();
+  }
+  expect(jest.getTimerCount()).toBe(0);
+  await stalled.body!.cancel();
 });
