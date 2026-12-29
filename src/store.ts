@@ -652,6 +652,10 @@ export class Store {
     return this.schedules.recordDeploymentStatus(d, run, now);
   }
 
+  pruneDeployments(before: number, maxLookups: number): Promise<void> {
+    return this.schedules.pruneDeployments(before, maxLookups);
+  }
+
   openRun(repository: string, runId: number): Promise<AttemptRow | null> {
     return this.schedules.openRun(repository, runId);
   }

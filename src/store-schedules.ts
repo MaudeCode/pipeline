@@ -444,6 +444,11 @@ export class SchedulesStore {
     this.core.tell({ type: "deployment_failed", repository: d.repository, workflow: d.workflow, title: d.title, runId: run.id, conclusion: run.conclusion, htmlUrl: run.htmlUrl });
   }
 
+  /** Remove deployments that have aged past the polling window or exhausted unlinked run lookups. */
+  async pruneDeployments(before: number, maxLookups: number): Promise<void> {
+    await this.core.run("DELETE FROM deployments WHERE created_at < ? OR (run_id IS NULL AND checks >= ?)", before, maxLookups);
+  }
+
   /** Match the immutable dispatch request, even if its schedule has since changed repositories. */
   async openRun(repository: string, runId: number): Promise<AttemptRow | null> {
     const row = await this.core.get(`SELECT ${ATTEMPT_COLUMNS} FROM attempts a WHERE a.run_id = ? AND a.workflow_status IS DISTINCT FROM 'completed'`, runId);
