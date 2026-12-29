@@ -35,7 +35,7 @@ export type FakeRun = {
 };
 
 /** One delivery of the App's webhook, answered with `status`. */
-export type FakeDelivery = { guid: string; event: string; repository: string | null; status: number; at: number };
+type FakeDelivery = { guid: string; event: string; repository: string | null; status: number; at: number };
 /** How long GitHub's list of deliveries holds one. */
 const DELIVERIES_KEPT_MS = 3 * 24 * 60 * 60_000;
 
@@ -52,7 +52,7 @@ export const tagList = (repository: string) => `/repos/${repository}/git/matchin
 /** A workflow as the Actions API lists it. `content` is the file in `.github/workflows`; absent for dynamic workflows. */
 export type FakeWorkflow = { name: string; path: string; state?: string; content?: string };
 type Tagger = { name: string; email: string; date: string };
-export type FakeRefs = { defaultBranch: string; branches: string[]; tags: string[] };
+type FakeRefs = { defaultBranch: string; branches: string[]; tags: string[] };
 
 const NIGHTLY: FakeWorkflow = { name: "Nightly", path: ".github/workflows/nightly.yml", content: "on:\n  workflow_dispatch:\n  schedule:\n    - cron: '0 3 * * *'\n" };
 const DEMO_WORKFLOWS: FakeWorkflow[] = [

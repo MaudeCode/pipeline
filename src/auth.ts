@@ -3,7 +3,6 @@ import { DatabaseUnavailable } from "./database";
 import type { Store, TokenRow } from "./store";
 
 export const SESSION_COOKIE = "gs_session";
-const COOKIE = SESSION_COOKIE;
 // Legacy sessions without a provider refresh token retain their original expiry.
 const SSO_SESSION_MS = 12 * 60 * 60_000;
 /** A session is renewed at most this often, so a request is rarely a database write; a short session renews by its half-life. */
@@ -88,7 +87,7 @@ export class Auth {
   }
 
   async identity(req: Request): Promise<Identity | null> {
-    const id = readCookie(req, COOKIE);
+    const id = readCookie(req, SESSION_COOKIE);
     const stored = id && (await this.store.getSession(digestHex(id), this.now()));
     if (!stored) return null;
     const { provider: _provider, ...identity } = JSON.parse(stored) as Session;
@@ -96,7 +95,7 @@ export class Auth {
   }
 
   private async verifiedSession(req: Request): Promise<boolean> {
-    const id = readCookie(req, COOKIE);
+    const id = readCookie(req, SESSION_COOKIE);
     if (!id) return false;
     const hash = digestHex(id);
     const running = this.checking.get(hash);
@@ -176,7 +175,7 @@ export class Auth {
   }
 
   private cookie(value: string, maxAgeSeconds: number): string {
-    return cookieHeader(COOKIE, value, { maxAgeSeconds, secure: this.cookieSecure, sameSite: "Lax" });
+    return cookieHeader(SESSION_COOKIE, value, { maxAgeSeconds, secure: this.cookieSecure, sameSite: "Lax" });
   }
 
   /** How this browser signs in when it has no session: "sso" after an SSO sign-in, "manual" after sign-out, token sign-in or a failed SSO attempt, "fresh" before either. */
@@ -208,7 +207,7 @@ export class Auth {
    * back, or null when there is no such live session or it was renewed lately. Single sign-on sessions have a fixed expiry.
    */
   async renewSession(req: Request): Promise<string | null> {
-    const id = readCookie(req, COOKIE);
+    const id = readCookie(req, SESSION_COOKIE);
     if ((await this.identity(req))?.method !== "token") return null;
     const now = this.now();
     const every = Math.min(RENEW_EVERY_MS, this.sessionMs / 2);
@@ -217,7 +216,7 @@ export class Auth {
   }
 
   async endSession(req: Request): Promise<Headers> {
-    const id = readCookie(req, COOKIE);
+    const id = readCookie(req, SESSION_COOKIE);
     if (id) await this.store.deleteSession(digestHex(id));
     return this.sessionHeaders(this.cookie("", 0), false);
   }

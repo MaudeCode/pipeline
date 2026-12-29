@@ -22,7 +22,7 @@ function formatter(timeZone: string): Intl.DateTimeFormat {
 }
 
 /** Local wall-clock time of `instant` in `timeZone`, encoded as a naive UTC epoch (ms). */
-export function wallClock(instant: number, timeZone: string): number {
+function wallClock(instant: number, timeZone: string): number {
   const p: Record<string, string> = {};
   for (const part of formatter(timeZone).formatToParts(new Date(instant))) p[part.type] = part.value;
   return Date.UTC(+p.year!, +p.month! - 1, +p.day!, +p.hour!, +p.minute!, +p.second!);
@@ -36,7 +36,7 @@ export const TIME_ZONES = ["UTC", ...Intl.supportedValuesOf("timeZone")];
  * wall time does not exist (spring-forward gap). A repeated autumn wall time maps to
  * its first instant only, so it runs once.
  */
-export function wallToInstant(wall: number, timeZone: string): number | null {
+function wallToInstant(wall: number, timeZone: string): number | null {
   let best: number | null = null;
   // Offsets in force a day and a half either side cover any single DST transition.
   for (const probe of [wall - 36 * HOUR, wall, wall + 36 * HOUR]) {

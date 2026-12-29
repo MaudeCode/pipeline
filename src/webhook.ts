@@ -16,14 +16,13 @@ export type Delivery = {
   ref_type?: unknown;
 } | null;
 
-/** What a saved release view says it was made from. One saved before views named their release `workflow` lacks it. */
+/** What a saved release view says it was made from. */
 export type SavedRelease = {
   mode: "tag" | "dispatch";
   workflow?: string | null;
   defaultBranch: string;
   head: { sha: string };
   public: { workflow: string } | null;
-  /** One saved before views said what CI keeps from production lacks `promoteBlocked`. */
   deployment: (Record<"staging" | "production", { workflow: string | null }> & { promoteBlocked?: object | null }) | null;
 };
 

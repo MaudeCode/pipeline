@@ -10,7 +10,7 @@ import type { AttemptRow, AttemptState, CatchUp, OccurrenceRow, ScheduleRow, Sto
 import { FULL_SHA, compareVersions, parseVersion, type nextReleases, type suggestRelease } from "./validation";
 
 /** Server-owned presentation state. The UI renders these fields and makes no status decisions. */
-export type Tone = "ok" | "pending" | "warn" | "error" | "neutral";
+type Tone = "ok" | "pending" | "warn" | "error" | "neutral";
 
 const DISPATCH: Record<AttemptState, { label: string; tone: Tone }> = {
   pending: { label: "Sending", tone: "pending" },
@@ -246,8 +246,6 @@ export function jobView(j: WorkflowJob) {
 export const OUTCOMES = ["attention", "pending", "ok"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
-export type AttemptView = ReturnType<typeof attemptView>;
-
 function occurrenceView(o: OccurrenceRow, attempts: AttemptRow[]) {
   const views = attempts.map(attemptView);
   const latest = views.at(-1) ?? null;
@@ -278,7 +276,7 @@ function occurrenceView(o: OccurrenceRow, attempts: AttemptRow[]) {
   };
 }
 
-export type OccurrenceView = ReturnType<typeof occurrenceView>;
+type OccurrenceView = ReturnType<typeof occurrenceView>;
 
 export async function occurrenceViews(store: Store, rows: OccurrenceRow[]): Promise<OccurrenceView[]> {
   const attempts = await store.attemptsFor(rows.map((o) => o.id));

@@ -130,7 +130,7 @@ function sessionView(identity: Identity) {
 /** The first letters of up to two words of a name, for someone with no picture. */
 const initials = (name: string) => (name.match(/\p{L}+/gu) ?? []).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
 
-export type AppOptions = { config: Config; demoRelay?: RelayQuery; demoObserver?: AppleObserver; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail, Apple and Kanvil. */ fetch?: typeof fetch };
+type AppOptions = { config: Config; demoRelay?: RelayQuery; demoObserver?: AppleObserver; now?: () => number; deadline?: (ms: number) => AbortSignal; log?: Logger; /** Transport for Cowtail, Apple and Kanvil. */ fetch?: typeof fetch };
 export type App = Awaited<ReturnType<typeof createApp>>;
 
 class HttpError extends Error {
@@ -183,7 +183,7 @@ function id(raw: string | undefined): number {
 }
 
 /** The only API routes an API token can reach; `authorize` then decides what it may do there. */
-export const TOKEN_ROUTES = new Set([
+const TOKEN_ROUTES = new Set([
   "GET relay", "POST relay/replay",
   "GET meta",
   "GET cron-preview",
@@ -1241,12 +1241,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     return outcome ? views.filter((o) => o.outcome === outcome).slice(0, limit) : views;
   }
 
-  /** The filters a history request carries: `schedule` on the page, `scheduleId` in the API, and `repository` and `outcome` in both. */
-  async function historyFilter(params: URLSearchParams, scheduleKey: "schedule" | "scheduleId") {
-    const scheduleId = Number(params.get(scheduleKey));
+  /** The repository and outcome filters a history request carries, in both `/history` and `/api/occurrences`. */
+  function historyFilter(params: URLSearchParams) {
     const outcome = params.get("outcome");
     return {
-      scheduleId: Number.isSafeInteger(scheduleId) && scheduleId > 0 && (await store.getSchedule(scheduleId)) ? scheduleId : null,
       repository: params.get("repository")?.trim() || undefined,
       outcome: OUTCOMES.find((o) => o === outcome),
     };
@@ -1268,8 +1266,9 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       label: "History",
       icon: "history",
       async data(url) {
-        const { scheduleId, ...filter } = await historyFilter(url.searchParams, "schedule");
-        return { schedules: await schedulesView(), occurrences: await historyView(scheduleId === null ? undefined : [scheduleId], HISTORY_LIMIT, filter) };
+        const scheduleParam = Number(url.searchParams.get("schedule"));
+        const scheduleId = Number.isSafeInteger(scheduleParam) && scheduleParam > 0 && (await store.getSchedule(scheduleParam)) ? scheduleParam : null;
+        return { schedules: await schedulesView(), occurrences: await historyView(scheduleId === null ? undefined : [scheduleId], HISTORY_LIMIT, historyFilter(url.searchParams)) };
       },
     },
     "/runs": { name: "runs", label: "Runs", icon: "activity", data: async (url) => ({ known: await knownRuns(url.searchParams.get("repository")?.trim() ?? "") }) },
@@ -2449,7 +2448,6 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
 
     const rebuild = rawId === "rebuild" && parts.length === 2 && method === "POST";
     if (resource === "releases" && (rebuild || (parts.length === 1 && (method === "GET" || method === "POST")))) {
-      // `progress` once asked for part of the view. Pages opened before that ended still send it, and get all of it.
       if (method === "GET") return json(await releaseAnswer(principal, url));
       const { value, body } = await validateForRepository(req, principal, validateRelease, { action: "release", error: "Invalid release" });
       return cutRelease(principal, value, rebuild, body.expectedRevision);
@@ -2536,7 +2534,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const limit = limitParam(url, HISTORY_LIMIT, 500);
       authorize(principal, "read");
       const requested = scheduleParam ? [id(scheduleParam)] : undefined;
-      const { scheduleId: _, ...filter } = await historyFilter(url.searchParams, "scheduleId");
+      const filter = historyFilter(url.searchParams);
       if (principal.kind === "operator") return json({ occurrences: await historyView(requested, limit, filter) });
       const readable = (await readableSchedules(principal)).map((s) => s.id);
       return json({ occurrences: await historyView(requested?.filter((i) => readable.includes(i)) ?? readable, limit, filter) });
