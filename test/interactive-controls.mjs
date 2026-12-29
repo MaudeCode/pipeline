@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { holdRoute } from "./browser-helpers.mjs";
+import { readsFinished, trackReads } from "./browser-reads.mjs";
 
 /** Verify every visible `section.block` in `scope` links `aria-labelledby` to its own `<h3>` with unique IDs.
  * @param {import("playwright-core").Page} page @param {string} scope @param {string} label */
@@ -33,11 +34,13 @@ async function assertBlocksLabelled(page, scope, label) {
  * @param {import("./browser-helpers.mjs").Demo} demo */
 export async function checkInteractiveControls({ engine, origin, page, atRest }) {
   await page.setViewportSize({ width: 1440, height: 900 });
+  await trackReads(page);
 
   // 1. Runs jobSection: Show log / Hide log sits outside <summary> and keeps <details> open across fetches, failures, and hides.
   await page.goto(origin + "/runs?repository=example-org/api");
   await page.locator("#run-list a", { hasText: "CI on main" }).first().click();
   await page.locator("#detail .job").first().waitFor();
+  await readsFinished(page);
   await assertBlocksLabelled(page, "#detail", `${engine} /runs`);
 
   const buildJob = page.locator("#detail .job", { hasText: "build" });
@@ -126,6 +129,7 @@ export async function checkInteractiveControls({ engine, origin, page, atRest })
   // 3. Releases .versions Custom choice: valid HTML, no keyboard arrow focus trap, pointer click & focus select Custom.
   await page.goto(origin + "/releases?repository=example-org/api");
   await page.locator("#cut-button:not([disabled])").waitFor();
+  await readsFinished(page);
   await assertBlocksLabelled(page, "#release", `${engine} /releases`);
 
   const versionsHtml = await page.evaluate(() => {
