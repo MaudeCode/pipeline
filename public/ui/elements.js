@@ -68,9 +68,9 @@ export function markEl(icon, label, tone) {
   const svg = svgIcon(icon);
   svg.classList.add("i");
   const text = el("span", undefined, "sr-only");
-  text.append(...[label].flat());
+  text.append(" ", ...[label].flat(), " ");
   mark.append(svg, text);
-  mark.title = text.textContent ?? "";
+  mark.title = (text.textContent ?? "").trim();
   return mark;
 }
 
@@ -144,7 +144,7 @@ export function tick() {
     for (const node of document.querySelectorAll("[data-rel]")) node.textContent = relative(/** @type {HTMLElement} */ (node).dataset.rel ?? null, "upcoming" in /** @type {HTMLElement} */ (node).dataset);
     for (const node of document.querySelectorAll("[data-ago]")) node.textContent = ago(/** @type {HTMLElement} */ (node).dataset.ago ?? "");
     for (const node of document.querySelectorAll("[data-until]")) node.textContent = until(/** @type {HTMLElement} */ (node).dataset.until ?? "");
-    for (const node of document.querySelectorAll(".mark")) /** @type {HTMLElement} */ (node).title = node.textContent ?? "";
+    for (const node of document.querySelectorAll(".mark")) /** @type {HTMLElement} */ (node).title = (node.textContent ?? "").trim();
   }
 
   /** @param {ParentNode} root */
@@ -282,11 +282,15 @@ export function button(label, icon, action, className = "") {
   return b;
 }
 
-/** A dot in a badge's tone, with its label for screen readers. Something going on now turns. @param {{label: string, tone: string}} b @param {boolean} [live] */
-export function toneDot(b, live = false) {
+/** A dot in a badge's tone, with its label for screen readers unless decorative. Something going on now turns. @param {{label: string, tone: string}} b @param {boolean} [live] @param {{ decorative?: boolean }} [options] */
+export function toneDot(b, live = false, { decorative = false } = {}) {
   const d = el("span", undefined, `dot tone-${b.tone}${live ? " live" : ""}`);
+  if (decorative) {
+    d.setAttribute("aria-hidden", "true");
+    return [d];
+  }
   d.title = b.label;
-  return [d, el("span", b.label, "sr-only")];
+  return b.label ? [d, el("span", `${b.label} `, "sr-only")] : [d];
 }
 
 /** A placeholder bar where text will be. @param {string} [size] w1 (short) to w3 (long) */

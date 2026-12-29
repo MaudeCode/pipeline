@@ -35,7 +35,7 @@ export function factList() {
 /**
  * The top of a detail pane: its bar (the way back to the list where one pane shows at a time, and the actions),
  * which stays on screen while the pane scrolls, and what is shown with a line about it.
- * @param {Node | string} title @param {string | (Node | string)[]} sub a string, or parts such as a badge then words @param {...HTMLElement} actions
+ * @param {Node | string | (Node | string)[]} title @param {string | (Node | string)[]} sub a string, or parts such as a badge then words @param {...HTMLElement} actions
  */
 export function detailHead(title, sub, ...actions) {
   const head = el("div", undefined, "detail-head");
@@ -45,9 +45,21 @@ export function detailHead(title, sub, ...actions) {
   bar.append(backButton(), toolbar);
   const text = el("div", undefined, "detail-title");
   const h2 = el("h2");
-  h2.append(title);
+  h2.append(...[title].flat());
+  const titleText = h2.textContent?.trim();
+  if (titleText) h2.title = titleText;
   const line = el("span", undefined, "sub");
-  line.append(...[sub].flat());
+  const subParts = [sub].flat();
+  line.append(...subParts);
+  let subTitle = "";
+  for (const part of subParts) {
+    const chunk = typeof part === "string" ? part : part?.textContent ?? "";
+    if (!chunk.trim()) continue;
+    if (subTitle && !/[\s·]$/.test(subTitle) && !/^[\s·]/.test(chunk)) subTitle += " · ";
+    subTitle += chunk;
+  }
+  subTitle = subTitle.trim();
+  if (subTitle) line.title = subTitle;
   text.append(h2, line);
   head.append(bar, text);
   return head;

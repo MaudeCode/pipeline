@@ -6,7 +6,7 @@ import { listFilters } from "./ui/filters.js";
 import { readGroup, following, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
 import { pageTitle, plural, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList } from "./ui/detail.js";
-import { $, badge, bone, button, durationEl, el, githubLink, relativeEl, show, toneDot } from "./ui/elements.js";
+import { $, badge, bone, button, durationEl, el, externalLink, githubLink, relativeEl, show, toneDot } from "./ui/elements.js";
 import { runItem, skeletonItems, skeletonList } from "./ui/list.js";
 import { notify } from "./ui/notify.js";
 import { splitPage } from "./ui/split.js";
@@ -134,13 +134,20 @@ function jobSection(job) {
   // While a job runs, the step it is on says more than "in progress".
   const current = job.active ? job.steps.find((/** @type {any} */ s) => s.running) : null;
   const name = el("strong", job.name);
-  if (current) name.append(el("span", current.name, "sub"));
-  head.append(...toneDot(job.badge, job.running), name, badge(job.badge), durationEl(job.startedAt, job.completedAt, "muted small"));
+  name.title = current ? `${job.name} · ${current.name}` : job.name;
+  if (current) {
+    const step = el("span", current.name, "sub");
+    step.title = current.name;
+    name.append(step);
+  }
+  head.append(...toneDot(job.badge, job.running, { decorative: true }), name, badge(job.badge), durationEl(job.startedAt, job.completedAt, "muted small"));
   const steps = el("ol", undefined, "rows");
   steps.append(
     ...job.steps.map((/** @type {any} */ s) => {
       const li = el("li");
-      li.append(...toneDot(s.badge, s.running), el("span", s.name, "label"), durationEl(s.startedAt, s.completedAt));
+      const label = el("span", s.name, "label");
+      label.title = s.name;
+      li.append(...toneDot(s.badge, s.running), label, durationEl(s.startedAt, s.completedAt));
       return li;
     }),
   );
@@ -187,8 +194,16 @@ function renderDetail() {
   if (idle) document.title = pageTitle("Runs");
   show(pane, [repository, split.selected, detail, [...logs.keys()], Boolean(runs?.length)], () => {
     if (idle) return [el("p", runs?.length ? "Choose a run" : "")];
-    if (!detail) return [detailHead(bone("w2"), ""), block("Jobs", undefined, skeletonList("rows", 3))];
-    if ("error" in detail) return [detailHead("Run", ""), el("p", detail.error, "error")];
+    if (!detail) {
+      const head = detailHead([el("span", "Loading run", "sr-only"), bone("w2")], "");
+      head.ariaBusy = "true";
+      return [head, block("Jobs", undefined, skeletonList("rows", 3))];
+    }
+    if ("error" in detail) {
+      const head = detailHead("Run", "");
+      head.ariaBusy = "false";
+      return [head, el("p", detail.error, "error")];
+    }
     const { run, jobs } = detail;
     document.title = pageTitle(`${run.workflow ?? "Run"} #${run.id}`);
 
@@ -196,15 +211,24 @@ function renderDetail() {
     fact("Repository", [repositoryLink(run.repository)]);
     fact("Event", [run.event]);
     if (run.branch) fact("Branch or tag", [run.branch]);
-    fact("Commit", [el("code", run.sha.slice(0, 7))]);
+    let commitUrl = "";
+    if (run.sha && run.htmlUrl) {
+      try {
+        commitUrl = new URL(`/${run.repository}/commit/${run.sha}`, run.htmlUrl).href;
+      } catch {}
+    }
+    const commitNode = commitUrl ? Object.assign(externalLink(commitUrl, run.sha.slice(0, 7)), { className: "mono" }) : el("code", run.sha.slice(0, 7));
+    fact("Commit", [commitNode]);
     fact("Started", [relativeEl(run.createdAt), el("span", when(run.createdAt), "sub")]);
     fact(run.active ? "Running for" : "Took", [durationEl(run.createdAt, run.active ? null : run.updatedAt)]);
     if (run.attempt > 1) fact("Attempt", [String(run.attempt)]);
 
     const content = !jobs ? [skeletonList("rows", 3)] : jobs.length ? jobs.map(jobSection) : [el("p", "No jobs yet", "muted small")];
+    const head = detailHead(run.workflow ?? `Run ${run.id}`, [badge(run.badge), [run.title, run.branch].filter(Boolean).join(" · ")], githubLink(run.htmlUrl));
+    head.ariaBusy = "false";
     // The jobs come first: how it went, and where it failed, is what a run is opened for.
     return [
-      detailHead(run.workflow ?? `Run ${run.id}`, [badge(run.badge), [run.title, run.branch].filter(Boolean).join(" · ")], githubLink(run.htmlUrl)),
+      head,
       block("Jobs", jobs?.length ? el("span", tally(jobs), "muted small") : undefined, ...content),
       block("Details", undefined, facts),
     ];

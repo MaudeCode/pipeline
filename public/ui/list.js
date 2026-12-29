@@ -46,6 +46,17 @@ export function skeletonItems(n) {
   });
 }
 
+/** Join distinct non-empty text parts for row tooltips. @param {...(string | null | undefined)} values */
+function rowTitle(...values) {
+  /** @type {string[]} */
+  const parts = [];
+  for (const raw of values) {
+    const value = raw?.trim();
+    if (value && !parts.includes(value)) parts.push(value);
+  }
+  return parts.join(" · ");
+}
+
 /**
  * One row of a `.pick-list`, two lines whatever it holds: a dot, the name with a short value at its end, and under
  * them where it is with a second value. Each is cut short at the end; `title` says the row in full.
@@ -62,16 +73,18 @@ export function skeletonItems(n) {
  */
 export function pickItem({ status, name, sub, lead, trail = "", off = false, mark, title }) {
   const a = el("a");
-  a.title = title ?? status.label;
   const nameEl = el("span", name, "name");
   if (mark) nameEl.append(markEl(mark.icon, mark.label));
   a.append(...toneDot(status), nameEl, el("span", sub, "sub"));
+  let leadText = "";
   if (lead !== undefined) {
     const strong = el("strong", undefined, off ? "lead off" : "lead");
     strong.append(...[lead].flat());
+    leadText = strong.textContent ?? "";
     a.append(strong);
   }
   if (trail) a.append(el("span", trail, "trail"));
+  a.title = rowTitle(name, sub, leadText, trail, title ?? status.label);
   const li = el("li");
   li.append(a);
   return { li, a };
@@ -87,10 +100,11 @@ export function pickItem({ status, name, sub, lead, trail = "", off = false, mar
 export function runItem(r, withRepository = false) {
   const a = el("a", undefined, "run-row");
   a.href = runHref(r.repository, r.id);
-  a.title = [r.badge.label, r.title, r.branch, r.event].filter(Boolean).join(" · ");
   // Some workflows have no name of their own; the run's title, or its number, stands in.
+  const name = r.workflow || r.title || `Run ${r.id}`;
   const where = [withRepository ? r.repository : r.title, r.branch].filter(Boolean).join(" · ") || r.event;
-  a.append(...toneDot(r.badge, r.active), el("span", r.workflow || r.title || `Run ${r.id}`, "name"), r.active ? durationEl(r.createdAt, null, "ago") : agoEl(r.createdAt, "ago"), el("span", where, "sub"));
+  a.title = rowTitle(name, r.repository, r.title, r.branch, r.event, r.badge.label);
+  a.append(...toneDot(r.badge, r.active), el("span", name, "name"), r.active ? durationEl(r.createdAt, null, "ago") : agoEl(r.createdAt, "ago"), el("span", where, "sub"));
   const li = el("li");
   li.append(a);
   return { li, a };

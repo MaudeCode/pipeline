@@ -22,7 +22,7 @@ export type ScheduleRow = ScheduleFields & {
   updatedAt: number;
   /** Null means the operator created it. */
   createdByTokenId: number | null;
-  createdByToken: { name: string; revoked: boolean } | null;
+  createdByToken: { id: number; name: string; revoked: boolean } | null;
 };
 
 export type DispatchRequest = Pick<ScheduleFields, "repository" | "workflow" | "ref" | "inputs">;
@@ -100,7 +100,7 @@ function schedule({ creatorName, creatorRevokedAt, ...raw }: Raw): ScheduleRow {
     ...(raw as ScheduleRow),
     inputs: JSON.parse(raw.inputs as string),
     enabled: raw.enabled === 1,
-    createdByToken: creatorName === null ? null : { name: creatorName as string, revoked: creatorRevokedAt !== null },
+    createdByToken: creatorName === null ? null : { id: raw.createdByTokenId as number, name: creatorName as string, revoked: creatorRevokedAt !== null },
   };
 }
 

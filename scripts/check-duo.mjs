@@ -270,6 +270,7 @@ export async function checkDuo(context, origin, sizes, out, engine, h) {
       await page.waitForFunction(n => window.railState?.tabs.find(t => t.path === "/history")?.badge === n, count);
       assert.equal(await page.locator(".page-head .waiting").textContent(), `${count} to review`);
       assert.equal(await page.locator(".nav-count").getAttribute("title"), `${count} waiting for review`);
+      assert.equal(await page.locator(".nav-count .sr-only").textContent(), " waiting for review");
       assert.equal(new URL(page.url()).searchParams.get("outcome"), "ok");
     };
     const temporary = await h.createSchedule({ name: "Review badge" });

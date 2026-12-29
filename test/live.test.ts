@@ -308,10 +308,12 @@ test("every entry page advertises the same installable app, whose launch URL and
 test("every page has the same sidebar, marking itself or its section as the current page", async () => {
   h = await harness();
   const sidebar = async (path: string) => (await h.call("GET", path)).text.match(/<aside.*?<\/aside>/s)?.[0] ?? "";
-  // Every link names itself, since narrow widths hide the visible label.
+  // Keep title for the Duo rail and hover; omit aria-label so .nav-count remains part of the link's accessible name.
   const link = (path: string, label: string, current = false) =>
-    new RegExp(`<a href="${path}" aria-label="${label}" title="${label}" data-symbol="[^"]+"(?: data-settings-root="[^"]+")?${current ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-`);
+    new RegExp(`<a href="${path}" title="${label}" data-symbol="[^"]+"(?: data-settings-root="[^"]+")?${current ? ' aria-current="page"' : ""}><svg aria-hidden="true"><use href="#i-`);
   const schedules = await sidebar("/");
+  expect(schedules).toContain('<a class="brand" href="/" title="Pipeline">');
+  expect(schedules).not.toContain('aria-label="History"');
   expect(schedules).toMatch(link("/", "Schedules", true));
   expect(schedules).toMatch(link("/history", "History"));
   // Tokens, webhook, and connections are one entry, Settings, current on all of them.

@@ -90,9 +90,13 @@ export function startRail(refresh) {
       path: node.dataset.railTool, name: node.dataset.label || node.title,
       symbol: actionSymbols.get(node.dataset.railTool ?? ""), badge: Number(node.dataset.filterCount) || 0,
     }));
+    const navBadge = (/** @type {HTMLAnchorElement} */ a) => {
+      const node = /** @type {HTMLElement | null} */ (a.querySelector(".nav-count"));
+      return Number.parseInt(node?.dataset.count ?? node?.textContent ?? "", 10) || 0;
+    };
     return {
       tab: current?.pathname === "/feature-flags" ? "/releases" : current?.pathname,
-      tabs: destinations.map(a => ({ path: a.pathname, name: a.title, symbol: a.dataset.symbol || undefined, badge: Number(a.querySelector(".nav-count")?.textContent) || 0 })),
+      tabs: destinations.map(a => ({ path: a.pathname, name: a.title, symbol: a.dataset.symbol || undefined, badge: navBadge(a) })),
       filters: filterState(), actions, modal: !!panel, back: !!panel || detailOnly() || !!history.state?.railRelated,
       context: JSON.stringify([documentId, location.href, panel?.id, actions, document.querySelector(".detail-bar [data-rail-tool=github]")?.getAttribute("href")]),
     };

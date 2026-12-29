@@ -142,7 +142,7 @@ describe("permissions", () => {
     const creator = await issue({ create: true }, null, "maker");
     const created = await creator.send("POST", "/api/schedules", FIELDS);
     expect(created.status).toBe(201);
-    expect(created.body.schedule.createdByToken).toEqual({ name: "maker", revoked: false });
+    expect(created.body.schedule.createdByToken).toEqual({ id: creator.id, name: "maker", revoked: false });
   });
 
   describe.each(ACTIONS)("$label", ({ permission, run }) => {
@@ -375,7 +375,7 @@ describe("managing tokens", () => {
     await h.tick();
     expect(await h.history(s.id)).toHaveLength(1);
     expect(h.fake.dispatchRequests).toHaveLength(1);
-    expect((await h.call("GET", `/api/schedules/${s.id}`)).body.schedule.createdByToken).toEqual({ name: "agent", revoked: true });
+    expect((await h.call("GET", `/api/schedules/${s.id}`)).body.schedule.createdByToken).toEqual({ id: t.id, name: "agent", revoked: true });
 
     expect((await issue({}, null, "agent")).id).not.toBe(t.id);
   });
@@ -710,7 +710,7 @@ describe("the operator", () => {
 
     const t = await issue({ create: true });
     const s = (await t.send("POST", "/api/schedules", FIELDS)).body.schedule;
-    const creator = { name: "agent", revoked: false };
+    const creator = { id: t.id, name: "agent", revoked: false };
     expect((await h.call("GET", "/api/schedules")).body.schedules.map((x: { createdByToken: unknown }) => x.createdByToken)).toContainEqual(creator);
     expect((await h.call("PUT", `/api/schedules/${s.id}`, { ...FIELDS, name: "Operator edit" })).body.schedule).toMatchObject({ name: "Operator edit", createdByToken: creator });
     expect((await h.call("POST", `/api/schedules/${s.id}/pause`)).body.schedule).toMatchObject({ enabled: false, createdByToken: creator });
