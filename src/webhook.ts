@@ -45,6 +45,7 @@ function changesRelease(run: NonNullable<Delivery>["workflow_run"], view: SavedR
 function movesRelease(event: string, payload: Delivery, view: SavedRelease): boolean {
   const ref = payload?.ref;
   if (typeof ref !== "string") return true;
+  if (event !== "push" && typeof payload?.ref_type !== "string") return true;
   if (event === "push" ? ref.startsWith("refs/tags/") : payload?.ref_type === "tag") return parseVersion(ref.replace("refs/tags/", "")) !== null;
   // A default branch chosen since the view was saved is named by the delivery alone.
   return event === "push" && [view.defaultBranch, payload?.repository?.default_branch].some((branch) => ref === `refs/heads/${branch}`);

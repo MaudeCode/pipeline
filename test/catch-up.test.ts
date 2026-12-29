@@ -212,3 +212,24 @@ test("open pages are told whether webhooks are working, when they connect and wh
   await h.call("DELETE", "/api/webhook");
   expect(await told()).toBe(false);
 });
+
+test("a failed catch-up retries after one minute while a successful catch-up keeps the fifteen-minute cadence", async () => {
+  await working();
+  h.fake.faults.deliveries.push(unreadable);
+  await nextCatchUp();
+  expect(await webhook()).toMatchObject({ badge: "Catch-up failed", working: false });
+
+  h.clock.advance(MINUTE - 1);
+  expect(await requestsDuring(h.fake, tick)).toEqual([]);
+  expect(await webhook()).toMatchObject({ badge: "Catch-up failed", working: false });
+
+  h.clock.advance(1);
+  await tick();
+  expect(await webhook()).toEqual({ badge: "Working", working: true, found: "Nothing missed" });
+
+  h.clock.advance(15 * MINUTE - 1);
+  expect(await requestsDuring(h.fake, tick)).toEqual([]);
+
+  h.clock.advance(1);
+  expect((await requestsDuring(h.fake, tick)).some((request) => request.startsWith("GET /app/hook/deliveries"))).toBe(true);
+});
