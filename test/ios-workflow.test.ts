@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
 import ios from "../.github/workflows/ios.yml";
 import release from "../.github/workflows/release.yml";
 
@@ -40,4 +41,25 @@ test("TestFlight depends on the Duo workflow at the commit being archived", () =
   expect(checkout(ios.jobs.build).with.ref).toBe("${{ inputs.sha || github.sha }}");
   const preflight = jobs.preflight.steps.find((step: { id?: string }) => step.id === "check");
   expect(preflight.with.checks.trim().split("\n")).toContain(`ios.yml: ${ios.jobs.build.name ?? "build"}`);
+});
+
+test("every workflow checkout disables credential persistence", () => {
+  type Workflow = { jobs?: Record<string, { steps?: Array<{ uses?: string; with?: Record<string, unknown> }> }> };
+  const files = readdirSync(".github/workflows").filter((name) => name.endsWith(".yml") || name.endsWith(".yaml")).sort();
+  const counts = new Map<string, number>();
+  for (const file of files) {
+    const workflow = Bun.YAML.parse(readFileSync(`.github/workflows/${file}`, "utf8")) as Workflow;
+    let checkouts = 0;
+    for (const [jobId, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("actions/checkout@")) continue;
+        checkouts += 1;
+        expect(step.with?.["persist-credentials"], `${file}:${jobId}`).toBe(false);
+      }
+    }
+    counts.set(file, checkouts);
+  }
+  for (const required of ["ci.yml", "ios.yml", "release.yml"]) {
+    expect(counts.get(required), `${required} checkout count`).toBeGreaterThan(0);
+  }
 });
