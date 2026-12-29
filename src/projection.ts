@@ -240,7 +240,18 @@ export function buildReleaseView(input: ReleaseViewInput) {
 export type ReleaseView = ReturnType<typeof buildReleaseView>;
 
 export function jobView(j: WorkflowJob) {
-  return { ...j, badge: workflowBadge(j.status, j.conclusion), steps: j.steps.map((s) => ({ ...s, badge: workflowBadge(s.status, s.conclusion) })) };
+  return {
+    ...j,
+    badge: workflowBadge(j.status, j.conclusion),
+    active: j.status !== "completed",
+    running: j.status === "in_progress",
+    steps: j.steps.map((s) => ({
+      ...s,
+      badge: workflowBadge(s.status, s.conclusion),
+      active: s.status !== "completed",
+      running: s.status === "in_progress",
+    })),
+  };
 }
 
 export const OUTCOMES = ["attention", "pending", "ok"] as const;
@@ -320,7 +331,16 @@ function projectSchedule(s: ScheduleRow, last: OccurrenceView | null) {
 }
 
 export function tokenView(t: TokenRow) {
-  return { id: t.id, name: t.name, permissions: t.permissions, repositories: t.repositories, limits: t.limits, createdAt: iso(t.createdAt), lastUsedAt: iso(t.lastUsedAt) };
+  return {
+    id: t.id,
+    name: t.name,
+    permissions: t.permissions,
+    repositories: t.repositories,
+    limits: t.limits,
+    state: t.lastUsedAt !== null ? { label: "In use", tone: "ok" as Tone } : { label: "Never used", tone: "neutral" as Tone },
+    createdAt: iso(t.createdAt),
+    lastUsedAt: iso(t.lastUsedAt),
+  };
 }
 
 /** The App's events whose deliveries refresh saved answers and open pages: GitHub's key for each, its name in the App's settings, and what is late without it. */

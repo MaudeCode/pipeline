@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { historyPage } from "../public/lib/api.js";
+import { historyPage } from "../public/history.js";
 
 test("attempt updates reuse schedule choices and a deleted schedule is cleared before listing", async () => {
   const requests: string[] = [];

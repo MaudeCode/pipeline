@@ -58,6 +58,7 @@ describe("issuing tokens", () => {
       permissions: { ...NO_PERMISSIONS, read: "own" },
       repositories: [REPOS[0]],
       limits: {},
+      state: { label: "Never used", tone: "neutral" },
       createdAt: expect.any(String),
       lastUsedAt: null,
     });
@@ -403,22 +404,23 @@ describe("managing tokens", () => {
   test("last used is written at most once a minute per token", async () => {
     h = await harness();
     const t = await issue();
-    const lastUsed = async () => (await h.call("GET", "/api/tokens")).body.tokens[0].lastUsedAt;
-    expect(await lastUsed()).toBeNull();
+    const token = async () => (await h.call("GET", "/api/tokens")).body.tokens[0];
+    expect(await token()).toMatchObject({ lastUsedAt: null, state: { label: "Never used", tone: "neutral" } });
 
     await t.send("GET", "/api/meta");
-    const first = await lastUsed();
-    expect(first).toBe(new Date(h.clock.t).toISOString());
+    const first = await token();
+    expect(first.lastUsedAt).toBe(new Date(h.clock.t).toISOString());
+    expect(first.state).toEqual({ label: "In use", tone: "ok" });
 
     const before = await h.writes();
     h.clock.advance(MINUTE - 1);
     await t.send("GET", "/api/meta");
-    expect(await lastUsed()).toBe(first);
+    expect((await token()).lastUsedAt).toBe(first.lastUsedAt);
     expect(await h.writes()).toBe(before);
 
     h.clock.advance(1);
     await t.send("GET", "/api/meta");
-    expect(await lastUsed()).toBe(new Date(h.clock.t).toISOString());
+    expect((await token()).lastUsedAt).toBe(new Date(h.clock.t).toISOString());
   });
 });
 

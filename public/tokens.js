@@ -7,7 +7,7 @@ import { listFilters } from "./ui/filters.js";
 import { api, refresh, start } from "./lib/api.js";
 import { pageTitle, plural, sameName, when } from "./lib/format.js";
 import { dialogChrome, formDialog } from "./ui/dialog.js";
-import { $, agoEl, button, checkbox, copyValue, el, relativeEl, show, showCount } from "./ui/elements.js";
+import { $, agoEl, button, checkbox, copyField, el, relativeEl, show, showCount } from "./ui/elements.js";
 import { notify } from "./ui/notify.js";
 import { repositoryChoices, repositoryLink, repositoryPicker } from "./ui/repositories.js";
 
@@ -62,12 +62,12 @@ function render() {
   $("tokens-none").hidden = !tokens.length || listed.length > 0;
   showCount("tokens-count", tokens.length);
   const params = filters.params();
-  updateRows($("token-list"), listed, (t) => [t.name, t.lastUsedAt, summary(t), split.selected === String(t.id), params], (t) => {
+  updateRows($("token-list"), listed, (t) => [t.name, t.lastUsedAt, t.state, summary(t), split.selected === String(t.id), params], (t) => {
     const { li, a } = pickItem({
-      status: t.lastUsedAt ? { label: "In use", tone: "ok" } : { label: "Never used", tone: "neutral" },
+      status: t.state,
       name: t.name,
       sub: summary(t),
-      lead: t.lastUsedAt ? agoEl(t.lastUsedAt) : "Never used",
+      lead: t.lastUsedAt ? agoEl(t.lastUsedAt) : t.state.label,
       off: !t.lastUsedAt,
     });
     split.link(a, t.id);
@@ -225,6 +225,7 @@ function openEditor(t) {
 
 const secretDialog = /** @type {HTMLDialogElement} */ ($("secret"));
 dialogChrome(secretDialog);
+$("secret-copy").replaceWith(copyField("Token", "", { id: "secret-value", status: $("copy-status") }));
 const secretValue = /** @type {HTMLInputElement} */ ($("secret-value"));
 
 /** The one time a secret is on screen. It lives only in this field, until the dialog closes. @param {string} name @param {string} secret */
@@ -233,10 +234,6 @@ function showSecret(name, secret) {
   secretValue.value = secret;
   secretDialog.showModal();
   secretValue.select();
-}
-
-async function copySecret() {
-  $("copy-status").textContent = (await copyValue(secretValue)) ? "Copied" : "Could not copy. Select the token and copy it by hand.";
 }
 
 tokens = start(load).tokens;
@@ -293,7 +290,6 @@ $("limits").append(
 );
 for (const b of document.querySelectorAll("#new-token, [data-new-token]")) b.addEventListener("click", () => openEditor());
 $("repository-scope").addEventListener("change", () => syncRepositoryScope(form));
-$("copy-secret").addEventListener("click", () => void copySecret());
 secretDialog.addEventListener("close", () => {
   secretValue.value = "";
   $("copy-status").textContent = "";

@@ -99,33 +99,6 @@ export function readGroup() {
   };
 }
 
-/**
- * Read dispatch history after resolving any changes to the schedule choices.
- * @param {Record<string, string>} values Mutable filter values, including a schedule that may have disappeared.
- * @param {number} limit
- * @param {(rows: any[]) => void} choices
- * @param {Change[]} [changes]
- * @param {ReturnType<typeof readGroup>} [reads]
- */
-export async function historyPage(values, limit, choices, changes, reads = readGroup()) {
-  if (!changes || changes.some((c) => c.resource === "schedules")) {
-    const { schedules } = await api("GET", "/api/schedules");
-    choices(schedules);
-  }
-  const { schedule, repository, outcome } = values;
-  const query = new URLSearchParams({ limit: String(limit), ...(schedule && { scheduleId: schedule }), ...(repository && { repository }), ...(outcome && { outcome }) });
-  const result = await reads.get(`/api/occurrences?${query}`);
-  if (!result) return null;
-  return schedule === values.schedule && repository === values.repository && outcome === values.outcome ? result.occurrences : null;
-}
-
-/** Start the chosen detail alongside the list, then follow the selection the new list actually kept.
- * @param {string | null} initial @param {(id: string, replacement: boolean) => Promise<void>} read */
-export function selectedRead(initial, read) {
-  const pending = initial ? read(initial, false) : null;
-  return (/** @type {string | null} */ current) => current === initial ? pending : current ? read(current, true) : null;
-}
-
 /** A choice this browser made earlier, such as the repository a page was on. Null when there is none, or the browser keeps nothing. @param {string} key @returns {any} */
 export function recall(key) {
   try {

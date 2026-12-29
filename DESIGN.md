@@ -20,7 +20,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Keep relative times and running durations current on the page | `tick` | `ui/elements.js` |
 | How old the answer on screen is ("Checking…", "Checked 4 minutes ago"), and the warning on a row that could not be read again | `showChecked`, `staleMark` | `ui/checked.js` |
 | A small icon in a row that says something about it, in the accent or a tone | `markEl` | `ui/elements.js` |
-| Copy a field's value to the clipboard | `copyValue` | `ui/elements.js` |
+| Read-only field with a copy button; copy a field's value to the clipboard | `copyField`, `copyValue` | `ui/elements.js` |
 | Stable list membership and per-row updates | `keyedList`, `updateRows` | `ui/list.js` |
 | Placeholder bar while loading | `bone` | `ui/elements.js` |
 | Grouped options of a select | `choiceOptions` | `ui/elements.js` |
