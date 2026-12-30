@@ -280,3 +280,31 @@ test("uninstalling a repository returns 404 immediately instead of serving cache
   expect((await h.call("GET", `/api/runs?repository=${REPOS[1]}`, undefined, wildcard)).status).toBe(200);
   expect((await h.call("GET", `/api/releases?repository=${REPOS[1]}`, undefined, explicit)).status).toBe(200);
 });
+
+test("run views report refType only when the server knows whether head_branch is a branch or a tag", async () => {
+  h = await harness({ demo: true });
+  const apiRuns = (await h.call("GET", "/api/runs?repository=example-org/api")).body.runs as { workflow: string; event: string; branch: string | null; refType?: string | null }[];
+  const apiTagPush = apiRuns.find((r) => r.workflow === "Release" && r.branch === "v1.4.0")!;
+  const apiBranchPush = apiRuns.find((r) => r.workflow === "CI" && r.branch === "main")!;
+  const apiSchedule = apiRuns.find((r) => r.workflow === "Nightly" && r.event === "schedule")!;
+  expect(apiTagPush.refType).toBeNull();
+  expect(apiBranchPush.refType).toBeNull();
+  expect(apiSchedule.refType).toBe("branch");
+
+  const siteRuns = (await h.call("GET", "/api/runs?repository=acme-labs/site")).body.runs as { event: string; branch: string | null; refType?: string | null }[];
+  const prRun = siteRuns.find((r) => r.event === "pull_request")!;
+  expect(prRun.refType).toBe("branch");
+
+  // Tag-mode release view knows its release runs belong to the verified latest tag.
+  const apiRelease = (await h.call("GET", "/api/releases?repository=example-org/api")).body;
+  expect(apiRelease.runs[0].refType).toBe("tag");
+
+  // Deployment runs are queried on the default branch.
+  const webRelease = (await h.call("GET", "/api/releases?repository=example-org/web")).body;
+  expect(webRelease.deployment.staging.latestRun.refType).toBe("branch");
+  expect(webRelease.deployment.production.latestRun.refType).toBe("branch");
+
+  // Tag-last dispatch release runs do not falsely claim their branch is a tag.
+  const cliRelease = (await h.call("GET", "/api/releases?repository=acme-labs/cli")).body;
+  expect(cliRelease.attempt.run.refType).toBeNull();
+});

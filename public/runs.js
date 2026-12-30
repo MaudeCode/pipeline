@@ -6,8 +6,9 @@ import { listFilters } from "./ui/filters.js";
 import { readGroup, following, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
 import { pageTitle, plural, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList } from "./ui/detail.js";
-import { $, badge, bone, button, durationEl, el, externalLink, githubLink, relativeEl, show, toneDot } from "./ui/elements.js";
-import { keyedList, runItem, skeletonItems, skeletonList, updateRows } from "./ui/list.js";
+import { $, actionButton, badge, bone, button, copyText, durationEl, el, externalLink, relativeEl, show, toneDot } from "./ui/elements.js";
+import { keyedList, runGitHubAction, runItem, runMenuGroups, skeletonItems, skeletonList, updateRows } from "./ui/list.js";
+import { contextMenu } from "./ui/menu.js";
 import { notify } from "./ui/notify.js";
 import { splitPage } from "./ui/split.js";
 
@@ -122,6 +123,12 @@ function filtered() {
   return (runs ?? []).filter((r) => (!status || r.badge.tone === status) && filters.matches(`${r.workflow} ${r.title} ${r.repository} ${r.branch} ${r.event} ${r.badge.label}`));
 }
 
+/** Page-owned repository filter action for Runs menus: offered only while listing all repositories. @param {any} r @returns {import("./ui/menu.js").ActionGroup} */
+const runRepositoryActions = (r) =>
+  !repository && r?.repository
+    ? [{ label: "Only this repository", icon: "list-filter", run: () => filters.set("repository", r.repository) }]
+    : [];
+
 function render() {
   const shown = filtered();
   $("runs-empty").hidden = !runs || runs.length > 0;
@@ -141,9 +148,9 @@ function render() {
     updateRows(
       list,
       shown,
-      (r) => [!repository, r.workflow, r.title, r.repository, r.branch, r.event, r.badge, r.active, r.createdAt, split.selected === String(r.id), params],
+      (r) => [!repository, r.workflow, r.title, r.repository, r.branch, r.refType, r.sha, r.htmlUrl, r.event, r.badge, r.active, r.createdAt, split.selected === String(r.id), params],
       (r) => {
-        const { li, a } = runItem(r, !repository);
+        const { li, a } = runItem(r, !repository, () => runRepositoryActions(r));
         split.link(a, r.id);
         return li;
       },
@@ -157,9 +164,75 @@ const opened = new Map();
 /** A job shows its steps without being asked when it failed, since that is what someone came to see. @param {any} job */
 const opensByItself = (job) => job.badge.tone === "error";
 
+/** @typedef {{ job: any, section: HTMLDetailsElement, summary: HTMLElement, steps: HTMLOListElement, note: HTMLParagraphElement, lastOpen: boolean, logButton: HTMLButtonElement | null, logMode: string }} JobShellState */
+
 /** Per-job mounted state keyed by `.job` container, keeping `<details>` and open `<pre class="log">` in place.
- * @type {WeakMap<HTMLElement, { job: any, section: HTMLDetailsElement, summary: HTMLElement, steps: HTMLOListElement, note: HTMLParagraphElement, lastOpen: boolean, logButton: HTMLButtonElement | null, logMode: string }>} */
+ * @type {WeakMap<HTMLElement, JobShellState>} */
 const jobState = new WeakMap();
+
+/**
+ * "Show log" or "Hide log" action for a finished job, defined once so the row's icon button and its context menu
+ * share the same condition and behavior. Null while the job is still running or queued.
+ * @param {JobShellState} state
+ * @returns {import("./ui/elements.js").Action | null}
+ */
+function jobLogAction(state) {
+  const job = state.job;
+  if (!job || job.active) return null;
+  if (logs.has(job.id)) {
+    return {
+      label: "Hide log",
+      icon: "file-text",
+      active: true,
+      run: async () => {
+        logs.delete(job.id);
+        renderDetail();
+      },
+    };
+  }
+  return {
+    label: "Show log",
+    icon: "file-text",
+    run: async () => {
+      const repo = home(split.selected) ?? (detail && "run" in detail ? detail.run.repository : "");
+      const text = await detailReads.get(`/api/jobs/${job.id}/log?${new URLSearchParams({ repository: repo })}`);
+      if (text === null) return;
+      const pre = el("pre", text, "log");
+      pre.tabIndex = 0;
+      pre.setAttribute("aria-label", `Log of ${state.job?.name ?? job.name}`);
+      logs.set(job.id, pre);
+      opened.set(job.id, true);
+      renderDetail();
+      pre.scrollTop = pre.scrollHeight; // A failure is at the end.
+    },
+  };
+}
+
+/** Context menu groups for a job in the Jobs block. @param {JobShellState} state @returns {import("./ui/menu.js").ActionGroup[]} */
+function jobMenuGroups(state) {
+  const job = state.job;
+  if (!job) return [];
+  const logAction = jobLogAction(state);
+  const loadedLog = !job.active ? logs.get(job.id) : undefined;
+  const loadedText = loadedLog?.textContent ?? "";
+  return [
+    [
+      logAction,
+      loadedLog ? {
+        label: "Copy log",
+        icon: "copy",
+        run: async () => {
+          const text = logs.get(job.id)?.textContent ?? loadedText;
+          if (!(await copyText(text))) throw new Error("Could not copy log");
+          notify("Copied log");
+        },
+      } : null,
+    ],
+    [
+      job.htmlUrl ? { label: "Open job on GitHub", icon: "github", href: job.htmlUrl, newTab: true } : null,
+    ],
+  ];
+}
 
 /** Create one `.job` shell whose `<details>` and open log stay mounted across polls and sibling toggles. @param {number} jobId */
 function createJobShell(jobId) {
@@ -186,7 +259,7 @@ function createJobShell(jobId) {
     opened.set(jobId, section.open);
   });
   jobState.set(wrap, state);
-  return wrap;
+  return contextMenu(wrap, () => jobMenuGroups(state));
 }
 
 /** Update a mounted `.job` shell in place without detaching `<details>` or an open `<pre class="log">`. @param {HTMLElement} wrap @param {any} job */
@@ -235,29 +308,14 @@ function updateJobShell(wrap, job) {
   } else {
     section.querySelector(":scope > pre.log")?.remove();
   }
-  const wantMode = job.active ? "" : logs.has(job.id) ? "hide" : "show";
+  const logAction = jobLogAction(state);
+  const wantMode = !logAction ? "" : logAction.active ? "hide" : "show";
   if (state.logMode !== wantMode) {
     state.logButton?.remove();
     state.logButton = null;
     state.logMode = wantMode;
-    if (wantMode === "hide") {
-      state.logButton = button("Hide log", "file-text", async () => {
-        logs.delete(job.id);
-        renderDetail();
-      }, "quiet active");
-      wrap.append(state.logButton);
-    } else if (wantMode === "show") {
-      state.logButton = button("Show log", "file-text", async () => {
-        const text = await detailReads.get(`/api/jobs/${job.id}/log?${new URLSearchParams({ repository: home(split.selected) ?? "" })}`);
-        if (text === null) return;
-        const pre = el("pre", text, "log");
-        pre.tabIndex = 0;
-        pre.setAttribute("aria-label", `Log of ${state.job.name}`);
-        logs.set(job.id, pre);
-        opened.set(job.id, true);
-        renderDetail();
-        pre.scrollTop = pre.scrollHeight; // A failure is at the end.
-      }, "quiet");
+    if (logAction) {
+      state.logButton = /** @type {HTMLButtonElement} */ (actionButton(logAction, "quiet"));
       wrap.append(state.logButton);
     }
   }
@@ -281,7 +339,10 @@ const retry = button("Retry run details", "refresh-cw", () => refresh([{ resourc
 let detailShell = null;
 
 function createDetailShell() {
-  const head = el("div", undefined, "detail-head");
+  const head = contextMenu(el("div", undefined, "detail-head"), () => {
+    const run = detail && "run" in detail ? detail.run : null;
+    return run ? runMenuGroups(run, () => runRepositoryActions(run)) : [];
+  });
   head.ariaBusy = "false";
   const jobsBody = el("div");
   const jobsBlock = block("Jobs", undefined, jobsBody);
@@ -324,9 +385,12 @@ function renderDetail() {
       return [detailShell.head, detailShell.jobsBlock, detailShell.factsBlock];
     });
     const shell = /** @type {NonNullable<typeof detailShell>} */ (detailShell);
-    show(shell.head, [run.id, run.workflow, run.badge, run.title, run.branch, run.htmlUrl], () => [
-      ...detailHead(run.workflow ?? `Run ${run.id}`, [badge(run.badge), [run.title, run.branch].filter(Boolean).join(" · ")], githubLink(run.htmlUrl)).children,
-    ]);
+    show(shell.head, [run.id, run.workflow, run.badge, run.title, run.branch, run.htmlUrl], () => {
+      const gh = runGitHubAction(run);
+      return [
+        ...detailHead(run.workflow ?? `Run ${run.id}`, [badge(run.badge), [run.title, run.branch].filter(Boolean).join(" · ")], ...(gh ? [actionButton(gh)] : [])).children,
+      ];
+    });
     const tallyText = jobs?.length ? tally(jobs) : "";
     if (tallyText) {
       if (shell.tally.textContent !== tallyText) shell.tally.textContent = tallyText;

@@ -133,6 +133,9 @@ export function listFilters({ name, label, mount, fields, onChange, sync }) {
     if (values[key] === value) return;
     values[key] = value;
     const control = controls[key];
+    if (control instanceof HTMLSelectElement && value && ![...control.options].some((o) => o.value === value)) {
+      control.add(new Option(value, value));
+    }
     if (control && control.value !== value) control.value = value;
     show();
     if (sync) sync();
@@ -151,7 +154,11 @@ export function listFilters({ name, label, mount, fields, onChange, sync }) {
     for (const f of moved) {
       values[f.key] = landed.get(f.key) ?? "";
       const control = controls[f.key];
-      if (control) control.value = values[f.key] ?? "";
+      const next = values[f.key] ?? "";
+      if (control instanceof HTMLSelectElement && next && ![...control.options].some((o) => o.value === next)) {
+        control.add(new Option(next, next));
+      }
+      if (control) control.value = next;
     }
     show();
     for (const f of moved) onChange(values, f.key, true);
