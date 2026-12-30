@@ -626,6 +626,31 @@ export async function checkReleaseDetail({ origin, page }) {
 
 }
 
+/** Build history lists the newest builds, and the older ones when asked or searched for.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkReleaseBuilds({ origin, page }) {
+  await page.goto(origin + "/releases?repository=example-org/mobile");
+  const names = page.locator("#build-list .name");
+  const older = page.getByRole("button", { name: "Show older builds" });
+  await names.first().waitFor();
+  const recent = ["0.8.1 (44)", "0.8.1 (43)", "0.8.0 (41)", "0.7.1 (40)", "0.7.0 (39)"];
+  assert.deepEqual(await names.allTextContents(), recent, "only the five newest builds at first");
+
+  await page.locator("#build-filter-button").click();
+  await page.locator("#build-find").fill("0.5.0");
+  await page.locator("#build-list", { hasText: "0.5.0 (37)" }).waitFor();
+  assert.deepEqual(await names.allTextContents(), ["0.5.0 (37)"], "a search reaches the builds that were not listed");
+  assert.equal(await older.isVisible(), false, "nothing older matches");
+  await page.locator("#build-find").fill("");
+  await page.keyboard.press("Escape");
+
+  await older.press("Enter");
+  await names.getByText("0.5.0 (37)").waitFor();
+  assert.deepEqual(await names.allTextContents(), [...recent, "0.6.0 (38)", "0.5.0 (37)"]);
+  assert.equal(await older.isVisible(), false, "every build is listed");
+  assert.match(await page.evaluate(() => document.activeElement?.textContent ?? ""), /0\.6\.0 \(38\)/, "the keyboard continues at the first older build");
+}
+
 /** Removing a repository on a wide screen opens the next one.
  * @param {import("./browser-helpers.mjs").Demo} demo */
 export async function checkReleaseRemoval({ origin, page }) {

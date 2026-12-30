@@ -34,6 +34,7 @@ const DEMO_PROJECTS = [{ id: "00000000-0000-4000-8000-000000000001", name: "Mobi
  * - Releases: six of the seven demo repositories, one of them releasing tag last, one with an automatic patch release,
  *   three that deploy to staging and production (`web`, `site`, `cli`), and one whose saved view is three hours old
  *   and cannot be refreshed.
+ *   The mobile app has more builds than its history lists at first.
  * - Tokens: three, with narrow, release and read-only reach; one of them created a schedule.
  * - Feature Flags: the mobile app, with every state a flag has, and `docs`, whose declarations changed since the import.
  * - Connections: App Store Connect reads the mobile app and Kanvil takes its cleanup tickets.
@@ -110,6 +111,8 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
     await store.appendEdition(demoObserver, edition);
   }
   const old = { version: "0.8.0", number: "41", id: "mobile-41" };
+  // Uploaded before the repository was enrolled, so their source is unknown.
+  const earlierBuilds = ["0.7.1", "0.7.0", "0.6.0", "0.5.0"].map((version, i) => ({ version, number: String(40 - i), id: "mobile-" + (40 - i) }));
   const current = { version: "0.8.1", number: "43", id: "mobile-43" };
   const valid = { processing: "VALID", expired: false, expiresAt: now + 80 * DAY_MS, internal: "IN_BETA_TESTING", internalActive: true };
   const state = "READY_FOR_DISTRIBUTION";
@@ -124,6 +127,7 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
     history: [
       { ...old, valid: true, internalAt: now - 5 * DAY_MS, publicAt: now - 4 * DAY_MS, storeAt: now - 2 * DAY_MS },
       { ...current, valid: true, internalAt: verifiedAt, mapping: { ...current, sha, source: "Mobile archive log" } },
+      ...earlierBuilds.map((build, i) => ({ ...build, valid: true, internalAt: now - (20 + i * 10) * DAY_MS })),
     ],
   }));
 
