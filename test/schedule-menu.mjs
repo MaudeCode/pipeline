@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readsFinished, trackReads } from "./browser-reads.mjs";
 
 /**
  * Verify schedule context menus on list rows and `.detail-head`:
@@ -143,15 +144,20 @@ export async function checkScheduleMenu({ engine, origin, page, h }) {
     page.waitForURL((url) => url.pathname === "/history" && url.searchParams.get("schedule") === String(targetB.id)),
     menu.getByRole("menuitem", { name: "History of this schedule" }).click(),
   ]);
+  await page.locator(".filter-chips .chip", { hasText: targetB.name }).waitFor();
   await page.goto(urlBefore);
   await page.locator("#detail .detail-head h2", { hasText: targetA.name }).waitFor();
 
+  await trackReads(page);
   await rowB.click({ button: "right" });
   await menu.waitFor();
   await Promise.all([
     page.waitForURL((url) => url.pathname === "/runs" && url.searchParams.get("repository") === targetB.repository),
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/runs"),
     menu.getByRole("menuitem", { name: "Runs in this repository" }).click(),
   ]);
+  await page.locator("#run-list a").first().waitFor();
+  await readsFinished(page);
   await page.goto(urlBefore);
   await page.locator("#detail .detail-head h2", { hasText: targetA.name }).waitFor();
 
