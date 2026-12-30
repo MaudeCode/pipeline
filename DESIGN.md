@@ -171,6 +171,8 @@ Right-clicking a repository's list row or its detail head opens the shared `cont
 
 A split page. The list is a `.pick-list` of tokens: a dot (green once used), the name with when it was last used in a few characters at its end, and "n permissions · n repositories" under it. The detail pane: `detailHead` (name, when it was created, and Edit, Regenerate and Revoke), the `hero` (Last used), then three blocks of `.rows`: **Access** (each granted permission and its reach), **Repositories** (each a `repositoryLink`, or that it reaches all of them) and **Limits**. The editor is a dialog in two columns so it fits one screen: the permission matrix on the left, the unscoped permissions and the limits (`.limit-field`, a label with a short number box) on the right, and the repository scope under both.
 
+Each token row and its `detailHead` register a `contextMenu` sharing the detail bar's actions: **Edit…**, **Copy name**, and in red **Regenerate…** and **Revoke…** (with link actions prepended on list rows). Acting on a row that is not open leaves the open token open, except saving an edit, which opens the edited token; revoking the open token returns to the list. The menu never copies or shows an existing secret.
+
 ## Webhook page
 
 With Relay configured, the page leads with `relayPanel` in `public/webhook.js`.
@@ -180,6 +182,8 @@ and search. The replay icon opens `confirmAction` with the full delivery ID.
 The GitHub controls below keep working when Relay disconnects.
 
 A plain page under Settings. Off, it is the empty state: "No webhook yet" and the accent "+" that makes a secret. On: the `hero` (Last delivery, its relative time at hero size, the event and its repository as a `repositoryLink` under it; "None yet" in faint until one arrives), then `.facts`: Status (the server's badge: No delivery yet, Catching up, Catch-up failed, Events missing or Working), Last catch-up once there has been one (when, and in muted text what it found or why it failed), Content type, and each under its own name the Payload URL and the Secret as `.copy-field`s (a read-only mono input and a copy icon button, with the secret masked by default behind a quiet reveal/hide toggle). Under them the block **Events**: `.rows`, one per event the App should send, by the name GitHub's settings give it, with the server's badge, On or Missing. GitHub is asked when the page opens and on each return to it; until it answers each badge is a bone. A missing event has what is late without it as a muted second line, and while any is missing the block's heading links to the App's settings on GitHub, "Turn on in the App's settings". When GitHub cannot be asked, one muted line says so and why in place of the badges. The heading's icon buttons turn the webhook off, which goes back to the empty state, and make a new secret, each after a danger confirmation. The payload URL is this page's origin plus the path the server gives.
+
+While a webhook is set up, its content (`#webhook`, covering Last delivery, the facts and Events) registers a `contextMenu` with **Copy payload URL**, **Copy secret** and, in red, **Make a new secret…**; right-clicking inside the two copy text fields keeps the browser's menu, and `repositoryLink` keeps its own. With no webhook set up, there is no menu.
 
 ## Connections page
 

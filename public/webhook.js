@@ -6,7 +6,8 @@ import { listFilters } from "./ui/filters.js";
 import { confirmAction } from "./ui/confirm.js";
 import { block, factList, hero } from "./ui/detail.js";
 import { api, following, readGroup, start } from "./lib/api.js";
-import { $, badge, bone, button, copyField, el, externalLink, relativeEl, show } from "./ui/elements.js";
+import { $, actionButton, badge, bone, button, copyField, copyValue, el, externalLink, relativeEl, show } from "./ui/elements.js";
+import { contextMenu } from "./ui/menu.js";
 import { notify } from "./ui/notify.js";
 import { repositoryLink } from "./ui/repositories.js";
 
@@ -116,11 +117,10 @@ const first = start(following(async (changes, _fresh, read = null) => {
 }, () => !!refreshRelay));
 const refreshRelay = first.relay ? relayPanel() : null;
 webhook = first.webhook;
-render();
-void checkEvents();
-const actionButtons = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll("#turn-off, #new-secret, [data-new-secret]")]);
 let actionRun = 0;
 let actionBusy = false;
+/** @type {HTMLButtonElement[]} */
+const actionButtons = [];
 const resetAction = () => {
   if (!actionBusy) return;
   actionRun++;
@@ -131,25 +131,82 @@ const resetAction = () => {
   }
 };
 window.addEventListener("pagehide", resetAction);
-/** @param {HTMLButtonElement} target @param {() => Promise<void>} action */
-function wireAction(target, action) {
-  target.addEventListener("click", async () => {
-    if (actionBusy) return;
-    const run = ++actionRun;
-    actionBusy = true;
-    for (const b of actionButtons) b.disabled = true;
-    target.setAttribute("aria-busy", "true");
-    try {
-      await action();
-    } catch (err) {
-      if (run === actionRun) notify(/** @type {Error} */ (err).message, true);
-    } finally {
-      if (run === actionRun) resetAction();
-    }
-  });
+
+/** Run one webhook mutation at a time, keeping every webhook action button disabled while it settles. @param {() => Promise<void>} action */
+async function runAction(action) {
+  if (actionBusy) return;
+  const run = ++actionRun;
+  actionBusy = true;
+  for (const b of actionButtons) b.disabled = true;
+  try {
+    await action();
+  } catch (err) {
+    if (run === actionRun) throw err;
+  } finally {
+    if (run === actionRun) resetAction();
+    else if (actionBusy) queueMicrotask(() => { if (actionBusy) for (const b of actionButtons) b.disabled = true; });
+  }
 }
-wireAction(/** @type {HTMLButtonElement} */ ($("turn-off")), turnOff);
-for (const b of document.querySelectorAll("#new-secret, [data-new-secret]")) wireAction(/** @type {HTMLButtonElement} */ (b), newSecret);
+
+/** Shared action descriptors used for both the page's icon buttons (`actionButton`) and its context menu (`contextMenu`). @returns {import("./ui/elements.js").Action} */
+function newSecretAction() {
+  return {
+    label: "Make a new secret…",
+    icon: "rotate-ccw",
+    danger: true,
+    disabled: actionBusy,
+    run: () => runAction(newSecret),
+  };
+}
+
+/** @returns {import("./ui/elements.js").Action} */
+function turnOffAction() {
+  return {
+    label: "Turn off",
+    icon: "ban",
+    danger: true,
+    disabled: actionBusy,
+    run: () => runAction(turnOff),
+  };
+}
+
+/** Copy one of the webhook's read-only fields through its existing input so no secret is written elsewhere. @param {string} label @param {string} inputLabel */
+async function copyWebhookField(label, inputLabel) {
+  if (!webhook || webhook.secret === null) throw new Error("No webhook is set up");
+  const input = /** @type {HTMLInputElement | null} */ ($("w-facts").querySelector(`input[aria-label="${inputLabel}"]`));
+  if (!input || !(await copyValue(input))) throw new Error("Could not copy. Select it and copy it by hand.");
+  notify(`Copied the ${label}`);
+}
+
+/** @returns {import("./ui/menu.js").ActionGroup[]} */
+function webhookMenuGroups() {
+  if (!webhook || webhook.secret === null) return [];
+  return [
+    [
+      { label: "Copy payload URL", icon: "copy", run: () => copyWebhookField("payload url", "Payload URL") },
+      { label: "Copy secret", icon: "copy", run: () => copyWebhookField("secret", "Secret") },
+    ],
+    [newSecretAction()],
+  ];
+}
+
+const turnOffButton = /** @type {HTMLButtonElement} */ (actionButton(turnOffAction()));
+turnOffButton.id = "turn-off";
+turnOffButton.hidden = true;
+const newSecretButton = /** @type {HTMLButtonElement} */ (actionButton(newSecretAction()));
+newSecretButton.id = "new-secret";
+newSecretButton.hidden = true;
+$("webhook-heading").after(turnOffButton, newSecretButton);
+const emptySecretButton = /** @type {HTMLButtonElement} */ (actionButton(
+  { ...newSecretAction(), label: "Make a secret", icon: "plus", danger: false },
+  "primary",
+));
+emptySecretButton.dataset.newSecret = "";
+$("webhook-off").append(emptySecretButton);
+actionButtons.push(turnOffButton, newSecretButton, emptySecretButton);
+contextMenu($("webhook"), webhookMenuGroups);
+render();
+void checkEvents();
 
 /** @typedef {NonNullable<ReturnType<typeof import("../src/projection").relayView>["queue"]>} Queue */
 function relayPanel() {
