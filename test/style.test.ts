@@ -314,6 +314,176 @@ test("copyField({ masked: true }) masks by default, toggles visibility, and copi
   });
 });
 
+test("copyText() copies arbitrary strings via Clipboard API or temporary textarea fallback", async () => {
+  class FakeElement extends EventTarget {
+    tagName: string;
+    value = "";
+    readOnly = false;
+    isConnected = false;
+    selected = false;
+    style: { cssText: string } = { cssText: "" };
+    parentElement: FakeElement | null = null;
+    children: FakeElement[] = [];
+    attrs = new Map<string, string>();
+    constructor(tag: string) {
+      super();
+      this.tagName = tag;
+    }
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, value);
+    }
+    append(...nodes: FakeElement[]) {
+      for (const node of nodes) {
+        node.parentElement = this;
+        node.isConnected = true;
+        this.children.push(node);
+      }
+    }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    select() {
+      this.selected = true;
+    }
+    focus() {}
+  }
+
+  const body = new FakeElement("body");
+  body.isConnected = true;
+  let copiedFallback = "";
+  let execReturns = true;
+  const fakeDocument = Object.assign(new EventTarget(), {
+    body,
+    activeElement: body,
+    createElement: (tag: string) => new FakeElement(tag),
+    querySelectorAll: () => [],
+    execCommand(command: string) {
+      if (command !== "copy") return false;
+      const textarea = body.children.find((c) => c.tagName === "textarea");
+      copiedFallback = textarea?.selected ? textarea.value : "";
+      return execReturns;
+    },
+  });
+
+  const written: string[] = [];
+  let clipboard: { writeText: (text: string) => Promise<void> } | undefined = {
+    async writeText(text: string) {
+      written.push(text);
+    },
+  };
+  const fakeNavigator = {
+    get clipboard() {
+      return clipboard;
+    },
+  };
+
+  await withGlobals({ document: fakeDocument, window: new EventTarget(), navigator: fakeNavigator, HTMLElement: FakeElement }, async () => {
+    const elements = await import("../public/ui/elements.js") as Record<string, unknown>;
+    expect(typeof elements.copyText).toBe("function");
+    const copyText = elements.copyText as (text: string) => Promise<boolean>;
+
+    expect(await copyText("example-org/api")).toBe(true);
+    expect(written).toEqual(["example-org/api"]);
+
+    clipboard = undefined;
+    expect(await copyText("https://pipeline.example/runs")).toBe(true);
+    expect(copiedFallback).toBe("https://pipeline.example/runs");
+    expect(body.children).toHaveLength(0);
+
+    execReturns = false;
+    expect(await copyText("fails")).toBe(false);
+    expect(body.children).toHaveLength(0);
+  });
+});
+
+test("actionButton() renders run actions via button() and href actions via githubLink()/links", async () => {
+  class FakeElement extends EventTarget {
+    tagName: string;
+    className = "";
+    textContent = "";
+    type = "";
+    title = "";
+    href = "";
+    target = "";
+    rel = "";
+    disabled = false;
+    dataset: Record<string, string> = {};
+    attrs = new Map<string, string>();
+    children: FakeElement[] = [];
+    classList = {
+      add: (...names: string[]) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        for (const n of names) set.add(n);
+        this.className = [...set].join(" ");
+      },
+      contains: (name: string) => this.className.split(/\s+/).includes(name),
+    };
+    constructor(tag: string) {
+      super();
+      this.tagName = tag;
+    }
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, value);
+    }
+    getAttribute(name: string) {
+      return this.attrs.get(name) ?? null;
+    }
+    removeAttribute(name: string) {
+      this.attrs.delete(name);
+      if (name === "href") this.href = "";
+    }
+    append(...nodes: unknown[]) {
+      this.children.push(...(nodes as FakeElement[]));
+    }
+  }
+
+  const fakeDocument = Object.assign(new EventTarget(), {
+    createElement: (tag: string) => new FakeElement(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeElement(tag),
+  });
+
+  await withGlobals({ document: fakeDocument, window: new EventTarget(), location: { origin: "https://pipeline.example" } }, async () => {
+    const elements = await import("../public/ui/elements.js") as Record<string, unknown>;
+    expect(typeof elements.actionButton).toBe("function");
+    const actionButton = elements.actionButton as (action: Record<string, unknown>) => FakeElement;
+
+    let ran = 0;
+    const dangerBtn = actionButton({ label: "Delete", icon: "trash-2", run: () => { ran++; }, danger: true, active: true, disabled: true });
+    expect(dangerBtn.tagName).toBe("button");
+    expect(dangerBtn.title).toBe("Delete");
+    expect(dangerBtn.getAttribute("aria-label")).toBe("Delete");
+    expect(dangerBtn.classList.contains("icon")).toBe(true);
+    expect(dangerBtn.classList.contains("quiet")).toBe(true);
+    expect(dangerBtn.classList.contains("danger")).toBe(true);
+    expect(dangerBtn.classList.contains("active")).toBe(true);
+    expect(dangerBtn.disabled).toBe(true);
+
+    const enabledBtn = actionButton({ label: "Run now", icon: "play", run: () => { ran++; } });
+    enabledBtn.dispatchEvent(new Event("click"));
+    await Promise.resolve();
+    expect(ran).toBe(1);
+
+    const gh = actionButton({ label: "Open on GitHub", icon: "github", href: "https://github.com/example-org/api" });
+    expect(gh.tagName).toBe("a");
+    expect(gh.href).toBe("https://github.com/example-org/api");
+    expect(gh.target).toBe("_blank");
+    expect(gh.rel).toBe("noopener noreferrer");
+    expect(gh.dataset.railTool).toBe("github");
+
+    const internal = actionButton({ label: "Runs in this repository", icon: "activity", href: "/runs?repository=example-org%2Fapi" });
+    expect(internal.tagName).toBe("a");
+    expect(internal.href).toBe("/runs?repository=example-org%2Fapi");
+    expect(internal.target).toBe("");
+    expect(internal.getAttribute("aria-label")).toBe("Runs in this repository");
+
+    const unsafe = actionButton({ label: "Bad", icon: "link", href: "javascript:alert(1)" });
+    expect(unsafe.href).toBe("");
+  });
+});
+
 test("runBadge() builds a linked run-status badge with tooltip and screen-reader run ID", async () => {
   class FakeElement {
     tagName: string;

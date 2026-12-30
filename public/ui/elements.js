@@ -28,15 +28,22 @@ export function svgIcon(name) {
   return svg;
 }
 
+/** Parse an http(s) URL, returning null for unsafe or malformed strings. @param {string} href */
+export function safeUrl(href) {
+  if (!href || !href.trim()) return null;
+  try {
+    const parsed = new URL(href, location.origin);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A link that leaves the site, in a new tab. @param {string} href @param {string} text */
 export function externalLink(href, text) {
   const a = el("a", text);
-  if (href && href.trim()) {
-    try {
-      const parsed = new URL(href, location.origin);
-      if (parsed.protocol === "https:" || parsed.protocol === "http:") a.href = parsed.href;
-    } catch {}
-  }
+  const parsed = safeUrl(href);
+  if (parsed) a.href = parsed.href;
   a.target = "_blank";
   a.rel = "noopener noreferrer";
   return a;
@@ -203,28 +210,58 @@ export function tick() {
 }
 
 /**
- * Copy what a field holds to the clipboard, selecting it first so it can be copied by hand if that fails. True when copied.
- * @param {HTMLInputElement} input
+ * Copy `text` to the clipboard. True when copied.
+ * Pass an existing `input` to select and copy from it instead of creating a temporary field.
+ * @param {string} text @param {HTMLInputElement} [input]
  */
-export async function copyValue(input) {
+export async function copyText(text, input) {
   try {
     // The async clipboard exists only on HTTPS and localhost; plain HTTP has the selection command.
-    if (navigator.clipboard) {
-      input.select();
-      await navigator.clipboard.writeText(input.value);
-      return true;
+    if (navigator.clipboard?.writeText) {
+      try {
+        input?.select();
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand when the async Clipboard API rejects.
+      }
     }
-    const masked = input.type === "password";
-    if (masked) input.type = "text";
+    if (input) {
+      const masked = input.type === "password";
+      if (masked) input.type = "text";
+      try {
+        input.select();
+        return document.execCommand("copy");
+      } finally {
+        if (masked) input.type = "password";
+      }
+    }
+    const field = el("textarea");
+    field.value = text;
+    field.readOnly = true;
+    field.setAttribute("aria-hidden", "true");
+    field.style.cssText = "position:fixed;inset:0;width:1px;height:1px;opacity:0;pointer-events:none";
+    const parent = Array.from(document.querySelectorAll?.("dialog:modal") ?? []).at(-1) ?? document.body;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    parent.append(field);
     try {
-      input.select();
+      field.select();
       return document.execCommand("copy");
     } finally {
-      if (masked) input.type = "password";
+      field.remove();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
     }
   } catch {
     return false;
   }
+}
+
+/**
+ * Copy what a field holds to the clipboard, selecting it first so it can be copied by hand if that fails. True when copied.
+ * @param {HTMLInputElement} input
+ */
+export function copyValue(input) {
+  return copyText(input.value, input);
 }
 
 /**
@@ -319,6 +356,55 @@ export function githubLink(href, label = "Open on GitHub") {
   a.setAttribute("aria-label", label);
   a.append(svgIcon("github"));
   return a;
+}
+
+/**
+ * One description of an action, shared between icon buttons on the page (`actionButton`) and context menus (`contextMenu`).
+ * @typedef {object} Action
+ * @property {string} label
+ * @property {string} icon
+ * @property {() => void | Promise<void>} [run]
+ * @property {string} [href]
+ * @property {boolean} [danger]
+ * @property {boolean} [disabled]
+ * @property {boolean} [active]
+ * @property {boolean} [newTab]
+ */
+
+/**
+ * Draw an `Action` as an icon button or link on the page, through `button` and `githubLink`.
+ * @param {Action} action @param {string} [className]
+ * @returns {HTMLButtonElement | HTMLAnchorElement}
+ */
+export function actionButton(action, className = "quiet") {
+  const classes = [className, action.danger ? "danger" : "", action.active ? "active" : ""].filter(Boolean).join(" ");
+  if (action.href !== undefined) {
+    /** @type {HTMLAnchorElement} */
+    let a;
+    if (action.icon === "github") {
+      a = githubLink(action.href, action.label);
+      if (className && className !== "quiet") a.classList.add(...className.split(/\s+/).filter(Boolean));
+      if (action.danger) a.classList.add("danger");
+      if (action.active) a.classList.add("active");
+    } else {
+      const parsed = safeUrl(action.href);
+      const external = Boolean(action.newTab || (parsed && parsed.origin !== location.origin));
+      a = external ? externalLink(action.href, "") : el("a");
+      if (!external && parsed) a.href = action.href;
+      a.className = `button icon ${classes}`.trim();
+      a.title = action.label;
+      a.setAttribute("aria-label", action.label);
+      a.append(svgIcon(action.icon));
+    }
+    if (action.disabled) {
+      a.removeAttribute("href");
+      a.setAttribute("aria-disabled", "true");
+    }
+    return a;
+  }
+  const b = button(action.label, action.icon, async () => { await action.run?.(); }, classes);
+  b.disabled = Boolean(action.disabled);
+  return b;
 }
 
 /** "3 schedules" beside a page heading. @param {string} id @param {number} n */

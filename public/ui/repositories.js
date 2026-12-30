@@ -3,7 +3,9 @@
 import { api, keepAnswer, recallAnswer } from "../lib/api.js";
 import { groupRepositories, repositoryName, repositoryOwner, sameName } from "../lib/format.js";
 import { keepCurrent } from "./combobox.js";
-import { checkbox, el } from "./elements.js";
+import { checkbox, copyText, el } from "./elements.js";
+import { contextMenu } from "./menu.js";
+import { notify } from "./notify.js";
 
 const REPOSITORIES = "repositories";
 
@@ -194,10 +196,28 @@ export function repositoryPicker(list, options, chosen, installed = null) {
   filterRepositories(groups, empty, "");
 }
 
+/** Actions for a repository name: its runs in Pipeline, GitHub, and copying its name. @param {string} repository @returns {import("./elements.js").Action[]} */
+export function repositoryActions(repository) {
+  const runsHref = `/runs?${new URLSearchParams({ repository })}`;
+  const githubHref = `https://github.com/${repository.split("/").map(encodeURIComponent).join("/")}`;
+  return [
+    { label: "Runs in this repository", icon: "activity", href: runsHref },
+    { label: "Open on GitHub", icon: "github", href: githubHref },
+    {
+      label: "Copy name",
+      icon: "copy",
+      run: async () => {
+        if (!(await copyText(repository))) throw new Error("Could not copy repository name");
+        notify(`Copied ${repository}`);
+      },
+    },
+  ];
+}
+
 /** A repository's name as a link to its runs, the place to see what it is doing. @param {string} repository */
 export function repositoryLink(repository) {
   const a = el("a", repository);
   a.href = `/runs?${new URLSearchParams({ repository })}`;
   a.title = `Runs in ${repository}`;
-  return a;
+  return contextMenu(a, () => [repositoryActions(repository)]);
 }
