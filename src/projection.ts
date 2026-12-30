@@ -65,8 +65,13 @@ function workflowView(a: AttemptRow) {
   return { status: a.workflowStatus, conclusion: a.workflowConclusion, ...workflowBadge(a.workflowStatus, a.workflowConclusion), checkedAt: iso(a.workflowCheckedAt) };
 }
 
+export type RefType = "branch" | "tag";
+
+/** GitHub Actions events whose `head_branch` is always a branch, never a tag. */
+const BRANCH_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group", "schedule"]);
+
 /** A GitHub run as the API shows it. `active` says whether it can still change, so a page knows to keep following it. */
-export function runView(r: WorkflowRun, repository: string) {
+export function runView(r: WorkflowRun, repository: string, refType?: RefType) {
   return {
     id: r.id,
     repository,
@@ -74,6 +79,7 @@ export function runView(r: WorkflowRun, repository: string) {
     title: r.title,
     event: r.event,
     branch: r.headBranch,
+    refType: !r.headBranch ? null : (refType ?? (BRANCH_EVENTS.has(r.event) ? "branch" : null)),
     sha: r.headSha,
     attempt: r.attempt,
     status: r.status,
@@ -144,7 +150,7 @@ export function environmentView(workflow: string | null, deployedSha: string | n
     // Shown beside the commit that runs there, so a run of another commit says whose it is.
     if (latest.sha !== deployedSha) badge.label = `${latest.sha.slice(0, 7)} ${badge.label.toLowerCase()}`;
   }
-  return { workflow, deployedSha, latestRun: latest && runView(latest.run, repository), badge };
+  return { workflow, deployedSha, latestRun: latest && runView(latest.run, repository, "branch"), badge };
 }
 
 /** How long a release run that succeeded is given for its tag to show in GitHub's tag list. */
@@ -239,7 +245,7 @@ export function buildReleaseView(input: ReleaseViewInput) {
       releasedAt: iso(input.latest.releasedAt),
     },
     ...input.comparison,
-    runs: input.runs.map((r) => runView(r, input.repository)),
+    runs: input.runs.map((r) => runView(r, input.repository, !workflow && input.latest && r.headBranch === input.latest.tag ? "tag" : undefined)),
     public: input.public ?? null,
     deployment: input.deployment ?? null,
   };

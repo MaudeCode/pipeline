@@ -1,8 +1,9 @@
 // @ts-check
 // Pick lists: the rows of a list pane, and their placeholders.
 import { runHref } from "../lib/format.js";
-import { agoEl, bone, durationEl, el, markEl, show, toneDot } from "./elements.js";
-import { transferContextMenu } from "./menu.js";
+import { agoEl, bone, copyText, durationEl, el, markEl, show, toneDot } from "./elements.js";
+import { contextMenu, transferContextMenu } from "./menu.js";
+import { notify } from "./notify.js";
 
 const mounted = new WeakMap();
 
@@ -98,13 +99,58 @@ export function pickItem({ status, name, sub, lead, trail = "", off = false, mar
 }
 
 /**
+ * "Open on GitHub" action for a workflow run, shared between the detail toolbar button and run context menus.
+ * @param {any} r a run view
+ * @returns {import("./elements.js").Action | null}
+ */
+export function runGitHubAction(r) {
+  return r?.htmlUrl ? { label: "Open on GitHub", icon: "github", href: r.htmlUrl, newTab: true } : null;
+}
+
+/**
+ * Context menu action groups for a workflow run, shared between `runItem` and the Runs detail head.
+ * When `repositoryActions` is omitted, offers "Runs in this repository" (for pages outside Runs).
+ * @param {any} r a run view
+ * @param {() => import("./menu.js").ActionGroup} [repositoryActions]
+ * @returns {import("./menu.js").ActionGroup[]}
+ */
+export function runMenuGroups(r, repositoryActions) {
+  const refWord = r.refType === "tag" ? "tag" : r.refType === "branch" ? "branch" : "branch or tag";
+  /** @type {import("./menu.js").ActionGroup} */
+  const primary = [
+    runGitHubAction(r),
+    r.sha ? {
+      label: "Copy commit SHA",
+      icon: "copy",
+      run: async () => {
+        if (!(await copyText(r.sha))) throw new Error("Could not copy commit SHA");
+        notify("Copied commit SHA");
+      },
+    } : null,
+    r.branch ? {
+      label: `Copy ${refWord}`,
+      icon: "copy",
+      run: async () => {
+        if (!(await copyText(r.branch))) throw new Error(`Could not copy ${refWord}`);
+        notify(`Copied ${refWord}`);
+      },
+    } : null,
+  ];
+  /** @type {import("./menu.js").ActionGroup} */
+  const secondary = repositoryActions
+    ? repositoryActions()
+    : (r.repository ? [{ label: "Runs in this repository", icon: "activity", href: `/runs?${new URLSearchParams({ repository: r.repository })}` }] : []);
+  return [primary, secondary];
+}
+
+/**
  * A run as a row of a `.pick-list`, laid out for runs: the first line is its dot, its workflow with all the room
  * there is, and how long ago it started in a few characters, or while it runs, how long it has been running, counting
  * up; the second, across the whole row, is where it ran
  * (its repository in a list across several, else its title, then its branch or tag), cut short at the end.
- * @param {any} r a run view @param {boolean} [withRepository]
+ * @param {any} r a run view @param {boolean} [withRepository] @param {() => import("./menu.js").ActionGroup} [repositoryActions]
  */
-export function runItem(r, withRepository = false) {
+export function runItem(r, withRepository = false, repositoryActions) {
   const a = el("a", undefined, "run-row");
   a.href = runHref(r.repository, r.id);
   // Some workflows have no name of their own; the run's title, or its number, stands in.
@@ -114,6 +160,7 @@ export function runItem(r, withRepository = false) {
   a.append(...toneDot(r.badge, r.active), el("span", name, "name"), r.active ? durationEl(r.createdAt, null, "ago") : agoEl(r.createdAt, "ago"), el("span", where, "sub"));
   const li = el("li");
   li.append(a);
+  contextMenu(li, () => runMenuGroups(r, repositoryActions));
   return { li, a };
 }
 
