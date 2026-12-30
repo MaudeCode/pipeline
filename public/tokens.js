@@ -7,7 +7,8 @@ import { listFilters } from "./ui/filters.js";
 import { api, refresh, start } from "./lib/api.js";
 import { pageTitle, plural, sameName, when } from "./lib/format.js";
 import { dialogChrome, formDialog } from "./ui/dialog.js";
-import { $, agoEl, button, checkbox, copyField, el, relativeEl, show, showCount } from "./ui/elements.js";
+import { $, actionButton, agoEl, checkbox, copyField, copyText, el, relativeEl, show, showCount } from "./ui/elements.js";
+import { contextMenu } from "./ui/menu.js";
 import { notify } from "./ui/notify.js";
 import { installedRepositories, repositoryChoices, repositoryLink, repositoryPicker } from "./ui/repositories.js";
 
@@ -71,7 +72,7 @@ function render() {
       off: !t.lastUsedAt,
     });
     split.link(a, t.id);
-    return li;
+    return contextMenu(li, () => tokenMenuGroups(t.id));
   });
   renderDetail();
 }
@@ -97,29 +98,75 @@ function renderDetail() {
   show(pane, [t, Boolean(tokens.length)], () => t ? tokenDetails(t) : [el("p", tokens.length ? "Choose a token" : "")]);
 }
 
-/** @param {any} t */
-function tokenDetails(t) {
-  const actions = [
-    button("Edit", "pencil", async () => openEditor(t), "quiet"),
-    button("Regenerate", "rotate-ccw", async () => {
-      if (!(await confirmAction({ title: `Regenerate ${t.name}?`, body: "Its current secret stops working at once. The new one is shown once.", action: "Regenerate", danger: true }))) return;
-      const { token, secret } = await api("POST", `/api/tokens/${t.id}/regenerate`);
+/**
+ * The actions for a token, defined once so the detail bar and the right-click menus share the same handlers and
+ * confirmations. Each handler resolves the latest token by ID so a live refresh behind an open menu cannot act on
+ * stale data.
+ * @param {any} t
+ */
+function tokenActions(t) {
+  const current = () => tokens.find((x) => x.id === t.id) ?? t;
+  /** @type {import("./ui/elements.js").Action} */
+  const edit = {
+    label: "Edit",
+    icon: "pencil",
+    run: async () => openEditor(current()),
+  };
+  /** @type {import("./ui/elements.js").Action} */
+  const copyName = {
+    label: "Copy name",
+    icon: "copy",
+    run: async () => {
+      const name = current().name;
+      if (!(await copyText(name))) throw new Error("Could not copy token name");
+      notify(`Copied ${name}`);
+    },
+  };
+  /** @type {import("./ui/elements.js").Action} */
+  const regenerate = {
+    label: "Regenerate",
+    icon: "rotate-ccw",
+    run: async () => {
+      const cur = current();
+      if (!(await confirmAction({ title: `Regenerate ${cur.name}?`, body: "Its current secret stops working at once. The new one is shown once.", action: "Regenerate", danger: true }))) return;
+      const { token, secret } = await api("POST", `/api/tokens/${cur.id}/regenerate`);
       showSecret(token.name, secret);
       await refresh();
-    }, "quiet"),
-    button(
-      "Revoke",
-      "ban",
-      async () => {
-        if (!(await confirmAction({ title: `Revoke ${t.name}?`, body: "Its secret stops working at once. Schedules it created keep running.", action: "Revoke", danger: true }))) return;
-        await api("DELETE", `/api/tokens/${t.id}`);
-        notify(`Revoked ${t.name}`);
-        split.choose(null);
-        await refresh();
-      },
-      "quiet danger",
-    ),
+    },
+  };
+  /** @type {import("./ui/elements.js").Action} */
+  const revoke = {
+    label: "Revoke",
+    icon: "ban",
+    danger: true,
+    run: async () => {
+      const cur = current();
+      if (!(await confirmAction({ title: `Revoke ${cur.name}?`, body: "Its secret stops working at once. Schedules it created keep running.", action: "Revoke", danger: true }))) return;
+      await api("DELETE", `/api/tokens/${cur.id}`);
+      notify(`Revoked ${cur.name}`);
+      if (split.selected === String(cur.id)) split.choose(null);
+      await refresh();
+    },
+  };
+  return { edit, copyName, regenerate, revoke };
+}
+
+/** @param {number} id @returns {import("./ui/menu.js").ActionGroup[]} */
+function tokenMenuGroups(id) {
+  const t = tokens.find((x) => x.id === id);
+  if (!t) return [];
+  const { edit, copyName, regenerate, revoke } = tokenActions(t);
+  return [
+    [{ ...edit, label: "Edit…" }],
+    [copyName],
+    [{ ...regenerate, label: "Regenerate…", danger: true }, { ...revoke, label: "Revoke…", danger: true }],
   ];
+}
+
+/** @param {any} t */
+function tokenDetails(t) {
+  const { edit, regenerate, revoke } = tokenActions(t);
+  const actions = [actionButton(edit), actionButton(regenerate), actionButton(revoke)];
   const used = el("div", undefined, "hero");
   used.append(...hero("Last used", t.lastUsedAt ? relativeEl(t.lastUsedAt) : "Never", t.lastUsedAt ? when(t.lastUsedAt) : "No request has been made with this token.", { off: !t.lastUsedAt }));
 
@@ -142,7 +189,7 @@ function tokenDetails(t) {
   } else repositories.append(el("p", "Every repository the GitHub App is installed on", "muted small"));
 
   return [
-    detailHead(t.name, `Created ${when(t.createdAt)}`, ...actions),
+    contextMenu(detailHead(t.name, `Created ${when(t.createdAt)}`, ...actions), () => tokenMenuGroups(t.id)),
     used,
     lines("Access", access, "No access. Edit the token to grant some."),
     repositories,
