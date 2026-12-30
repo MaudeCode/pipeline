@@ -1,0 +1,23 @@
+{
+  "counts": {},
+  "exceptions": [
+    {
+      "rule": "clock-elapsed",
+      "file": "scripts/check-web-app.mjs",
+      "count": 2,
+      "reason": "The runner measures each case for its report and the run-time budget. No case asserts on it."
+    },
+    {
+      "rule": "clock-sleep",
+      "file": "ios/HostedTests/SchedulerControllerTests.swift",
+      "count": 1,
+      "reason": "The pause between two looks inside waitFor, the one helper these tests wait through. It ends on the state and names what never came."
+    },
+    {
+      "rule": "clock-sleep",
+      "file": "ios/SchedulerUITests/RailNavigationTests.swift",
+      "count": 1,
+      "reason": "The pause between two looks inside waitFor, the one helper these tests wait through. It ends on the state and names what never came."
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { OPERATOR_TOKEN } from "./harness";
+import { OPERATOR_TOKEN, within } from "./harness";
 
 export const SCHEDULER_RAIL_SCRIPT = readFileSync(new URL("../ios/Scheduler/SchedulerRail.js", import.meta.url), "utf8");
 
@@ -9,6 +9,7 @@ export const SCHEDULER_RAIL_SCRIPT = readFileSync(new URL("../ios/Scheduler/Sche
  * @property {string} engine
  * @property {string} origin
  * @property {string} out
+ * @property {[number, number][]} sizes
  * @property {import("playwright-core").Browser} browser
  * @property {import("playwright-core").BrowserContext} context
  * @property {import("playwright-core").Page} page
@@ -121,7 +122,7 @@ export async function installPausedClock(page, startMs = Date.now(), pauseAfterM
 }
 
 /** Intercept matching requests with a deterministic promise gate (no wall-clock waits).
- * Resolves `route` with the first intercepted `Route`. With `{ holdAll: true }`, pauses all matching requests
+ * `route` is the first intercepted `Route`, and fails naming `url` when no such request comes. With `{ holdAll: true }`, pauses all matching requests
  * until `release()` is called, then continues them.
  * @param {import("playwright-core").Page} page
  * @param {string | RegExp | ((url: URL) => boolean)} url
@@ -166,7 +167,14 @@ export async function holdRoute(page, url, opts = {}) {
       await route.continue().catch(() => {});
     }
   };
-  return { route: captured.promise, release };
+  return {
+    get route() {
+      const route = within(captured.promise, `a request to ${url}`, 30_000);
+      route.catch(() => {}); // a caller that never awaits it has not failed
+      return route;
+    },
+    release,
+  };
 }
 
 /** Read and parse the embedded `<script id="first-view">` JSON from the current page or a fetched `path`.

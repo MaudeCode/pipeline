@@ -1,0 +1,20 @@
+{
+  "extends": "@maudecode/ci/rules/test-rules.base.json",
+  "root": "../..",
+  "roots": ["test", "scripts", "ios/Tests", "ios/HostedTests", "ios/SchedulerUITests"],
+  "filePattern": "(?:^test/.+\\.(?:ts|mjs)|^scripts/check-.+\\.(?:ts|mjs)|^ios/.+\\.swift)$",
+  "baseline": "scripts/ci/test-rules-baseline.json",
+  "rules": {
+    "browser-sleep": {
+      "paths": ["test/", "scripts/"],
+      "excludeFilePattern": "\\.ts$",
+      "patterns": ["\\bBun\\s*\\.\\s*sleep\\s*\\(", "\\bsetTimeout\\s*\\("],
+      "message": "test-audit clock: in a browser case, await a request, a page update or a controlled clock tick instead of sleeping (docs/testing.md)"
+    },
+    "network-idle": {
+      "paths": ["test/", "scripts/"],
+      "patterns": ["[\"']networkidle[\"']"],
+      "message": "test-audit ready: wait for the state the next step needs, never for a quiet network (docs/testing.md)"
+    }
+  }
+}

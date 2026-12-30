@@ -65,8 +65,10 @@ jobs:
             echo 'Wait for the observed state with until() in two-copy scenarios.'
             exit 1
           fi
-      - name: Typecheck and run both database suites
-        run: bun run --parallel --no-exit-on-error typecheck test test:postgres
+      - name: Test rules, typecheck and both database suites
+        run: bun run --parallel --no-exit-on-error test:rules typecheck test test:postgres
+      - name: Hold every test to its run-time budget
+        run: bun run test:durations data/test-reports/sqlite.xml data/test-reports/postgres.xml
 
   web:
     name: Browser checks
@@ -78,8 +80,6 @@ jobs:
       - *checkout
       - *setup-bun
       - run: bun install --frozen-lockfile
-      - name: Reject sleeps and network-idle waits before installing browsers
-        run: bun scripts/check-browser-rules.mjs
       # Under a minute as a rule. --with-deps downloads some 140 system packages for WebKit from the runner's Ubuntu
       # mirror, and a slow mirror once kept this going until the job's limit cancelled it, so it fails here instead.
       - name: Install the browsers the pinned Playwright drives
@@ -87,6 +87,8 @@ jobs:
         run: bunx playwright-core install --with-deps --only-shell chromium webkit
       - name: Every page, at every viewport, against a slow fake GitHub
         run: bun run check:web "$RUNNER_TEMP/web"
+      - name: Hold every case to its run-time budget
+        run: bun run test:durations "$RUNNER_TEMP/web/junit.xml"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -414,6 +414,8 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
 
   return {
     clock,
+    /** What the app and the fake GitHub take the time to be: `clock`'s, or the system's with `realTime`. */
+    now,
     fake,
     dir,
     env,

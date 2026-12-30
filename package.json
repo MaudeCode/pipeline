@@ -7,9 +7,11 @@
     "start": "bun src/main.ts",
     "dev": "FAKE_GITHUB=1 FAKE_GITHUB_LATENCY_MS=${FAKE_GITHUB_LATENCY_MS:-250} OPERATOR_TOKEN=demo-operator-token COOKIE_SECURE=false DATA_DIR=./data bun --watch src/main.ts",
     "demo": "FAKE_GITHUB=1 OPERATOR_TOKEN=demo-operator-token COOKIE_SECURE=false DATA_DIR=./data bun src/main.ts",
-    "test": "bun test",
-    "test:postgres": "scripts/with-postgres.sh bun test",
-    "check": "bun run --parallel --no-exit-on-error typecheck test test:postgres check:web",
+    "test": "mkdir -p data/test-reports && bun test --reporter=junit --reporter-outfile=data/test-reports/sqlite.xml",
+    "test:postgres": "mkdir -p data/test-reports && scripts/with-postgres.sh bun test --reporter=junit --reporter-outfile=data/test-reports/postgres.xml",
+    "test:rules": "maudecode-ci rules --config scripts/ci/test-rules.json",
+    "test:durations": "maudecode-ci test-durations --config scripts/ci/test-durations.json",
+    "check": "bun run --parallel --no-exit-on-error test:rules typecheck test test:postgres check:web && bun run test:durations data/test-reports/sqlite.xml data/test-reports/postgres.xml data/browser-checks/junit.xml",
     "typecheck": "bun scripts/check-ios-tests.ts && tsc --noEmit",
     "test:ios": "swift test --package-path ios",
     "check:web": "bun scripts/check-web-app.mjs"
@@ -21,6 +23,7 @@
     "openid-client": "6.8.8"
   },
   "devDependencies": {
+    "@maudecode/ci": "github:MaudeCode/.github#60cc6cb44e011fc88703b7d77fd91941b5da941a",
     "@modelcontextprotocol/client": "2.4.0",
     "@types/bun": "1.4.4",
     "playwright-core": "1.63.0",

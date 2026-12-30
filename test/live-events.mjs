@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { holdRoute, required, setVisibility, waitForEvents } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
-import { within } from "./harness";
 import { checkLiveRetry } from "./live-retry.mjs";
 
 /** @param {import("./browser-helpers.mjs").Demo} demo */
@@ -61,7 +60,7 @@ export async function checkLiveEvents({ engine, origin, context, h, schedule }) 
     // the restored page asks for the same URL. Keep routing stable across both.
     const held = await holdRoute(live, "**/api/schedules", { keepRouting: true });
     await setVisibility(live);
-    const interrupted = await within(held.route, "the schedule refresh before pagehide", 30_000);
+    const interrupted = await held.route;
     const cancelled = live.waitForEvent("requestfailed", request => request === interrupted.request());
     await live.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
     await interrupted.abort().catch(() => {});

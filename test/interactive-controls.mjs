@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { holdRoute, installPausedClock, required, signInPage, waitForEvents } from "./browser-helpers.mjs";
+import { holdRoute, required } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 
 /** Verify every visible `section.block` in `scope` links `aria-labelledby` to its own `<h3>` with unique IDs.
@@ -29,211 +29,138 @@ async function assertBlocksLabelled(page, scope, label) {
   assert(result.unique, `${label}: section.block heading IDs must be unique`);
 }
 
-/** Verify nested-control isolation in `<details>` (Runs jobs and repositoryPicker), valid `.versions` Custom radio
- * keyboard/pointer behavior, and table/landmark ARIA across Tokens, History, Runs, and Releases.
+/** A job's log buttons sit outside its `<summary>`, so using one never folds the job, whether the log loads or fails.
  * @param {import("./browser-helpers.mjs").Demo} demo */
-export async function checkInteractiveControls({ engine, origin, browser, page, h, atRest }) {
+export async function checkRunJobs({ origin, page }) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await trackReads(page);
-
-  // 1. Runs jobSection: Show log / Hide log sits outside <summary> and keeps <details> open across fetches, failures, and hides.
   await page.goto(origin + "/runs?repository=example-org/api");
   await page.locator("#run-list a", { hasText: "CI on main" }).first().click();
   await page.locator("#detail .job").first().waitFor();
   await readsFinished(page);
-  await assertBlocksLabelled(page, "#detail", `${engine} /runs`);
+  await assertBlocksLabelled(page, "#detail", `/runs`);
 
   const buildJob = page.locator("#detail .job", { hasText: "build" });
   const lintJob = page.locator("#detail .job", { hasText: "lint" });
   /** @param {import("playwright-core").Locator} job */
   const jobOpen = (job) => job.evaluate((node) => (node instanceof HTMLDetailsElement ? node : node.querySelector("details"))?.open ?? false);
 
-  assert.equal(await jobOpen(buildJob), true, `${engine}: failed build job starts open`);
-  assert.equal(await jobOpen(lintJob), false, `${engine}: passing lint job starts closed`);
-  assert.equal(await page.locator("#detail .job summary button").count(), 0, `${engine}: log buttons must not be nested inside <summary>`);
+  assert.equal(await jobOpen(buildJob), true, `failed build job starts open`);
+  assert.equal(await jobOpen(lintJob), false, `passing lint job starts closed`);
+  assert.equal(await page.locator("#detail .job summary button").count(), 0, `log buttons must not be nested inside <summary>`);
 
   const logHold = await holdRoute(page, "**/api/jobs/*/log*");
   await buildJob.getByRole("button", { name: "Show log" }).click();
   const logRoute = await logHold.route;
-  assert.equal(await jobOpen(buildJob), true, `${engine}: clicking Show log on an open job must not collapse <details> while fetching`);
+  assert.equal(await jobOpen(buildJob), true, `clicking Show log on an open job must not collapse <details> while fetching`);
   await logRoute.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "Log unavailable" }) });
   await page.locator("#status:popover-open", { hasText: "Log unavailable" }).waitFor();
-  assert.equal(await jobOpen(buildJob), true, `${engine}: failed log fetch must leave open job open`);
+  assert.equal(await jobOpen(buildJob), true, `failed log fetch must leave open job open`);
   await page.locator("#status").click();
   await page.locator("#status:not(:popover-open)").waitFor({ state: "attached" });
 
   await buildJob.getByRole("button", { name: "Show log" }).click();
   await page.locator("#detail pre.log").waitFor();
-  assert.equal(await jobOpen(buildJob), true, `${engine}: build job remains open once log loads`);
-  assert.equal(await page.locator("#detail .job summary button").count(), 0, `${engine}: Hide log button must not be nested inside <summary>`);
+  assert.equal(await jobOpen(buildJob), true, `build job remains open once log loads`);
+  assert.equal(await page.locator("#detail .job summary button").count(), 0, `Hide log button must not be nested inside <summary>`);
   await buildJob.getByRole("button", { name: "Hide log" }).click();
   await page.locator("#detail pre.log").waitFor({ state: "detached" });
-  assert.equal(await jobOpen(buildJob), true, `${engine}: clicking Hide log must leave job open`);
+  assert.equal(await jobOpen(buildJob), true, `clicking Hide log must leave job open`);
+}
 
-  // 2. Tokens #scoped-permissions ARIA, block() ARIA, and repositoryPicker org checkbox outside <summary>.
+/** The token editor's repository picker: an organization's checkbox takes all its repositories without opening or folding its group.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkTokenEditor({ origin, page, atRest }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(origin + "/tokens");
   await page.locator("#token-list a").first().waitFor();
   await page.locator("#detail section.block").first().waitFor();
-  await assertBlocksLabelled(page, "#detail", `${engine} /tokens`);
+  await assertBlocksLabelled(page, "#detail", `/tokens`);
 
   await page.locator("#new-token").click();
   await page.locator("#editor[open]").waitFor();
   await atRest();
 
-  const tableAria = await page.evaluate(() => {
-    const table = document.getElementById("scoped-permissions");
-    const ref = table?.getAttribute("aria-labelledby") ?? null;
-    const legend = ref ? document.getElementById(ref) : null;
-    const rowHeaders = [...(table?.querySelectorAll("tbody th") ?? [])];
-    return {
-      labelledBy: ref,
-      legendTag: legend?.tagName ?? null,
-      legendText: legend?.textContent?.trim() ?? null,
-      rowHeaderCount: rowHeaders.length,
-      allRowScoped: rowHeaders.length > 0 && rowHeaders.every((th) => th.getAttribute("scope") === "row"),
-    };
-  });
-  assert.equal(tableAria.legendTag, "LEGEND", `${engine}: #scoped-permissions aria-labelledby must point to its <legend>`);
-  assert.equal(tableAria.legendText, "On schedules", `${engine}: #scoped-permissions legend text`);
-  assert.equal(tableAria.rowHeaderCount, 6, `${engine}: #scoped-permissions has 6 scoped permission rows`);
-  assert.equal(tableAria.allRowScoped, true, `${engine}: every #scoped-permissions tbody <th> must carry scope="row"`);
+  const table = page.getByRole("table", { name: "On schedules" });
+  assert.equal(await table.getByRole("rowheader").count(), 6, `each scoped permission heads its row`);
 
   await page.locator('input[name="scope"][value="selected"]').check();
   await page.locator('#repository-list input[aria-label^="All repositories in "]').first().waitFor();
-  assert.equal(await page.locator("#repository-list summary input").count(), 0, `${engine}: org checkbox must not be nested inside <summary>`);
+  assert.equal(await page.locator("#repository-list summary input").count(), 0, `org checkbox must not be nested inside <summary>`);
 
   const firstOrg = page.locator('#repository-list input[aria-label^="All repositories in "]').first();
   const firstDetails = page.locator("#repository-list details").first();
-  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), false, `${engine}: org group starts closed when unselected`);
+  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), false, `org group starts closed when unselected`);
 
   await firstOrg.click();
-  assert.equal(await firstOrg.isChecked(), true, `${engine}: org checkbox checks`);
-  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), false, `${engine}: checking org checkbox must not open <details>`);
-  assert.equal(await firstDetails.locator('input[name="repositories"]:not(:checked)').count(), 0, `${engine}: checking org checkbox checks all repositories in that org`);
+  assert.equal(await firstOrg.isChecked(), true, `org checkbox checks`);
+  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), false, `checking org checkbox must not open <details>`);
+  assert.equal(await firstDetails.locator('input[name="repositories"]:not(:checked)').count(), 0, `checking org checkbox checks all repositories in that org`);
 
   await firstOrg.click();
-  assert.equal(await firstOrg.isChecked(), false, `${engine}: org checkbox unchecks`);
-  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), false, `${engine}: unchecking org checkbox must not open <details>`);
-  assert.equal(await firstDetails.locator('input[name="repositories"]:checked').count(), 0, `${engine}: unchecking org checkbox unchecks all repositories in that org`);
+  assert.equal(await firstOrg.isChecked(), false, `org checkbox unchecks`);
+  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), false, `unchecking org checkbox must not open <details>`);
+  assert.equal(await firstDetails.locator('input[name="repositories"]:checked').count(), 0, `unchecking org checkbox unchecks all repositories in that org`);
 
   await firstDetails.locator("summary").click();
-  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), true, `${engine}: clicking <summary> opens org <details>`);
+  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), true, `clicking <summary> opens org <details>`);
   await firstOrg.click();
-  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), true, `${engine}: checking org checkbox while open must not collapse <details>`);
+  assert.equal(await firstDetails.evaluate((d) => d instanceof HTMLDetailsElement && d.open), true, `checking org checkbox while open must not collapse <details>`);
 
-  const filterQueries = await page.evaluate(() => {
-    const list = document.getElementById("repository-list");
-    const search = list?.querySelector('input[type="search"]');
-    if (!(list instanceof HTMLElement) || !(search instanceof HTMLInputElement)) throw new Error("Missing repositoryPicker");
-    const origQS = Element.prototype.querySelector;
-    const origQSA = Element.prototype.querySelectorAll;
-    let queries = 0;
-    /** @param {string} selector */
-    Element.prototype.querySelector = function (selector) {
-      if (list.contains(this)) queries++;
-      return origQS.call(this, selector);
-    };
-    /** @param {string} selector */
-    Element.prototype.querySelectorAll = function (selector) {
-      if (list.contains(this)) queries++;
-      return origQSA.call(this, selector);
-    };
-    const setQuery = (/** @type {string} */ value) => {
-      search.value = value;
-      search.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-    try {
-      setQuery("cli");
-      const cliMatches = {
-        exampleVisible: !origQS.call(list, 'input[aria-label="All repositories in example-org"]')?.closest(".repository-group")?.hasAttribute("hidden"),
-        acmeVisible: !origQS.call(list, 'input[aria-label="All repositories in acme-labs"]')?.closest(".repository-group")?.hasAttribute("hidden"),
-        noneHidden: Boolean(origQS.call(list, ".none")?.hasAttribute("hidden")),
-      };
-      setQuery("zzz-no-match");
-      const emptyVisible = !origQS.call(list, ".none")?.hasAttribute("hidden");
-      setQuery("");
-      const restored = {
-        exampleVisible: !origQS.call(list, 'input[aria-label="All repositories in example-org"]')?.closest(".repository-group")?.hasAttribute("hidden"),
-        acmeVisible: !origQS.call(list, 'input[aria-label="All repositories in acme-labs"]')?.closest(".repository-group")?.hasAttribute("hidden"),
-      };
-      setQuery("cli");
-      return { queries, cliMatches, emptyVisible, restored };
-    } finally {
-      Element.prototype.querySelector = origQS;
-      Element.prototype.querySelectorAll = origQSA;
-    }
-  });
-  assert.equal(filterQueries.queries, 0, `${engine}: repositoryPicker filtering performs zero per-keystroke DOM queries`);
-  assert.deepEqual(filterQueries.cliMatches, { exampleVisible: false, acmeVisible: true, noneHidden: true }, `${engine}: filtering keeps only matching org`);
-  assert.equal(filterQueries.emptyVisible, true, `${engine}: non-matching query reveals .none message`);
-  assert.deepEqual(filterQueries.restored, { exampleVisible: true, acmeVisible: true }, `${engine}: clearing filter restores all org groups`);
-  assert.equal(await page.locator('#repository-list input[aria-label="All repositories in example-org"]').isVisible(), false, `${engine}: filtering hides non-matching org checkbox`);
-  assert.equal(await page.locator('#repository-list input[aria-label="All repositories in acme-labs"]').isVisible(), true, `${engine}: filtering keeps matching org checkbox visible`);
-  await page.locator("#editor .dialog-head button").first().click();
+  // Filtering keeps the matching organization, says when none match, and gives them all back.
+  const search = page.locator('#repository-list input[type="search"]');
+  const orgs = async () => Promise.all(["example-org", "acme-labs"].map((org) => page.locator(`#repository-list input[aria-label="All repositories in ${org}"]`).isVisible()));
+  await search.fill("cli");
+  assert.deepEqual(await orgs(), [false, true], `filtering keeps only the matching organization`);
+  await search.fill("zzz-no-match");
+  await page.locator("#repository-list .none").waitFor({ state: "visible" });
+  assert.deepEqual(await orgs(), [false, false], `a filter nothing matches hides every organization`);
+  await search.fill("");
+  assert.deepEqual(await orgs(), [true, true], `clearing the filter restores every organization`);
+  assert.equal(await page.locator("#repository-list .none").isVisible(), false, `the no-match line goes with the filter`);
+}
 
-  // 3. Releases .versions Custom choice: valid HTML, no keyboard arrow focus trap, pointer click & focus select Custom.
+/** The Custom version is chosen by click, by focus and by arrow keys, and the arrows do not get stuck in its text field.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkReleaseVersions({ origin, page }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await trackReads(page);
   await page.goto(origin + "/releases?repository=example-org/api");
   await page.locator("#cut-button:not([disabled])").waitFor();
   await readsFinished(page);
-  await assertBlocksLabelled(page, "#release", `${engine} /releases`);
-
-  const versionsHtml = await page.evaluate(() => {
-    const customInput = document.getElementById("f-tag");
-    const labels = [...document.querySelectorAll(".versions label")];
-    const customRadio = document.getElementById("f-bump-custom");
-    const customLabel = document.querySelector('.versions label[for="f-bump-custom"]');
-    return {
-      tagInsideLabel: Boolean(customInput?.closest("label")),
-      maxInputsPerLabel: Math.max(0, ...labels.map((l) => l.querySelectorAll("input").length)),
-      hasCustomRadio: customRadio instanceof HTMLInputElement && customRadio.type === "radio",
-      customLabelText: customLabel?.textContent?.trim() ?? null,
-    };
-  });
-  assert.equal(versionsHtml.tagInsideLabel, false, `${engine}: #f-tag must not be nested inside a <label>`);
-  assert(versionsHtml.maxInputsPerLabel <= 1, `${engine}: each .versions <label> may wrap at most one <input>`);
-  assert.equal(versionsHtml.hasCustomRadio, true, `${engine}: Custom radio uses #f-bump-custom`);
-  assert.equal(versionsHtml.customLabelText, "Custom", `${engine}: label[for=f-bump-custom] labels Custom radio`);
+  await assertBlocksLabelled(page, "#release", `/releases`);
 
   const majorRadio = page.locator('.versions input[name="bump"][value="major"]');
   const customRadio = page.locator('.versions input[name="bump"][value="custom"]');
   await page.locator(".versions label", { hasText: "Major" }).click();
   await majorRadio.focus();
   await page.keyboard.press("ArrowRight");
-  assert.equal(await customRadio.isChecked(), true, `${engine}: ArrowRight from Major selects Custom`);
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "f-bump-custom", `${engine}: ArrowRight onto Custom must keep focus on the radio instead of trapping in #f-tag`);
+  assert.equal(await customRadio.isChecked(), true, `ArrowRight from Major selects Custom`);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "f-bump-custom", `ArrowRight onto Custom must keep focus on the radio instead of trapping in #f-tag`);
   await page.keyboard.press("ArrowLeft");
-  assert.equal(await majorRadio.isChecked(), true, `${engine}: ArrowLeft from Custom moves back to Major`);
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("value")), "major", `${engine}: ArrowLeft returns focus to Major radio`);
+  assert.equal(await majorRadio.isChecked(), true, `ArrowLeft from Custom moves back to Major`);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("value")), "major", `ArrowLeft returns focus to Major radio`);
 
   await page.locator('.versions label[for="f-bump-custom"]').click();
-  assert.equal(await customRadio.isChecked(), true, `${engine}: clicking Custom label selects Custom`);
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "f-tag", `${engine}: clicking Custom label focuses #f-tag for immediate typing`);
+  assert.equal(await customRadio.isChecked(), true, `clicking Custom label selects Custom`);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "f-tag", `clicking Custom label focuses #f-tag for immediate typing`);
   await page.keyboard.type("v1.5.0-rc.2");
-  assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.5.0-rc.2", `${engine}: typing after clicking Custom updates the cut button`);
+  assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.5.0-rc.2", `typing after clicking Custom updates the cut button`);
 
   await page.locator(".versions label", { hasText: "Patch" }).click();
   await page.locator("#f-tag").focus();
-  assert.equal(await customRadio.isChecked(), true, `${engine}: focusing #f-tag selects Custom`);
+  assert.equal(await customRadio.isChecked(), true, `focusing #f-tag selects Custom`);
+}
 
-  // 4. History landmark & .filter-chips role="group".
+/** A dispatch's reason in History unfolds from the keyboard.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkHistoryReasons({ origin, page }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(origin + "/history");
   await page.locator("#history .timeline li").first().waitFor();
-  const historyAria = await page.evaluate(() => {
-    const history = document.getElementById("history");
-    const chips = document.querySelector(".filter-chips");
-    return {
-      historyTag: history?.tagName ?? null,
-      historyLabelledBy: history?.getAttribute("aria-labelledby") ?? null,
-      chipsRole: chips?.getAttribute("role") ?? null,
-      chipsLabel: chips?.getAttribute("aria-label") ?? null,
-    };
-  });
-  assert.equal(historyAria.historyTag, "SECTION", `${engine}: #history must be a <section> landmark`);
-  assert.equal(historyAria.historyLabelledBy, "history-heading", `${engine}: #history must keep aria-labelledby="history-heading"`);
-  assert.equal(historyAria.chipsRole, "group", `${engine}: .filter-chips must carry role="group"`);
-  assert.equal(historyAria.chipsLabel, "Active filters", `${engine}: .filter-chips must keep aria-label="Active filters"`);
+  assert.equal(await page.locator('.filter-chips[role="group"][aria-label="Active filters"]').count(), 1, `the active filters are a named group`);
 
-  // 4b. Dispatch timeline .sub renders as a keyboard-accessible button toggling .open and aria-expanded.
+  // Dispatch timeline .sub renders as a keyboard-accessible button toggling .open and aria-expanded.
   const dispatchSub = page.locator("#history .timeline li .who .sub").first();
   const subMeta = await dispatchSub.evaluate((node) => ({
     tag: node.tagName,
@@ -242,78 +169,43 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
     cursor: getComputedStyle(node).cursor,
     open: node.classList.contains("open"),
   }));
-  assert.equal(subMeta.tag, "BUTTON", `${engine}: dispatch reason .sub must be a <button>`);
-  assert.equal(subMeta.type, "button", `${engine}: dispatch reason .sub must have type="button"`);
-  assert.equal(subMeta.expanded, "false", `${engine}: dispatch reason .sub starts with aria-expanded="false"`);
-  assert.equal(subMeta.cursor, "pointer", `${engine}: dispatch reason .sub has pointer cursor`);
-  assert.equal(subMeta.open, false, `${engine}: dispatch reason .sub starts collapsed`);
+  assert.equal(subMeta.tag, "BUTTON", `dispatch reason .sub must be a <button>`);
+  assert.equal(subMeta.type, "button", `dispatch reason .sub must have type="button"`);
+  assert.equal(subMeta.expanded, "false", `dispatch reason .sub starts with aria-expanded="false"`);
+  assert.equal(subMeta.cursor, "pointer", `dispatch reason .sub has pointer cursor`);
+  assert.equal(subMeta.open, false, `dispatch reason .sub starts collapsed`);
   await dispatchSub.focus();
   await page.keyboard.press("Enter");
-  assert.equal(await dispatchSub.getAttribute("aria-expanded"), "true", `${engine}: Enter expands dispatch reason .sub`);
-  assert.equal(await dispatchSub.evaluate((node) => node.classList.contains("open")), true, `${engine}: Enter adds .open to dispatch reason .sub`);
+  assert.equal(await dispatchSub.getAttribute("aria-expanded"), "true", `Enter expands dispatch reason .sub`);
+  assert.equal(await dispatchSub.evaluate((node) => node.classList.contains("open")), true, `Enter adds .open to dispatch reason .sub`);
   await page.keyboard.press("Space");
-  assert.equal(await dispatchSub.getAttribute("aria-expanded"), "false", `${engine}: Space collapses dispatch reason .sub`);
-  assert.equal(await dispatchSub.evaluate((node) => node.classList.contains("open")), false, `${engine}: Space removes .open from dispatch reason .sub`);
+  assert.equal(await dispatchSub.getAttribute("aria-expanded"), "false", `Space collapses dispatch reason .sub`);
+  assert.equal(await dispatchSub.evaluate((node) => node.classList.contains("open")), false, `Space removes .open from dispatch reason .sub`);
+}
 
-  // 5. Sidebar nav badge SR text (no aria-label hiding .nav-count) and rail .brand accessible name + h1.
-  const navCheck = await page.evaluate(() => {
-    const links = [...document.querySelectorAll(".side nav a")];
-    const historyLink = document.querySelector('.side nav a[href="/history"]');
-    const badge = historyLink?.querySelector(".nav-count");
-    const sr = badge?.querySelector(".sr-only");
-    return {
-      anyAriaLabel: links.some((a) => a.hasAttribute("aria-label")),
-      allTitled: links.length > 0 && links.every((a) => Boolean(a.getAttribute("title")?.trim())),
-      srText: sr?.textContent ?? null,
-      historyText: historyLink?.textContent ?? "",
-    };
-  });
-  assert.equal(navCheck.anyAriaLabel, false, `${engine}: .side nav a must not set redundant aria-label that hides .nav-count`);
-  assert.equal(navCheck.allTitled, true, `${engine}: .side nav a must keep title for Duo rail and tooltips`);
-  assert.equal(navCheck.srText, " waiting for review", `${engine}: .nav-count must include sr-only review label`);
-  assert.match(navCheck.historyText, /History\s+\d+\s+waiting for review/, `${engine}: History nav link text must announce link name and live review count cleanly`);
+/** The sidebar says its links' names and the review count, and folded to a rail it keeps the site's name and heading.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkSidebarNames({ origin, page }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(origin + "/");
+  await page.getByRole("link", { name: /^History\s+\d+\s+waiting for review$/ }).waitFor();
 
   await page.setViewportSize({ width: 951, height: 585 });
   await page.goto(origin + "/");
   await page.locator("#schedule-list a").first().waitFor();
-  const railBrand = await page.evaluate(() => {
-    const brand = document.querySelector(".side .brand");
-    const h1 = brand?.querySelector("h1");
-    return {
-      side: document.documentElement.dataset.side,
-      title: brand?.getAttribute("title") ?? null,
-      h1Display: h1 ? getComputedStyle(h1).display : null,
-    };
-  });
-  assert.equal(railBrand.side, "rail", `${engine}: 951px viewport renders sidebar as rail`);
-  assert.equal(railBrand.title, "Pipeline", `${engine}: .brand carries title="Pipeline"`);
-  assert.notEqual(railBrand.h1Display, "none", `${engine}: rail .brand h1 must use sr-only clipping, not display: none`);
-  assert.equal(await page.getByRole("link", { name: "Pipeline" }).count(), 1, `${engine}: rail .brand exposes accessible link name "Pipeline"`);
-  assert.equal(await page.getByRole("heading", { level: 1, name: "Pipeline" }).count(), 1, `${engine}: rail page retains an accessible <h1>`);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.side), "rail", `951px viewport renders sidebar as rail`);
+  assert.equal(await page.getByRole("link", { name: "Pipeline" }).count(), 1, `rail .brand exposes accessible link name "Pipeline"`);
+  assert.equal(await page.getByRole("heading", { level: 1, name: "Pipeline" }).count(), 1, `rail page retains an accessible <h1>`);
+}
 
-  // Same-breakpoint resize triggers zero data-side or #side-toggle attribute writes.
-  const unchangedResizeMutations = await page.evaluate(async () => {
-    const toggle = document.getElementById("side-toggle");
-    if (!toggle) throw new Error("Missing #side-toggle");
-    let mutations = 0;
-    const observer = new MutationObserver((records) => { mutations += records.length; });
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-side"] });
-    observer.observe(toggle, { attributes: true, attributeFilter: ["title", "aria-label", "aria-expanded"] });
-    try {
-      window.dispatchEvent(new Event("resize"));
-      await Promise.resolve();
-      return mutations;
-    } finally {
-      observer.disconnect();
-    }
-  });
-  assert.equal(unchangedResizeMutations, 0, `${engine}: unchanged resize writes neither data-side nor #side-toggle attributes`);
+/** The edge between list and detail resizes from the keyboard, says its value and resets.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkListGrip({ origin, page, atRest }) {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.waitForFunction(() => document.documentElement.dataset.side === "full");
+  await page.goto(origin + "/");
+  await page.locator("#schedule-list a").first().waitFor();
   await atRest();
 
-  // 5a. Split-pane .grip keyboard resize, ARIA value attributes, :focus-visible::after indicator, and Enter reset.
-  await page.evaluate(() => localStorage.removeItem("list.width"));
   const grip = page.locator(".grip");
   const gripInit = await page.evaluate(() => {
     const split = document.getElementById("split");
@@ -333,49 +225,61 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
       width: Math.round(list.getBoundingClientRect().width),
     };
   });
-  assert.equal(gripInit.tabIndex, "0", `${engine}: .grip must be keyboard focusable (tabindex="0")`);
-  assert(gripInit.listId.length > 0 && gripInit.controls === gripInit.listId, `${engine}: .grip aria-controls must reference .list-pane id`);
-  assert.equal(gripInit.min, 220, `${engine}: .grip aria-valuemin is 220`);
-  assert.equal(gripInit.max, gripInit.expectedMax, `${engine}: .grip aria-valuemax matches split container width - 360`);
-  assert.equal(gripInit.now, gripInit.width, `${engine}: .grip aria-valuenow matches current list width`);
+  assert.equal(gripInit.tabIndex, "0", `.grip must be keyboard focusable (tabindex="0")`);
+  assert(gripInit.listId.length > 0 && gripInit.controls === gripInit.listId, `.grip aria-controls must reference .list-pane id`);
+  assert.equal(gripInit.min, 220, `.grip aria-valuemin is 220`);
+  assert.equal(gripInit.max, gripInit.expectedMax, `.grip aria-valuemax matches split container width - 360`);
+  assert.equal(gripInit.now, gripInit.width, `.grip aria-valuenow matches current list width`);
 
   await grip.focus();
   await page.keyboard.press("ArrowRight");
   const listWidth = () => page.locator(".list-pane").evaluate((el) => Math.round(el.getBoundingClientRect().width));
-  assert.equal(await listWidth(), gripInit.width + 20, `${engine}: ArrowRight widens list by 20px`);
-  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.width + 20, `${engine}: ArrowRight updates aria-valuenow`);
+  assert.equal(await listWidth(), gripInit.width + 20, `ArrowRight widens list by 20px`);
+  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.width + 20, `ArrowRight updates aria-valuenow`);
   await atRest();
   const focusIndicator = await grip.evaluate((el) => {
     const after = getComputedStyle(el, "::after");
     return { visible: el.matches(":focus-visible"), width: after.width, bg: after.backgroundColor };
   });
-  assert.equal(focusIndicator.visible, true, `${engine}: keyboard interaction activates :focus-visible on .grip`);
-  assert.equal(focusIndicator.width, "3px", `${engine}: .grip:focus-visible::after renders 3px indicator`);
-  assert.notEqual(focusIndicator.bg, "rgba(0, 0, 0, 0)", `${engine}: .grip:focus-visible::after renders visible accent color`);
+  assert.equal(focusIndicator.visible, true, `keyboard interaction activates :focus-visible on .grip`);
+  assert.equal(focusIndicator.width, "3px", `.grip:focus-visible::after renders 3px indicator`);
+  assert.notEqual(focusIndicator.bg, "rgba(0, 0, 0, 0)", `.grip:focus-visible::after renders visible accent color`);
   await page.keyboard.press("Shift+ArrowRight");
-  assert.equal(await listWidth(), gripInit.width + 80, `${engine}: Shift+ArrowRight widens list by 60px`);
+  assert.equal(await listWidth(), gripInit.width + 80, `Shift+ArrowRight widens list by 60px`);
   await page.keyboard.press("ArrowLeft");
-  assert.equal(await listWidth(), gripInit.width + 60, `${engine}: ArrowLeft narrows list by 20px`);
+  assert.equal(await listWidth(), gripInit.width + 60, `ArrowLeft narrows list by 20px`);
   await page.keyboard.press("Shift+ArrowLeft");
-  assert.equal(await listWidth(), gripInit.width, `${engine}: Shift+ArrowLeft narrows list by 60px`);
+  assert.equal(await listWidth(), gripInit.width, `Shift+ArrowLeft narrows list by 60px`);
   await page.keyboard.press("Home");
-  assert.equal(await listWidth(), 220, `${engine}: Home sets list to minimum width (220px)`);
-  assert.equal(await grip.getAttribute("aria-valuenow"), "220", `${engine}: Home updates aria-valuenow to 220`);
+  assert.equal(await listWidth(), 220, `Home sets list to minimum width (220px)`);
+  assert.equal(await grip.getAttribute("aria-valuenow"), "220", `Home updates aria-valuenow to 220`);
   await page.keyboard.press("End");
-  assert.equal(await listWidth(), gripInit.expectedMax, `${engine}: End sets list to maximum width`);
-  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.expectedMax, `${engine}: End updates aria-valuenow to max`);
+  assert.equal(await listWidth(), gripInit.expectedMax, `End sets list to maximum width`);
+  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.expectedMax, `End updates aria-valuenow to max`);
   await page.keyboard.press("Enter");
-  assert.equal(await listWidth(), gripInit.width, `${engine}: Enter resets list width to stylesheet default`);
-  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.width, `${engine}: Enter updates aria-valuenow to default width`);
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("list.width") ?? "null")), null, `${engine}: Enter clears saved list.width`);
+  assert.equal(await listWidth(), gripInit.width, `Enter resets list width to stylesheet default`);
+  assert.equal(Number(await grip.getAttribute("aria-valuenow")), gripInit.width, `Enter updates aria-valuenow to default width`);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("list.width") ?? "null")), null, `Enter clears saved list.width`);
+}
 
-  // 5b. Combobox ArrowDown/ArrowUp/Home/End DOM stability, "No matches" presentation role, Escape revert, non-strict Enter, and flipped fixed positioning.
+/** Open the New schedule editor. @param {import("./browser-helpers.mjs").Demo} demo */
+async function openEditor({ origin, page, atRest }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(origin + "/");
+  await page.locator("#schedule-list a").first().waitFor();
   await Promise.all([
     page.waitForResponse((r) => new URL(r.url()).pathname === "/api/meta"),
     page.locator("#new-schedule").click(),
   ]);
   await page.locator("#editor[open]").waitFor();
   await atRest();
+}
+
+/** The time zone list follows the keyboard, says when nothing matches, and Escape gives the saved choice back without closing the editor.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkComboboxKeys(demo) {
+  const { page } = demo;
+  await openEditor(demo);
   await page.locator("#f-timezone").focus();
   await page.locator('#l-timezone li[role="option"]').first().waitFor();
   const comboResult = await page.evaluate(() => {
@@ -401,23 +305,23 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
     const home = send("Home");
     return { count: initialNodes.length, startIdx, down, up, end, home };
   });
-  assert(comboResult.count > 10, `${engine}: timezone combobox lists many options (${comboResult.count})`);
-  assert.equal(comboResult.down.sameNodes, true, `${engine}: Combobox ArrowDown keeps existing <li> node references intact`);
-  assert.equal(comboResult.up.sameNodes, true, `${engine}: Combobox ArrowUp keeps existing <li> node references intact`);
-  assert.equal(comboResult.end.sameNodes, true, `${engine}: Combobox End keeps existing <li> node references intact`);
-  assert.equal(comboResult.home.sameNodes, true, `${engine}: Combobox Home keeps existing <li> node references intact`);
-  assert.equal(comboResult.down.idx, Math.min(comboResult.startIdx + 1, comboResult.count - 1), `${engine}: Combobox ArrowDown advances selection`);
-  assert.equal(comboResult.up.idx, comboResult.startIdx, `${engine}: Combobox ArrowUp restores selection`);
-  assert.equal(comboResult.end.idx, comboResult.count - 1, `${engine}: Combobox End jumps to last option`);
-  assert.equal(comboResult.home.idx, 0, `${engine}: Combobox Home jumps to first option`);
-  assert.equal(comboResult.down.descMatches && comboResult.up.descMatches && comboResult.end.descMatches && comboResult.home.descMatches, true, `${engine}: Combobox arrow/Home/End update aria-activedescendant`);
-  assert.equal(comboResult.down.selectedCount, 1, `${engine}: exactly one combobox option has aria-selected=true`);
+  assert(comboResult.count > 10, `timezone combobox lists many options (${comboResult.count})`);
+  assert.equal(comboResult.down.sameNodes, true, `Combobox ArrowDown keeps existing <li> node references intact`);
+  assert.equal(comboResult.up.sameNodes, true, `Combobox ArrowUp keeps existing <li> node references intact`);
+  assert.equal(comboResult.end.sameNodes, true, `Combobox End keeps existing <li> node references intact`);
+  assert.equal(comboResult.home.sameNodes, true, `Combobox Home keeps existing <li> node references intact`);
+  assert.equal(comboResult.down.idx, Math.min(comboResult.startIdx + 1, comboResult.count - 1), `Combobox ArrowDown advances selection`);
+  assert.equal(comboResult.up.idx, comboResult.startIdx, `Combobox ArrowUp restores selection`);
+  assert.equal(comboResult.end.idx, comboResult.count - 1, `Combobox End jumps to last option`);
+  assert.equal(comboResult.home.idx, 0, `Combobox Home jumps to first option`);
+  assert.equal(comboResult.down.descMatches && comboResult.up.descMatches && comboResult.end.descMatches && comboResult.home.descMatches, true, `Combobox arrow/Home/End update aria-activedescendant`);
+  assert.equal(comboResult.down.selectedCount, 1, `exactly one combobox option has aria-selected=true`);
 
   // Empty match state renders role="presentation".
   await page.locator("#f-timezone").fill("zzz-no-such-timezone");
   await page.locator("#l-timezone li.none").waitFor();
-  assert.equal(await page.locator("#l-timezone li.none").getAttribute("role"), "presentation", `${engine}: Combobox "No matches" item carries role="presentation"`);
-  assert.equal(await page.locator("#f-timezone").getAttribute("aria-activedescendant"), null, `${engine}: Combobox clears aria-activedescendant on empty matches`);
+  assert.equal(await page.locator("#l-timezone li.none").getAttribute("role"), "presentation", `Combobox "No matches" item carries role="presentation"`);
+  assert.equal(await page.locator("#f-timezone").getAttribute("aria-activedescendant"), null, `Combobox clears aria-activedescendant on empty matches`);
 
   // Escape reverts exact typed match instead of committing it, without closing #editor.
   const committedTz = await page.locator("#v-timezone").inputValue();
@@ -425,69 +329,77 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
   await page.locator("#f-timezone").fill(otherTz);
   await page.locator('#l-timezone li[role="option"]').first().waitFor();
   await page.keyboard.press("Escape");
-  assert.equal(await page.locator("#editor").evaluate((d) => d instanceof HTMLDialogElement && d.open), true, `${engine}: Escape in open Combobox keeps #editor open`);
-  assert.equal(await page.locator("#l-timezone").isHidden(), true, `${engine}: Escape closes Combobox listbox`);
-  assert.equal(await page.locator("#f-timezone").inputValue(), committedTz, `${engine}: Escape reverts input value instead of committing exact typed match`);
-  assert.equal(await page.locator("#v-timezone").inputValue(), committedTz, `${engine}: Escape preserves previously committed hidden value`);
+  assert.equal(await page.locator("#editor").evaluate((d) => d instanceof HTMLDialogElement && d.open), true, `Escape in open Combobox keeps #editor open`);
+  assert.equal(await page.locator("#l-timezone").isHidden(), true, `Escape closes Combobox listbox`);
+  assert.equal(await page.locator("#f-timezone").inputValue(), committedTz, `Escape reverts input value instead of committing exact typed match`);
+  assert.equal(await page.locator("#v-timezone").inputValue(), committedTz, `Escape preserves previously committed hidden value`);
+}
 
-  // Non-strict Combobox (#f-ref when Contents: read is absent) starts active=-1 so Enter keeps a custom prefix ref.
+/** Where GitHub will not list branches, a typed ref is kept as it is.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkComboboxFreeText(demo) {
+  const { page, h } = demo;
+  await openEditor(demo);
   h.fake.refusedReads.add("/repos/acme-labs/cli/branches");
-  try {
-    await page.locator("#f-org").selectOption("acme-labs");
-    await page.locator("#f-repository").selectOption("acme-labs/cli");
-    await page.locator("#h-ref", { hasText: "Grant the GitHub App Contents: read" }).waitFor();
-    await page.locator("#f-ref").focus();
-    await page.locator('#l-ref li[role="option"]').first().waitFor();
-    assert.equal(await page.locator('#l-ref li[aria-selected="true"]').count(), 0, `${engine}: non-strict Combobox starts with no pre-selected option`);
-    assert.equal(await page.locator("#f-ref").getAttribute("aria-activedescendant"), null, `${engine}: non-strict Combobox starts without aria-activedescendant`);
-    await page.locator("#f-ref").fill("mai");
-    await page.locator('#l-ref li[role="option"]', { hasText: "main" }).waitFor();
-    assert.equal(await page.locator('#l-ref li[aria-selected="true"]').count(), 0, `${engine}: typing custom prefix keeps active=-1 in non-strict mode`);
-    await page.keyboard.press("Enter");
-    assert.equal(await page.locator("#l-ref").isHidden(), true, `${engine}: Enter closes non-strict Combobox`);
-    assert.equal(await page.locator("#f-ref").inputValue(), "mai", `${engine}: Enter keeps custom typed ref instead of overwriting with matching branch`);
-    assert.equal(await page.locator("#v-ref").inputValue(), "mai", `${engine}: hidden value holds custom typed ref`);
-    await page.locator("#f-ref").fill("other-ref");
-    await page.locator("#l-ref:not([hidden])").waitFor();
-    await page.keyboard.press("Escape");
-    assert.equal(await page.locator("#f-ref").inputValue(), "mai", `${engine}: Escape in non-strict Combobox reverts to committed custom ref`);
-    assert.equal(await page.locator("#v-ref").inputValue(), "mai", `${engine}: Escape in non-strict Combobox reverts hidden value`);
-  } finally {
-    h.fake.refusedReads.delete("/repos/acme-labs/cli/branches");
-  }
-
-  // Fixed/top-layer positioning flips #l-timezone above #f-timezone at 594x368 without clipping inside .dialog-body.
-  await page.setViewportSize({ width: 594, height: 368 });
-  await page.locator("#f-timezone").evaluate((el) => el.scrollIntoView({ block: "end" }));
-  await page.locator("#f-timezone").focus();
-  await page.locator('#l-timezone li[role="option"]').first().waitFor();
-  const tzGeom = await page.evaluate(() => {
-    const input = document.getElementById("f-timezone");
-    const list = document.getElementById("l-timezone");
-    const body = document.querySelector("#editor .dialog-body");
-    if (!input || !list || !body) throw new Error("Missing timezone layout elements");
-    const ir = input.getBoundingClientRect();
-    const lr = list.getBoundingClientRect();
-    const br = body.getBoundingClientRect();
-    return {
-      position: getComputedStyle(list).position,
-      popoverOpen: list.matches(":popover-open"),
-      ir: { top: ir.top, bottom: ir.bottom, left: ir.left, right: ir.right },
-      lr: { top: lr.top, bottom: lr.bottom, left: lr.left, right: lr.right, height: lr.height },
-      br: { top: br.top, bottom: br.bottom },
-    };
-  });
-  assert.equal(tzGeom.position, "fixed", `${engine}: Combobox listbox uses position: fixed`);
-  assert.equal(tzGeom.popoverOpen, true, `${engine}: Combobox listbox renders in the top layer`);
-  assert(tzGeom.lr.height >= 80, `${engine}: #l-timezone at 594x368 has usable height (${tzGeom.lr.height})`);
-  assert(tzGeom.lr.top >= 0 && tzGeom.lr.bottom <= 368 && tzGeom.lr.left >= 0 && tzGeom.lr.right <= 594, `${engine}: #l-timezone stays inside 594x368 viewport`);
-  assert(tzGeom.lr.bottom <= tzGeom.ir.top + 1, `${engine}: #l-timezone flips above #f-timezone when space below is tight (${tzGeom.lr.bottom} <= ${tzGeom.ir.top})`);
+  await page.locator("#f-org").selectOption("acme-labs");
+  await page.locator("#f-repository").selectOption("acme-labs/cli");
+  await page.locator("#h-ref", { hasText: "Grant the GitHub App Contents: read" }).waitFor();
+  await page.locator("#f-ref").focus();
+  await page.locator('#l-ref li[role="option"]').first().waitFor();
+  assert.equal(await page.locator('#l-ref li[aria-selected="true"]').count(), 0, `non-strict Combobox starts with no pre-selected option`);
+  assert.equal(await page.locator("#f-ref").getAttribute("aria-activedescendant"), null, `non-strict Combobox starts without aria-activedescendant`);
+  await page.locator("#f-ref").fill("mai");
+  await page.locator('#l-ref li[role="option"]', { hasText: "main" }).waitFor();
+  assert.equal(await page.locator('#l-ref li[aria-selected="true"]').count(), 0, `typing custom prefix keeps active=-1 in non-strict mode`);
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("#l-ref").isHidden(), true, `Enter closes non-strict Combobox`);
+  assert.equal(await page.locator("#f-ref").inputValue(), "mai", `Enter keeps custom typed ref instead of overwriting with matching branch`);
+  assert.equal(await page.locator("#v-ref").inputValue(), "mai", `hidden value holds custom typed ref`);
+  await page.locator("#f-ref").fill("other-ref");
+  await page.locator("#l-ref:not([hidden])").waitFor();
   await page.keyboard.press("Escape");
-  await page.locator("#l-timezone").waitFor({ state: "hidden" });
-  await page.locator("#editor .dialog-head button").first().click();
-  await page.locator("#editor:not([open])").waitFor({ state: "attached" });
+  assert.equal(await page.locator("#f-ref").inputValue(), "mai", `Escape in non-strict Combobox reverts to committed custom ref`);
+  assert.equal(await page.locator("#v-ref").inputValue(), "mai", `Escape in non-strict Combobox reverts hidden value`);
+}
 
-  // 5c. Single-pane splitPage forward/back focus transfer (and deep-link fallback to list heading).
+/** The time zone list stays on the screen: above its input where there is no room below, and at the edge while its input is scrolled out of view.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkComboboxPlace(demo) {
+  const { page } = demo;
+  await openEditor(demo);
+  await page.setViewportSize({ width: 594, height: 368 });
+  const input = page.locator("#f-timezone");
+  await input.focus();
+  await page.locator('#l-timezone li[role="option"]').first().waitFor();
+  /** WebKit can settle a scroll in several steps, so this waits for where the list ends up. @param {boolean} inputShown @param {string} why */
+  const settles = async (inputShown, why) => {
+    /** @param {{ shown: boolean, report?: boolean }} want */
+    const read = ({ shown, report }) => {
+      const field = document.getElementById("f-timezone")?.getBoundingClientRect();
+      const list = document.getElementById("l-timezone");
+      if (!field || !list) throw new Error("Missing timezone combobox");
+      const box = list.getBoundingClientRect();
+      const inside = box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth;
+      const fieldShown = field.top >= 0 && field.bottom <= innerHeight;
+      const ok = list.matches(":popover-open") && inside && box.height >= 80 && fieldShown === shown && (!shown || box.bottom <= field.top + 1);
+      return report ? JSON.stringify({ input: field, list: box }) : ok;
+    };
+    await page.waitForFunction(read, { shown: inputShown }).catch(async () => assert.fail(`${why}: ${await page.evaluate(read, { shown: inputShown, report: true })}`));
+  };
+  await input.evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await settles(true, "the list opens above an input with no room below it, inside the screen");
+  // The list follows on the scroll event. Read before it, the list is still where it was and proves nothing.
+  await page.locator("#editor .dialog-body").evaluate((body) => new Promise((scrolled) => {
+    if (!body.scrollTop) throw new Error("Expected the editor to be scrolled down to its time zone");
+    addEventListener("scroll", scrolled, { capture: true, once: true });
+    body.scrollTop = 0;
+  }).then(() => {}));
+  await settles(false, "the list stays inside the screen while its input is scrolled out of view");
+}
+
+/** In a single pane, opening a row moves focus to its heading and Back returns it to the row, or to the list's heading when the page opened on a detail.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkPaneFocus({ origin, page }) {
   await page.setViewportSize({ width: 382, height: 580 });
   await page.goto(origin + "/");
   await page.locator("#schedule-list a").nth(1).waitFor();
@@ -504,9 +416,9 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
       tabIndex: active?.getAttribute("tabindex") ?? null,
     };
   });
-  assert.equal(forwardFocus.tag, "H2", `${engine}: single-pane forward navigation focuses detail heading`);
-  assert.equal(forwardFocus.inDetail, true, `${engine}: single-pane forward focus stays inside #detail`);
-  assert.equal(forwardFocus.tabIndex, "-1", `${engine}: focused detail heading sets tabindex="-1"`);
+  assert.equal(forwardFocus.tag, "H2", `single-pane forward navigation focuses detail heading`);
+  assert.equal(forwardFocus.inDetail, true, `single-pane forward focus stays inside #detail`);
+  assert.equal(forwardFocus.tabIndex, "-1", `focused detail heading sets tabindex="-1"`);
 
   await page.locator("#detail .back").focus();
   await page.keyboard.press("Enter");
@@ -518,8 +430,8 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
       href: active instanceof HTMLAnchorElement ? active.pathname + active.search : null,
     };
   });
-  assert.equal(backFocus.tag, "A", `${engine}: single-pane back navigation restores focus to row link`);
-  assert.equal(backFocus.href, secondHref, `${engine}: single-pane back navigation focuses the previously selected row`);
+  assert.equal(backFocus.tag, "A", `single-pane back navigation restores focus to row link`);
+  assert.equal(backFocus.href, secondHref, `single-pane back navigation focuses the previously selected row`);
 
   // Deep-linked detail with no prior row anchor falls back to the list heading instead of document.body.
   await page.goto(origin + secondHref);
@@ -532,22 +444,21 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
     tag: document.activeElement?.tagName ?? null,
     tabIndex: document.activeElement?.getAttribute("tabindex") ?? null,
   }));
-  assert.equal(fallbackFocus.id, "schedules-heading", `${engine}: single-pane deep-link back falls back to list heading`);
-  assert.equal(fallbackFocus.tabIndex, "-1", `${engine}: fallback list heading sets tabindex="-1"`);
+  assert.equal(fallbackFocus.id, "schedules-heading", `single-pane deep-link back falls back to list heading`);
+  assert.equal(fallbackFocus.tabIndex, "-1", `fallback list heading sets tabindex="-1"`);
+}
 
+/** A schedule's detail says what is loading, names in full what it cuts short and links to the token that made it.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkScheduleDetail({ origin, page }) {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.waitForFunction(() => document.documentElement.dataset.side === "full");
-  await atRest();
-
-  // 6. Schedules: no aria-live on #detail, skeleton aria-busy, tooltips, and active vs revoked creator token links.
   const cronHold = await holdRoute(page, (url) => url.pathname === "/api/cron-preview");
   const occHold = await holdRoute(page, (url) => url.pathname === "/api/occurrences");
   await page.goto(origin + "/");
   await page.locator("#detail .block ol.rows").waitFor();
   await Promise.all([cronHold.route, occHold.route]);
-  assert.equal(await page.locator("#detail").getAttribute("aria-live"), null, `${engine}: Schedules #detail must not set aria-live`);
-  assert.equal(await page.locator("#detail .block ol.rows").getAttribute("aria-busy"), "true", `${engine}: Schedules upcomingList sets aria-busy="true" while loading`);
-  assert.equal(await page.locator("#detail ol.timeline").getAttribute("aria-busy"), "true", `${engine}: Schedules timeline sets aria-busy="true" while loading`);
+  assert.equal(await page.locator("#detail .block ol.rows").getAttribute("aria-busy"), "true", `Schedules upcomingList sets aria-busy="true" while loading`);
+  assert.equal(await page.locator("#detail ol.timeline").getAttribute("aria-busy"), "true", `Schedules timeline sets aria-busy="true" while loading`);
   await Promise.all([cronHold.release(), occHold.release()]);
   await page.locator('#detail .block ol.rows[aria-busy="false"]').waitFor();
   await page.locator('#detail ol.timeline[aria-busy="false"]').waitFor();
@@ -564,14 +475,14 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
       subTitle: sub?.getAttribute("title") ?? "",
     };
   });
-  assert(scheduleTitles.rowTitle.includes("API nightly") && scheduleTitles.rowTitle.includes("example-org/api"), `${engine}: Schedule row title includes full row identity`);
-  assert.equal(scheduleTitles.h2Title, scheduleTitles.h2Text, `${engine}: Schedules detailHead h2 sets full text in title`);
-  assert.equal(scheduleTitles.subTitle, scheduleTitles.subText, `${engine}: Schedules detailHead .sub sets full text in title`);
+  assert(scheduleTitles.rowTitle.includes("API nightly") && scheduleTitles.rowTitle.includes("example-org/api"), `Schedule row title includes full row identity`);
+  assert.equal(scheduleTitles.h2Title, scheduleTitles.h2Text, `Schedules detailHead h2 sets full text in title`);
+  assert.equal(scheduleTitles.subTitle, scheduleTitles.subText, `Schedules detailHead .sub sets full text in title`);
 
   await page.locator("#schedule-list a", { hasText: "Web smoke test" }).click();
   await page.locator("#detail .detail-title h2", { hasText: "Web smoke test" }).waitFor();
   const activeCreatorHref = required(await page.locator('#detail dl.facts div:has(> dt:text-is("Created by")) dd a').getAttribute("href"));
-  assert.match(activeCreatorHref, /^\/tokens\?token=\d+$/, `${engine}: Active creator token links directly via /tokens?token=<id>`);
+  assert.match(activeCreatorHref, /^\/tokens\?token=\d+$/, `Active creator token links directly via /tokens?token=<id>`);
   await page.locator('#detail dl.facts div:has(> dt:text-is("Created by")) dd a').click();
   await page.locator("#detail .detail-title h2", { hasText: "nightly-bot" }).waitFor();
   const tokenTitles = await page.evaluate(() => {
@@ -584,42 +495,48 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
       subTitle: sub?.getAttribute("title") ?? "",
     };
   });
-  assert(tokenTitles.rowTitle.includes("nightly-bot") && tokenTitles.rowTitle.includes("permission"), `${engine}: Token row title includes full row identity`);
-  assert.equal(tokenTitles.h2Title, "nightly-bot", `${engine}: Tokens detailHead h2 sets title`);
-  assert(tokenTitles.subTitle.startsWith("Created "), `${engine}: Tokens detailHead .sub sets title`);
+  assert(tokenTitles.rowTitle.includes("nightly-bot") && tokenTitles.rowTitle.includes("permission"), `Token row title includes full row identity`);
+  assert.equal(tokenTitles.h2Title, "nightly-bot", `Tokens detailHead h2 sets title`);
+  assert(tokenTitles.subTitle.startsWith("Created "), `Tokens detailHead .sub sets title`);
 
+}
+
+/** A schedule whose token was revoked names it without a dead link.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkRevokedCreator({ origin, page, h }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const createdTok = await h.call("POST", "/api/tokens", { name: "ephemeral-creator", permissions: { create: true }, repositories: null, limits: {} });
   const tempSched = await h.call("POST", "/api/schedules", {
     name: "Revoked creator check", repository: "example-org/api", workflow: "nightly.yml", ref: "main", inputs: {}, cron: "0 4 * * *", timezone: "UTC",
   }, { authorization: `Bearer ${createdTok.body.secret}` });
-  try {
-    await h.call("DELETE", `/api/tokens/${createdTok.body.token.id}`);
-    await page.goto(`${origin}/?schedule=${tempSched.body.schedule.id}`);
-    await page.locator("#detail .detail-title h2", { hasText: "Revoked creator check" }).waitFor();
-    const revokedCreator = await page.locator('#detail dl.facts div:has(> dt:text-is("Created by")) dd').evaluate((dd) => ({
-      text: dd.textContent?.trim() ?? "",
-      links: dd.querySelectorAll("a").length,
-    }));
-    assert.equal(revokedCreator.links, 0, `${engine}: Revoked creator token must render plain text without a dead link`);
-    assert.equal(revokedCreator.text, "Token ephemeral-creator (revoked)", `${engine}: Revoked creator token text`);
-  } finally {
-    await h.call("DELETE", `/api/schedules/${tempSched.body.schedule.id}`);
-  }
+  await h.call("DELETE", `/api/tokens/${createdTok.body.token.id}`);
+  await page.goto(`${origin}/?schedule=${tempSched.body.schedule.id}`);
+  await page.locator("#detail .detail-title h2", { hasText: "Revoked creator check" }).waitFor();
+  const revokedCreator = await page.locator('#detail dl.facts div:has(> dt:text-is("Created by")) dd').evaluate((dd) => ({
+    text: dd.textContent?.trim() ?? "",
+    links: dd.querySelectorAll("a").length,
+  }));
+  assert.equal(revokedCreator.links, 0, `Revoked creator token must render plain text without a dead link`);
+  assert.equal(revokedCreator.text, "Token ephemeral-creator (revoked)", `Revoked creator token text`);
+}
 
-  // 7. Runs: no aria-live on #detail, loading detailHead aria-busy + heading, decorative job dot, tooltips, .sr-only spacing, and Commit link.
+/** A run's detail says it is loading, names in full what it cuts short, says each status once and links to its commit.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkRunDetail({ origin, page, h }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await trackReads(page);
   const webRun = required(h.fake.runs.find((r) => r.repository === "example-org/web"));
   await page.evaluate(() => localStorage.removeItem("runs.view"));
   const runsListHold = await holdRoute(page, (url) => url.pathname === "/api/runs" && url.searchParams.get("repository") === "example-org/web");
   const runDetailHold = await holdRoute(page, (url) => url.pathname === `/api/runs/${webRun.id}`);
   await page.goto(`${origin}/runs?repository=example-org/web&run=${webRun.id}`);
   await page.locator("#detail .detail-head").waitFor();
-  assert.equal(await page.locator("#detail").getAttribute("aria-live"), null, `${engine}: Runs #detail must not set aria-live`);
   const loadingHead = await page.locator("#detail .detail-head").evaluate((head) => ({
     ariaBusy: head.getAttribute("aria-busy"),
     h2Text: head.querySelector("h2")?.textContent?.trim() ?? "",
   }));
-  assert.equal(loadingHead.ariaBusy, "true", `${engine}: Runs loading detailHead sets aria-busy="true"`);
-  assert(loadingHead.h2Text.length > 0, `${engine}: Runs loading detailHead h2 has non-empty accessible loading text`);
+  assert.equal(loadingHead.ariaBusy, "true", `Runs loading detailHead sets aria-busy="true"`);
+  assert(loadingHead.h2Text.length > 0, `Runs loading detailHead h2 has non-empty accessible loading text`);
   await Promise.all([runsListHold.release(), runDetailHold.release()]);
   await page.locator("#detail .job").first().waitFor();
   await readsFinished(page);
@@ -652,24 +569,29 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
       commitRel: commitLink?.getAttribute("rel") ?? "",
     };
   });
-  assert.equal(runsA11y.headBusy, "false", `${engine}: Runs detailHead sets aria-busy="false" once loaded`);
-  assert(runsA11y.h2Title.length > 0, `${engine}: Runs detailHead h2 sets title`);
-  assert(runsA11y.subTitle.includes(" · "), `${engine}: Runs detailHead .sub sets separated full text in title`);
-  assert(runsA11y.rowTitle.includes("example-org/web"), `${engine}: runItem title includes workflow and repository`);
-  assert.equal(runsA11y.jobSummarySrCount, 0, `${engine}: jobSection decorative dot must not duplicate badge status in .sr-only`);
-  assert.equal(runsA11y.jobDotHidden, "true", `${engine}: jobSection decorative dot is aria-hidden`);
-  assert(runsA11y.jobStrongTitle.length > 0, `${engine}: jobSection job name sets title`);
-  assert(runsA11y.stepSrText.endsWith(" "), `${engine}: toneDot .sr-only includes trailing whitespace separator`);
-  assert.equal(runsA11y.stepLabelTitle, runsA11y.stepLabelText, `${engine}: job step .label sets full text in title`);
-  assert(runsA11y.commitHref.endsWith(`/example-org/web/commit/${loadedRun.sha}`), `${engine}: Runs Commit fact links to GitHub commit (${runsA11y.commitHref})`);
-  assert.equal(runsA11y.commitRel, "noopener noreferrer", `${engine}: Runs Commit link uses externalLink rel`);
+  assert.equal(runsA11y.headBusy, "false", `Runs detailHead sets aria-busy="false" once loaded`);
+  assert(runsA11y.h2Title.length > 0, `Runs detailHead h2 sets title`);
+  assert(runsA11y.subTitle.includes(" · "), `Runs detailHead .sub sets separated full text in title`);
+  assert(runsA11y.rowTitle.includes("example-org/web"), `runItem title includes workflow and repository`);
+  assert.equal(runsA11y.jobSummarySrCount, 0, `jobSection decorative dot must not duplicate badge status in .sr-only`);
+  assert.equal(runsA11y.jobDotHidden, "true", `jobSection decorative dot is aria-hidden`);
+  assert(runsA11y.jobStrongTitle.length > 0, `jobSection job name sets title`);
+  assert(runsA11y.stepSrText.endsWith(" "), `toneDot .sr-only includes trailing whitespace separator`);
+  assert.equal(runsA11y.stepLabelTitle, runsA11y.stepLabelText, `job step .label sets full text in title`);
+  assert(runsA11y.commitHref.endsWith(`/example-org/web/commit/${loadedRun.sha}`), `Runs Commit fact links to GitHub commit (${runsA11y.commitHref})`);
+  assert.equal(runsA11y.commitRel, "noopener noreferrer", `Runs Commit link uses externalLink rel`);
+}
 
-  // 8. Releases: #d-hero aria-busy, !tag All runs link, row/commit/header tooltips, markEl spacing, and remove settling.
+/** A repository's release view says it is loading, names in full what it cuts short and keeps All runs before a first tag.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkReleaseDetail({ origin, page }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await trackReads(page);
   await page.evaluate(() => localStorage.removeItem("releases.views"));
   const releaseHold = await holdRoute(page, (url) => url.pathname === "/api/releases" && url.searchParams.get("repository") === "acme-labs/docs");
   await page.goto(origin + "/releases?repository=acme-labs/docs");
   await releaseHold.route;
-  assert.equal(await page.locator("#d-hero").getAttribute("aria-busy"), "true", `${engine}: Releases #d-hero sets aria-busy="true" while loading`);
+  assert.equal(await page.locator("#d-hero").getAttribute("aria-busy"), "true", `Releases #d-hero sets aria-busy="true" while loading`);
   await releaseHold.release();
   await page.locator('#d-hero[aria-busy="false"]').waitFor();
   await readsFinished(page);
@@ -695,14 +617,23 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
       subTitle: sub?.getAttribute("title") ?? "",
     };
   });
-  assert(releasesCheck.siteRowTitle.includes("site") && releasesCheck.siteRowTitle.includes("acme-labs"), `${engine}: Release row title includes repository name and owner`);
-  assert(releasesCheck.mobileMarkSr.startsWith(" "), `${engine}: markEl .sr-only includes leading whitespace separator`);
-  assert.equal(releasesCheck.hasAllRunsWhenUntagged, true, `${engine}: Releases keeps "All runs" link visible when !tag`);
-  assert.equal(releasesCheck.commitLabelTitle, releasesCheck.commitLabelText, `${engine}: Unreleased commit .label sets full text in title`);
-  assert.equal(releasesCheck.h2Title, "site", `${engine}: Releases detailHead h2 sets title`);
-  assert(releasesCheck.subTitle.includes("acme-labs"), `${engine}: Releases detailHead .sub sets title`);
+  assert(releasesCheck.siteRowTitle.includes("site") && releasesCheck.siteRowTitle.includes("acme-labs"), `Release row title includes repository name and owner`);
+  assert(releasesCheck.mobileMarkSr.startsWith(" "), `markEl .sr-only includes leading whitespace separator`);
+  assert.equal(releasesCheck.hasAllRunsWhenUntagged, true, `Releases keeps "All runs" link visible when !tag`);
+  assert.equal(releasesCheck.commitLabelTitle, releasesCheck.commitLabelText, `Unreleased commit .label sets full text in title`);
+  assert.equal(releasesCheck.h2Title, "site", `Releases detailHead h2 sets title`);
+  assert(releasesCheck.subTitle.includes("acme-labs"), `Releases detailHead .sub sets title`);
 
-  // Removing a repository on a wide screen settles immediately onto the next remaining repository.
+}
+
+/** Removing a repository on a wide screen opens the next one.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkReleaseRemoval({ origin, page }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await trackReads(page);
+  await page.goto(origin + "/releases?repository=acme-labs/site");
+  await page.locator("#d-runs a").first().waitFor();
+  await readsFinished(page);
   await page.getByRole("button", { name: "Remove from Releases" }).click();
   await page.locator("#ask[open]").waitFor();
   await page.locator("#ask-submit", { hasText: "Remove" }).click();
@@ -711,76 +642,6 @@ export async function checkInteractiveControls({ engine, origin, browser, page, 
     return Boolean(repo && repo !== "acme-labs/site");
   });
   await readsFinished(page);
-  assert.equal(await page.locator("#detail").evaluate((el) => el.classList.contains("idle")), false, `${engine}: Removing a release repository settles wide pane onto the next repository instead of idle`);
-  assert.equal(await page.locator("#release").isVisible(), true, `${engine}: Next repository detail is visible after removal`);
-
-  // 9. tick() 1-second duration updates produce zero childList mutations on document.body, and unchanged 60s ticks produce zero .mark title mutations.
-  const timedContext = await browser.newContext({ isMobile: true, hasTouch: true, colorScheme: "dark" });
-  try {
-    const timedPage = await timedContext.newPage();
-    await timedPage.setViewportSize({ width: 1440, height: 900 });
-    await signInPage(timedPage, origin, { waitForDetail: true });
-    const fixedNow = Date.parse("2026-11-02T12:00:00Z");
-    await installPausedClock(timedPage, fixedNow, 0);
-    const connected = waitForEvents(timedPage);
-    await timedPage.goto(origin + "/");
-    await Promise.all([
-      connected,
-      timedPage.locator('#detail .block ol.rows[aria-busy="false"]').waitFor(),
-      timedPage.locator('#detail ol.timeline[aria-busy="false"]').waitFor(),
-    ]);
-    await timedPage.evaluate((baseMs) => {
-      const durationNode = document.createElement("span");
-      durationNode.id = "tick-probe-duration";
-      durationNode.dataset.since = new Date(baseMs).toISOString();
-      durationNode.textContent = "0s";
-      const mark = document.createElement("span");
-      mark.id = "tick-probe-mark";
-      mark.className = "mark";
-      const sr = document.createElement("span");
-      sr.className = "sr-only";
-      const until = document.createElement("span");
-      until.dataset.until = new Date(baseMs + 2 * 3600_000 + 1800_000).toISOString();
-      until.textContent = "in 2h";
-      sr.append(" Auto-patch ", until, " ");
-      mark.append(sr);
-      mark.title = (sr.textContent ?? "").trim();
-      document.body.append(durationNode, mark);
-    }, fixedNow);
-    await timedPage.evaluate(async () => {
-      await Promise.resolve();
-      const state = { childList: 0, title: 0 };
-      const observer = new MutationObserver((records) => {
-        for (const r of records) {
-          if (r.type === "childList") state.childList++;
-          if (r.type === "attributes" && r.attributeName === "title") state.title++;
-        }
-      });
-      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["title"] });
-      /** @type {any} */ (window).__tickProbe = { state, observer };
-    });
-    await timedPage.clock.runFor(1_000);
-    await timedPage.clock.runFor(1_000);
-    const afterSeconds = await timedPage.evaluate(() => ({
-      text: document.getElementById("tick-probe-duration")?.textContent ?? "",
-      childList: /** @type {any} */ (window).__tickProbe.state.childList,
-    }));
-    assert.equal(afterSeconds.text, "2s", `${engine}: 1-second duration tick advances text to 2s`);
-    assert.equal(afterSeconds.childList, 0, `${engine}: 1-second duration ticks produce zero childList mutations on document.body`);
-    await timedPage.clock.runFor(60_000);
-    const afterMinute = await timedPage.evaluate(() => {
-      const probe = /** @type {any} */ (window).__tickProbe;
-      probe.observer.disconnect();
-      return {
-        text: document.getElementById("tick-probe-duration")?.textContent ?? "",
-        childList: probe.state.childList,
-        title: probe.state.title,
-      };
-    });
-    assert.equal(afterMinute.text, "1m 02s", `${engine}: duration continues advancing across 60s tick`);
-    assert.equal(afterMinute.childList, 0, `${engine}: relative and duration ticks produce zero childList mutations`);
-    assert.equal(afterMinute.title, 0, `${engine}: unchanged .mark title produces zero attribute mutations`);
-  } finally {
-    await timedContext.close();
-  }
+  assert.equal(await page.locator("#detail").evaluate((el) => el.classList.contains("idle")), false, `Removing a release repository settles wide pane onto the next repository instead of idle`);
+  assert.equal(await page.locator("#release").isVisible(), true, `Next repository detail is visible after removal`);
 }

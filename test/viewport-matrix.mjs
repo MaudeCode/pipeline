@@ -114,7 +114,7 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
         // A running time counts up each second, not only when GitHub is read again.
         const probe = await page.evaluateHandle(() => {
           const node = document.createElement("span");
-          node.dataset.since = new Date(Date.now() - 5_000).toISOString();
+          node.dataset.since = new Date().toISOString();
           document.body.append(node);
           return node;
         });
