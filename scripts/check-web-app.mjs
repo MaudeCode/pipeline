@@ -188,7 +188,17 @@ cases.set("age", ({ context, origin, h }) => checkAnswerAge(context, origin, h))
 
 const groups = ["webhooks", ...cases.keys()];
 assert.equal(new Set(groups).size, groups.length, "Browser case names must be unique");
-const workers = Math.max(2, Math.min(4, Math.floor(availableParallelism() / 2)));
+/**
+ * The cases WebKit runs too: size, touch, focus, scrolling, page restoration, sign-in and the Duo app, where the two
+ * engines differ. The rest check what the page does with an answer, which is the same script in both, so Chromium runs
+ * them alone. Naming the engine and the case runs any of them in WebKit.
+ */
+const BOTH_ENGINES = new Set([
+  ...sizes.map(([width]) => String(width)), ...groups.filter(group => group.startsWith("duo-")),
+  "webhooks", "connections", "slow-visits", "background-stream", "return-to-editor", "oidc", "dialogs", "touch-menu",
+  "list-grip", "pane-focus", "combobox-keys", "combobox-free-text", "combobox-place",
+]);
+for (const group of BOTH_ENGINES) assert(groups.includes(group), `No browser case is called ${group}`);
 const [, , , selectedEngine, selectedGroup] = process.argv;
 const engines = Object.entries({ chromium, webkit }).filter(([engine]) => !selectedEngine || engine === selectedEngine);
 assert(engines.length, "Expected chromium or webkit");
@@ -197,33 +207,36 @@ assert(!selectedGroup || groups.includes(selectedGroup), `Expected one of ${grou
 /** @type {{engine: string, group: string, ms: number, failure?: Error}[]} */
 const timings = [];
 const started = performance.now();
-await Promise.all(engines.map(async ([engine, type]) => {
-  const queue = selectedGroup ? [selectedGroup] : [...groups];
-  await Promise.all(Array.from({ length: Math.min(workers, queue.length) }, async () => {
-    for (let group; (group = queue.shift());) {
-      const start = performance.now();
-      /** @type {Error | undefined} */
-      let failure;
-      // A browser to itself: on Linux, WebKit closing one case's context has failed the navigation of another in
-      // the same browser, with "WebKit encountered an internal error".
-      const browser = await type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
-      try {
-        if (group === "webhooks") {
-          const checked = checkWebhooksWorking(browser, sizes, (state, width) => `${out}/${engine}-${width}-webhook-${state}.png`);
-          await within(checked, `${engine} webhooks to finish`, CASE_LIMIT_MS);
-        } else {
-          await check(engine, browser, group, required(cases.get(group)));
-        }
-      } catch (error) {
-        failure = error instanceof Error ? error : new Error(String(error));
-      } finally {
-        await browser.close();
+// One queue, so the engine with fewer cases leaves no worker idle.
+const queue = (selectedGroup ? [selectedGroup] : groups).flatMap(group => engines
+  .filter(([engine]) => selectedGroup || engine === "chromium" || BOTH_ENGINES.has(group))
+  .map(([engine, type]) => ({ engine, type, group })));
+const workers = Math.min(queue.length, engines.length * Math.max(2, Math.min(4, Math.floor(availableParallelism() / 2))));
+await Promise.all(Array.from({ length: workers }, async () => {
+  for (let next; (next = queue.shift());) {
+    const { engine, type, group } = next;
+    const start = performance.now();
+    /** @type {Error | undefined} */
+    let failure;
+    // A browser to itself: on Linux, WebKit closing one case's context has failed the navigation of another in
+    // the same browser, with "WebKit encountered an internal error".
+    const browser = await type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
+    try {
+      if (group === "webhooks") {
+        const checked = checkWebhooksWorking(browser, sizes, (state, width) => `${out}/${engine}-${width}-webhook-${state}.png`);
+        await within(checked, `${engine} webhooks to finish`, CASE_LIMIT_MS);
+      } else {
+        await check(engine, browser, group, required(cases.get(group)));
       }
-      const ms = Math.round(performance.now() - start);
-      timings.push({ engine, group, ms, failure });
-      console.log(`${engine} ${group} ${failure ? "failed" : "passed"} in ${ms} ms`);
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+    } finally {
+      await browser.close();
     }
-  }));
+    const ms = Math.round(performance.now() - start);
+    timings.push({ engine, group, ms, failure });
+    console.log(`${engine} ${group} ${failure ? "failed" : "passed"} in ${ms} ms`);
+  }
 }));
 const elapsed = Math.round(performance.now() - started);
 timings.sort((a, b) => b.ms - a.ms);
@@ -233,11 +246,11 @@ console.log(`${timings.length - failures.length} browser cases passed in ${elaps
 await Bun.write(`${out}/junit.xml`, `<testsuites><testsuite name="browser">${timings.map(({ engine, group, ms, failure }) =>
   `<testcase classname="${engine}" name="${group}" time="${ms / 1000}">${failure ? `<failure message="${Bun.escapeHTML(failure.message)}"/>` : ""}</testcase>`).join("\n")}</testsuite></testsuites>\n`);
 if (!selectedEngine) {
-  await Bun.write(`${out}/timings.json`, JSON.stringify({ elapsed, workersPerEngine: workers, timings: timings.map(({ engine, group, ms }) => ({ engine, group, ms })) }, null, 2) + "\n");
+  await Bun.write(`${out}/timings.json`, JSON.stringify({ elapsed, workers, timings: timings.map(({ engine, group, ms }) => ({ engine, group, ms })) }, null, 2) + "\n");
   if (process.env.GITHUB_STEP_SUMMARY) {
     const rows = timings.map(({ engine, group, ms }) => `| ${engine} | ${group} | ${ms} |`);
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
-      `### Browser checks · ${elapsed} ms with ${workers} workers per engine`,
+      `### Browser checks · ${elapsed} ms with ${workers} workers`,
       "", "| Engine | Case | Milliseconds |", "| --- | --- | ---: |", ...rows, "",
     ].join("\n"));
   }

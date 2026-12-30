@@ -90,23 +90,23 @@ test("Xcode runner and DEVELOPER_DIR stay aligned across ios.yml and release.yml
   expect(runners.size).toBe(1);
 });
 
-test("the CI gate lets only a release skip the browser checks", () => {
+test("the CI gate needs the browser checks on a pull request and nowhere else", () => {
   const script = loadWorkflow("ci.yml").doc.jobs?.check?.steps?.[0]?.run;
   expect(script).toBeDefined();
-  const passes = (web: string, version: string) =>
+  const passes = (web: string, event: string) =>
     Bun.spawnSync(["bash", "-euo", "pipefail", "-c", script!], {
       env: {
         ...process.env,
         RESULTS: JSON.stringify({ test: { result: "success" }, web: { result: web }, docker: { result: "success" } }),
         PASSED: "{}",
-        VERSION: version,
+        EVENT: event,
       },
     }).exitCode === 0;
 
-  expect(passes("success", "")).toBe(true);
-  expect(passes("skipped", "")).toBe(false);
-  expect(passes("skipped", "2.9.0")).toBe(true);
-  expect(passes("failure", "2.9.0")).toBe(false);
+  expect(passes("success", "pull_request")).toBe(true);
+  expect(passes("skipped", "pull_request")).toBe(false);
+  for (const event of ["push", "workflow_dispatch"]) expect(passes("skipped", event)).toBe(true);
+  expect(passes("failure", "push")).toBe(false);
 });
 
 test("release.yml shares one GHCR revision-check helper across image and manifest without checking out in manifest", () => {
