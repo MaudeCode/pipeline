@@ -237,6 +237,7 @@ export async function checkDuoPanels(demo) {
   await row.click();
   await page.waitForFunction(() => window.railState.back);
   await command(page, "back", "");
+  await page.waitForFunction(() => !new URL(location.href).searchParams.has("schedule") && window.railState.back === false);
   await row.waitFor();
   assert.equal(await page.locator(".filter-chips .chip").count(), 1);
   await command(page, "openAction", "add");
