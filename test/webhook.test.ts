@@ -526,13 +526,13 @@ test("a transient failure in reread logs and preserves remaining due repository 
   gate.promise.catch(() => {});
   const originalMarked = h.app.store.markedAnswersFor.bind(h.app.store);
   let faulted = 0;
-  const markedSpy = spyOn(h.app.store, "markedAnswersFor").mockImplementation(async (...args) => {
-    if (faulted === 0) {
+  const markedSpy = spyOn(h.app.store, "markedAnswersFor").mockImplementation(async (source, repository) => {
+    if (repository === REPOS[0] && faulted === 0) {
       faulted++;
       entered.resolve();
       return await gate.promise;
     }
-    return originalMarked(...args);
+    return originalMarked(source, repository);
   });
   let released = false;
   const failGate = () => {

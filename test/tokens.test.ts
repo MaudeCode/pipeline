@@ -15,6 +15,14 @@ type Token = Awaited<ReturnType<typeof issue>>;
 
 const openStream = (secret: string) => h.app.fetch(new Request(`${TEST_ORIGIN}/api/events`, { headers: bearer(secret) }));
 
+/** Open event streams for one or more tokens after recording their first-use touches so opening one stream never broadcasts a setup `tokens` change into another. */
+async function openStreams(...tokens: Token[]) {
+  await Promise.all(tokens.map((x) => x.send("GET", "/api/schedules")));
+  const readers = await Promise.all(tokens.map(async (x) => (await openStream(x.secret)).body!.getReader()));
+  await Promise.all(readers.map((r) => r.read()));
+  return readers;
+}
+
 type Target = { scheduleId: number; attemptId: number };
 
 /** A schedule with an attempt awaiting review, created by the given token or else the operator. */
@@ -388,12 +396,14 @@ describe("managing tokens", () => {
     h = await harness();
     const t = await issue({ read: "all" });
     const other = await issue({ read: "all" }, null, "other");
-    const readers = await Promise.all([t, other].map(async (x) => (await openStream(x.secret)).body!.getReader()));
-    await Promise.all(readers.map((r) => r.read()));
+    const readers = await openStreams(t, other);
 
     expect((await h.call(method, `/api/tokens/${t.id}${path}`, body)).status).toBeLessThan(300);
+    const rev = await h.app.store.revision();
     expect((await readers[0]!.read()).done).toBe(true);
-    expect((await readers[1]!.read()).value).toBeDefined(); // the write's change event
+    const next = await readers[1]!.read();
+    expect(next.done).toBe(false);
+    expect(new TextDecoder().decode(next.value)).toContain(`data: ${rev}\n\n`); // the write's change event
     h.app.endStreams();
   });
 
