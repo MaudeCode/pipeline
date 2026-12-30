@@ -11,6 +11,7 @@ import { checkLiveEvents, checkLiveRefreshes } from "../test/live-events.mjs";
 import { checkOidcFlows } from "../test/oidc-flows.mjs";
 import { checkRelay, checkRelayPages } from "../test/relay-page.mjs";
 import { checkReleaseFlows } from "../test/release-flows.mjs";
+import { checkReleaseMenu } from "../test/release-menu.mjs";
 import { checkReturnReads } from "../test/return-reads.mjs";
 import { checkRunsWebhook } from "../test/runs-webhook.mjs";
 import { checkSlowGithub } from "../test/slow-github.mjs";
@@ -56,7 +57,7 @@ async function check(engine, browser, group, run) {
   try {
     const idp = await FakeOidc.start();
     provider = idp;
-    const h = await harness({ realTime: group !== "releases", start: new Date().toISOString(), demo: true, env: {
+    const h = await harness({ realTime: group !== "releases" && group !== "release-menu", start: new Date().toISOString(), demo: true, env: {
       DISPATCH_TIMEOUT_SECONDS: "10", PIPELINE_VERSION: "2.8.0",
       OIDC_ISSUER_URL: idp.issuer, OIDC_CLIENT_ID: idp.clientId, OIDC_CLIENT_SECRET: idp.clientSecret,
       PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "admins",
@@ -122,6 +123,7 @@ cases.set("controls", checkInteractiveControls);
 cases.set("relay", checkRelay);
 cases.set("relay-pages", checkRelayPages);
 cases.set("releases", checkReleaseFlows);
+cases.set("release-menu", checkReleaseMenu);
 cases.set("flag-import", ({ page, origin, engine }) => checkFlagImport(page, origin, shotSizes(page, engine, "flag", false)));
 cases.set("connections", ({ page, origin, h, engine }) => checkConnections(page, origin, h, shotSizes(page, engine, "connections", true)));
 cases.set("flag-history", ({ page, origin }) => checkFlagHistory(page, origin));

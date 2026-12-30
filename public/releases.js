@@ -12,7 +12,8 @@ import { splitPage } from "./ui/split.js";
 import { block, detailHead, factList, hero } from "./ui/detail.js";
 import { api, following, keepAnswer, newer, paintKept, recallAnswer, refresh, start } from "./lib/api.js";
 import { pageTitle, plural, repositoryName, repositoryOwner, runHref, sameName, when } from "./lib/format.js";
-import { $, badge, bone, button, el, externalLink, githubLink, relativeEl, runBadge, show, showCount } from "./ui/elements.js";
+import { $, actionButton, badge, bone, button, el, externalLink, relativeEl, runBadge, show, showCount } from "./ui/elements.js";
+import { contextMenu } from "./ui/menu.js";
 import { keyedList, pickItem, runItem, skeletonList } from "./ui/list.js";
 import { promotion, publicTag, releaseActions, waitMessage } from "./ui/release-actions.js";
 
@@ -108,8 +109,8 @@ const split = splitPage({
 
 /** @param {string | null} [repository] */
 const view = (repository = split.selected) => (repository ? views[repository] : null);
-/** Only what this visit has read is cut from: a kept answer may name an old head. */
-const fresh = () => Boolean(split.selected && read.has(split.selected) && !read.get(split.selected)?.error && view());
+/** Only what this visit has read is cut from: a kept answer may name an old head. @param {string | null} [repository] */
+const fresh = (repository = split.selected) => Boolean(repository && read.has(repository) && !read.get(repository)?.error && view(repository));
 
 /** How old the chosen repository's view is, in the pane's bar. Kept when the bar is redrawn. */
 const checked = el("span", undefined, "checked");
@@ -135,6 +136,8 @@ function renderRow(r) {
       mark: v?.patch ? { icon: "calendar-sync", label: `Automatic patch after ${plural(v.patch.afterDays, "day")}` } : undefined,
     });
     split.link(a, r);
+    a.dataset.menuKey = r;
+    contextMenu(a, () => actions.actionsFor(r).menu);
     return [a];
   });
 }
@@ -171,10 +174,10 @@ function selectedBuild(repository) {
 /** @param {any} row */
 const buildName = row => `${row.version} (${row.number})`;
 
-/** @param {any} flag */
-function flagDetail(flag) {
+/** @param {any} flag @param {string} [repository] */
+function flagDetail(flag, repository = split.selected ?? "") {
   const value = el("span");
-  value.append(flagLink(split.selected ?? "", flag.id));
+  value.append(flagLink(repository, flag.id));
   const reasons = [flag.reason];
   if (flag.unchangedSince) reasons.push("Unchanged since " + when(flag.unchangedSince));
   value.append(el("span", reasons.join(" · "), "sub"));
@@ -187,29 +190,40 @@ function renderPreflight(build) {
   show($("d-preflight"), build, () => {
     if (!build) return [];
     const { facts, fact } = factList();
-    for (const flag of build.flags) fact(flag.decision, [flagDetail(flag)]);
+    for (const flag of build.flags) fact(flag.decision, [flagDetail(flag, build.repository)]);
     return [...block(`Build flags · ${build.variant} · ${build.sha.slice(0, 7)} · revision ${build.revision}`, flagLink(build.repository)).children, facts,
       ...build.blocked.map((/** @type {string} */ reason) => el("p", reason, "field-error"))];
   });
+}
+
+/** Remove a repository from the Releases list without switching away from another open repository. @param {string} repository */
+async function removeRepository(repository) {
+  if (!(await confirmAction({ title: `Remove ${repositoryName(repository)}?`, body: `${repository} leaves this page. Its tags and releases on GitHub stay as they are.`, action: "Remove", danger: true }))) return;
+  ({ repositories } = await api("DELETE", `/api/release-repositories?${new URLSearchParams({ repository })}`));
+  includeLinked();
+  pruneRemoved();
+  if (split.selected === repository) split.choose(null);
+  else renderList();
+  await refresh();
 }
 
 const actions = releaseActions({
   selected: () => split.selected,
   view,
   fresh,
+  isLinked: (repository) => repository === first.linked,
   repositories: () => repositories,
   setRepositories: (next) => { repositories = next; },
   choose: (repository, push) => split.choose(repository, push),
   renderPreflight,
   flagDetail,
-  onCuttingChange: () => {
-    const repository = split.selected;
-    if (!repository) return;
-    const v = view(repository);
-    renderFacts(repository, v, read.get(repository)?.error);
-    renderCommits(repository, v);
+  remove: removeRepository,
+  onStateChange: (repository) => {
+    if (split.selected && sameName(split.selected, repository)) renderDetail();
   },
 });
+
+contextMenu($("d-head"), () => (split.selected ? actions.actionsFor(split.selected).menu : []));
 
 /** @param {any} v */
 function renderBuilds(v) {
@@ -287,11 +301,12 @@ function renderBuilds(v) {
   });
 }
 
-/** @param {string} repository @param {any} v @param {string | undefined} error */
-function renderFacts(repository, v, error) {
-  const waitingRelease = actions.waiting("release", v);
-  const waitingPublic = actions.waiting("public", v);
-  show($("d-facts"), [repository, Boolean(v), error, releaseStatus(v), v?.attempt?.run.id ?? v?.runs[0]?.id, v?.patch, v?.next?.patch, v?.head, v?.defaultBranch, v?.public, v?.rebuild, actions.cutting, fresh(), waitingRelease, waitingPublic], () => {
+/** @param {string} repository @param {any} v @param {string | undefined} error @param {ReturnType<typeof actions.actionsFor>} repoActions */
+function renderFacts(repository, v, error, repoActions) {
+  const waitingRelease = actions.waiting("release", v, repository);
+  const waitingPublic = actions.waiting("public", v, repository);
+  const isFresh = fresh(repository);
+  show($("d-facts"), [repository, Boolean(v), error, releaseStatus(v), v?.attempt?.run.id ?? v?.runs[0]?.id, v?.patch, v?.next?.patch, v?.head, v?.defaultBranch, v?.public, v?.rebuild, actions.cuttingTag(repository), actions.isSubmitting(repository), isFresh, waitingRelease, waitingPublic], () => {
     if (!v && error) return [];
     const { facts, fact } = factList();
     if (!v) {
@@ -308,11 +323,7 @@ function renderFacts(repository, v, error) {
       const parts = /** @type {(Node | string)[]} */ ([el("code", v.rebuild.tag)]);
       const build = v.rebuild.run;
       if (build) parts.push(" ", runBadge(repository, build.id, build.badge));
-      if (v.rebuild.available && !waitingRelease) {
-        const publish = button("Publish new build", "refresh-cw", () => actions.cut(undefined, true), "quiet");
-        publish.disabled = Boolean(actions.cutting) || !fresh();
-        parts.push(" ", publish);
-      }
+      if (repoActions.publish) parts.push(" ", actionButton(repoActions.publish));
       fact("TestFlight build", parts);
     }
     if (v.public && v.latest) {
@@ -323,9 +334,10 @@ function renderFacts(repository, v, error) {
         fact("Submission run", [waitMessage(waitingPublic)], "muted");
       } else {
         if (submission) fact("Submission run", [el("code", tag), " ", runBadge(repository, submission.run.id, submission.run.badge)]);
-        if (!submission?.run.active && !v.rebuild?.run?.active && !waitingRelease) {
-          const submit = button(`${submission ? "Resubmit" : "Submit"} ${tag} for review`, null, () => actions.makePublic(repository, tag), "submit-build");
-          submit.disabled = !fresh();
+        if (repoActions.submit) {
+          const submitAction = repoActions.submit;
+          const submit = button(submitAction.label, null, async () => { await submitAction.run?.(); }, "submit-build");
+          submit.disabled = Boolean(submitAction.disabled);
           fact("Public testing", [submit]);
         }
       }
@@ -337,7 +349,9 @@ function renderFacts(repository, v, error) {
 
 /** @param {string} repository @param {any} v */
 function renderCommits(repository, v) {
-  show($("d-commits"), [repository, v?.commits, v?.unreleased, v?.compareUrl, v?.latest, v?.head, v?.mode, actions.cutting, fresh()], () => {
+  const isFresh = fresh(repository);
+  const activeCut = actions.cuttingTag(repository);
+  show($("d-commits"), [repository, v?.commits, v?.unreleased, v?.compareUrl, v?.latest, v?.head, v?.mode, activeCut, isFresh], () => {
     if (!v) return [...block("Unreleased").children, skeletonList("rows", 3)];
     const rows = el("ol", undefined, "rows");
     // With no release yet there is nothing to compare with, so the head stands for what a first release would hold.
@@ -345,18 +359,20 @@ function renderCommits(repository, v) {
     rows.append(
       ...commits.map((/** @type {any} */ c) => {
         const li = el("li");
+        li.dataset.menuKey = `${repository}:commit:${c.sha}`;
         const aside = el("span");
         aside.append(c.url ? externalLink(c.url, c.sha.slice(0, 7)) : el("code", c.sha.slice(0, 7)), ...(c.committedAt ? [" · ", relativeEl(c.committedAt)] : []));
         // Tag last, a release stays on the commit it was started for, so any unreleased commit can be the one.
         if (v.mode === "dispatch") {
-          const release = button(`Release ${c.sha.slice(0, 7)}`, "tag", () => actions.cut(c), "quiet");
+          const release = button(`Release ${c.sha.slice(0, 7)}`, "tag", () => actions.cut({ repository, at: c }), "quiet");
           // Like the main button: nothing is released from a view this visit has not had from the server.
-          release.disabled = Boolean(actions.cutting) || !fresh();
+          release.disabled = Boolean(activeCut) || !isFresh;
           aside.append(release);
         }
         const label = el("span", c.message, "label");
         label.title = c.message;
         li.append(label, aside);
+        contextMenu(li, () => actions.commitMenu(repository, c));
         return li;
       }),
     );
@@ -381,25 +397,14 @@ function renderDetail() {
   if (!repository) return;
   const v = view();
   const error = read.get(repository)?.error;
+  const repoActions = actions.actionsFor(repository);
 
+  $("d-head").dataset.menuKey = repository;
   show($("d-head"), [repository, v?.htmlUrl, v?.defaultBranch, Boolean(v), v?.patch?.afterDays], () => {
-    // Its days are only known once the repository is read, so until then there is nothing to edit.
-    const patch = button(v?.patch ? `Automatic patch after ${plural(v.patch.afterDays, "day")}` : "Automatic patch release", "calendar-sync", async () => actions.openPatcher(repository), v?.patch ? "quiet active" : "quiet");
-    patch.disabled = !v;
-    const remove = button(
-      "Remove from Releases",
-      "trash-2",
-      async () => {
-        if (!(await confirmAction({ title: `Remove ${repositoryName(repository)}?`, body: `${repository} leaves this page. Its tags and releases on GitHub stay as they are.`, action: "Remove", danger: true }))) return;
-        ({ repositories } = await api("DELETE", `/api/release-repositories?${new URLSearchParams({ repository })}`));
-        includeLinked();
-        pruneRemoved();
-        if (split.selected === repository) split.choose(null);
-        await refresh();
-      },
-      "quiet danger",
-    );
-    return [...detailHead(repositoryName(repository), `${repositoryOwner(repository)}${v ? ` · ${v.defaultBranch}` : ""}`, checked, ...(v ? [githubLink(v.htmlUrl)] : []), ...(repository === first.linked ? [] : [patch, remove])).children];
+    const headButtons = [actionButton(repoActions.github)];
+    if (repoActions.patchButton) headButtons.push(actionButton(repoActions.patchButton));
+    if (repoActions.remove) headButtons.push(actionButton(repoActions.remove));
+    return [...detailHead(repositoryName(repository), `${repositoryOwner(repository)}${v ? ` · ${v.defaultBranch}` : ""}`, checked, ...headButtons).children];
   });
   showChecked(checked, v?.checkedAt, !unanswered && !read.has(repository));
 
@@ -410,33 +415,48 @@ function renderDetail() {
     if (!v) return hero("Latest release", bone("w1"), [bone("w3")]);
     const since = v.unreleased ? `${plural(v.unreleased, "commit")} on ${v.defaultBranch} since` : `${v.defaultBranch} is released`;
     const sub = !v.latest ? `Nothing has been released from ${v.defaultBranch}` : v.latest.releasedAt ? [relativeEl(v.latest.releasedAt), ` · ${since}`] : since;
-    return [...hero("Latest release", v.latest ? externalLink(v.latest.url, v.latest.tag) : "None yet", sub, { off: !v.latest }), ...(error ? [el("p", error, "error small")] : [])];
+    /** @type {Node | string} */
+    let version = "None yet";
+    if (v.latest) {
+      const link = externalLink(v.latest.url, v.latest.tag);
+      link.dataset.menuKey = `${repository}:version:${v.latest.tag}`;
+      contextMenu(link, () => actions.versionMenu(v.latest));
+      version = link;
+    }
+    return [...hero("Latest release", version, sub, { off: !v.latest }), ...(error ? [el("p", error, "error small")] : [])];
   });
 
-  const waitingRelease = actions.waiting("release", v);
-  renderFacts(repository, v, error);
+  const waitingRelease = actions.waiting("release", v, repository);
+  renderFacts(repository, v, error, repoActions);
 
   renderBuilds(v);
-  renderPreflight(fresh() ? v.build : null);
+  renderPreflight(fresh(repository) ? v.build : null);
 
   const deployment = v?.deployment;
   $("d-deployment").hidden = !deployment;
-  const waits = deployment && [actions.waiting("staging", v), actions.waiting("production", v)];
-  show($("d-deployment"), [repository, deployment, v?.head.sha, v?.htmlUrl, waits, fresh()], () => {
+  const waits = deployment && [actions.waiting("staging", v, repository), actions.waiting("production", v, repository)];
+  const deploying = deployment && [actions.isDeploying(repository, "staging"), actions.isDeploying(repository, "production")];
+  show($("d-deployment"), [repository, deployment, v?.head.sha, v?.htmlUrl, waits, deploying, fresh(repository)], () => {
     if (!deployment) return [];
     const { facts, fact } = factList();
     const list = el("ul", undefined, "pick-list flush");
     for (const environment of /** @type {Environment[]} */ (["staging", "production"])) {
-      const { workflow, deployedSha, latestRun, badge: status } = deployment[environment];
-      const waiting = actions.waiting(environment, v);
+      const { deployedSha, latestRun, badge: status } = deployment[environment];
+      const waiting = actions.waiting(environment, v, repository);
       const parts = /** @type {(Node | string)[]} */ ([deployedSha ? externalLink(`${v.htmlUrl}/commit/${deployedSha}`, deployedSha.slice(0, 7)) : "—"]);
       parts.push(waiting ? el("span", waitMessage(waiting), "muted") : badge(status));
-      const sha = environment === "staging" ? v.head.sha : deployment.staging.deployedSha;
-      if (environment === "staging" ? workflow && !actions.deploymentActive(v, environment) : deployment.canPromote && !waiting) {
-        const start = environment === "staging" ? button("Deploy staging", "rocket", () => actions.deploy(environment, sha), "quiet") : button(`Promote ${sha.slice(0, 7)}`, null, () => actions.deploy(environment, sha));
-        start.disabled = !fresh();
-        parts.push(start);
-      } else if (environment === "production" && deployment.promoteBlocked && !waiting) parts.push(el("span", deployment.promoteBlocked.reason, "muted"));
+      const action = environment === "staging" ? repoActions.deployStaging : repoActions.promote;
+      if (action) {
+        if (environment === "staging") {
+          parts.push(actionButton(action));
+        } else {
+          const start = button(action.label, null, async () => { await action.run?.(); });
+          start.disabled = Boolean(action.disabled);
+          parts.push(start);
+        }
+      } else if (environment === "production" && deployment.promoteBlocked && !waiting) {
+        parts.push(el("span", deployment.promoteBlocked.reason, "muted"));
+      }
       fact(environment === "staging" ? "Staging" : "Production", parts);
       if (latestRun) list.append(runItem(latestRun).li);
     }

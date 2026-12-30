@@ -1,20 +1,23 @@
 // @ts-check
-// Release cut-version form state machine, post-action await timers, mutation/confirmation flows, and adder/patcher dialogs.
+// Release cut-version form state machine, shared repository/commit/version actions, post-action await timers, mutation/confirmation flows, and adder/patcher dialogs.
 import { plural, sameName } from "../lib/format.js";
 import { api, readGroup } from "../lib/http.js";
 import { refresh } from "../lib/live.js";
 import { confirmAction } from "./confirm.js";
 import { formDialog } from "./dialog.js";
-import { $, bone, el } from "./elements.js";
+import { $, bone, copyText, el } from "./elements.js";
 import { notify } from "./notify.js";
-import { installedRepositories, repositoryPicker } from "./repositories.js";
+import { installedRepositories, repositoryActions, repositoryPicker } from "./repositories.js";
 
 /** @typedef {"staging" | "production"} Environment */
 /** @typedef {"cut" | "rebuild" | "public" | Environment} WaitKind */
 /** @typedef {"release" | "public" | Environment} WaitSlot */
 /** @typedef {{ repository: string, kind: WaitKind, tag: string, since: number, deadline: number, seen: number | null }} PendingAction */
+/** @typedef {import("./elements.js").Action} Action */
+/** @typedef {import("./menu.js").ActionGroup} ActionGroup */
 
 const BUMPS = /** @type {Record<string, string>} */ ({ patch: "Patch", minor: "Minor", major: "Major" });
+const BUMP_ORDER = /** @type {const} */ (["patch", "minor", "major"]);
 /** After a cut, how long to keep reading until GitHub has started the tag's runs. */
 const AWAIT_RUNS_MS = 2 * 60_000;
 
@@ -90,19 +93,232 @@ export function releaseWaits(timeoutMs = AWAIT_RUNS_MS) {
 }
 
 /**
+ * Build the single source of truth for a repository's Releases actions, shared by the list row menu,
+ * the detail head menu, and the detail pane's own buttons.
+ * @param {string} repository
+ * @param {object} state
+ * @param {any} state.view
+ * @param {boolean} state.fresh
+ * @param {boolean} state.cutting
+ * @param {boolean} state.submitting
+ * @param {boolean} state.deployingStaging
+ * @param {boolean} state.deployingProduction
+ * @param {boolean} state.waitingRelease
+ * @param {boolean} state.waitingPublic
+ * @param {boolean} state.stagingActive
+ * @param {boolean} state.waitingProduction
+ * @param {boolean} state.linked
+ * @param {object} handlers
+ * @param {(options: { repository: string, tag: string, at?: any, rebuild?: boolean }) => Promise<void>} handlers.cut
+ * @param {(repository: string, tag: string) => Promise<void>} handlers.makePublic
+ * @param {(repository: string, environment: Environment, sha: string) => Promise<void>} handlers.deploy
+ * @param {(repository: string) => void} handlers.openPatcher
+ * @param {(repository: string) => Promise<void>} handlers.remove
+ */
+export function releaseRepositoryActions(repository, state, handlers) {
+  const { view: v, fresh, cutting, submitting, deployingStaging, deployingProduction, waitingRelease, waitingPublic, stagingActive, waitingProduction, linked } = state;
+
+  /** @type {Action[]} */
+  const release = [];
+  if (!v) {
+    release.push({ label: "Cut release", icon: "tag", disabled: true, run: () => {} });
+  } else {
+    const disabled = !fresh || cutting;
+    const failed = failedTag(v);
+    const suggestedBump = failed ? null : (v.suggested?.bump ?? null);
+    const head = v.head;
+    if (failed) {
+      release.push({
+        label: `Retry ${failed}`,
+        icon: "rotate-ccw",
+        disabled,
+        run: () => handlers.cut({ repository, tag: failed, at: head }),
+      });
+    }
+    const ordered = suggestedBump ? [suggestedBump, ...BUMP_ORDER.filter((b) => b !== suggestedBump)] : [...BUMP_ORDER];
+    for (const bump of ordered) {
+      const tag = v.next?.[bump];
+      if (!tag || tag === failed) continue;
+      const suffix = bump === suggestedBump ? `${BUMPS[bump]} · suggested` : BUMPS[bump];
+      release.push({
+        label: `Cut ${tag} · ${suffix}`,
+        icon: "tag",
+        disabled,
+        run: () => handlers.cut({ repository, tag, at: head }),
+      });
+    }
+  }
+
+  /** @type {Action | null} */
+  const publish = v?.rebuild && v.latest && v.rebuild.available && !waitingRelease
+    ? {
+        label: "Publish new build",
+        icon: "refresh-cw",
+        disabled: !fresh || cutting,
+        run: () => handlers.cut({ repository, tag: v.rebuild.tag, at: v.head, rebuild: true }),
+      }
+    : null;
+
+  const pubTag = publicTag(v);
+  const submission = promotion(v);
+  /** @type {Action | null} */
+  const submit = v?.public && v.latest && pubTag && !waitingPublic && !submission?.run.active && !v.rebuild?.run?.active && !waitingRelease
+    ? {
+        label: `${submission ? "Resubmit" : "Submit"} ${pubTag} for review`,
+        icon: "rocket",
+        disabled: !fresh || submitting,
+        run: () => handlers.makePublic(repository, pubTag),
+      }
+    : null;
+
+  const stagingSha = v?.head?.sha ?? "";
+  /** @type {Action | null} */
+  const deployStaging = v?.deployment?.staging.workflow && stagingSha && !stagingActive
+    ? {
+        label: "Deploy staging",
+        icon: "rocket",
+        disabled: !fresh || deployingStaging,
+        run: () => handlers.deploy(repository, "staging", stagingSha),
+      }
+    : null;
+
+  const promoteSha = v?.deployment?.staging.deployedSha ?? "";
+  /** @type {Action | null} */
+  const promote = v?.deployment?.canPromote && promoteSha && !waitingProduction
+    ? {
+        label: `Promote ${promoteSha.slice(0, 7)}`,
+        icon: "rocket",
+        disabled: !fresh || deployingProduction,
+        run: () => handlers.deploy(repository, "production", promoteSha),
+      }
+    : null;
+
+  const [runs, defaultGithub, copyName] = /** @type {[Action, Action, Action]} */ (repositoryActions(repository));
+  /** @type {Action} */
+  const github = v?.htmlUrl ? { ...defaultGithub, href: v.htmlUrl } : defaultGithub;
+
+  /** @type {Action | null} */
+  const patch = !linked
+    ? {
+        label: "Automatic patch release…",
+        icon: "calendar-sync",
+        active: Boolean(v?.patch),
+        disabled: !v,
+        run: () => handlers.openPatcher(repository),
+      }
+    : null;
+
+  /** @type {Action | null} */
+  const patchButton = patch
+    ? {
+        ...patch,
+        label: v?.patch ? `Automatic patch after ${plural(v.patch.afterDays, "day")}` : "Automatic patch release",
+      }
+    : null;
+
+  /** @type {Action | null} */
+  const remove = !linked
+    ? {
+        label: "Remove from Releases",
+        icon: "trash-2",
+        danger: true,
+        run: () => handlers.remove(repository),
+      }
+    : null;
+
+  /** @type {ActionGroup[]} */
+  const menu = [
+    release,
+    [publish, submit, deployStaging, promote],
+    [patch, runs],
+    [github, copyName],
+    [remove],
+  ];
+
+  return { release, publish, submit, deployStaging, promote, patch, patchButton, runs, github, copyName, remove, menu };
+}
+
+/**
+ * Context menu actions for an unreleased commit row on Releases.
+ * @param {string} repository
+ * @param {{ view: any, commit: any, tag: string, fresh: boolean, cutting: boolean }} state
+ * @param {{ cut: (options: { repository: string, tag: string, at: any }) => Promise<void> }} handlers
+ * @returns {ActionGroup[]}
+ */
+export function commitMenuActions(repository, { view: v, commit, tag, fresh, cutting }, { cut }) {
+  const short = commit.sha.slice(0, 7);
+  const commitUrl = commit.url || (v?.htmlUrl ? `${v.htmlUrl}/commit/${commit.sha}` : "");
+  /** @type {ActionGroup[]} */
+  const groups = [];
+  if (v?.mode === "dispatch") {
+    groups.push([
+      {
+        label: tag ? `Release ${tag} at ${short}` : `Release at ${short}`,
+        icon: "tag",
+        disabled: !fresh || cutting || !tag,
+        run: () => cut({ repository, tag, at: commit }),
+      },
+    ]);
+  }
+  groups.push([
+    commitUrl ? { label: "Open on GitHub", icon: "github", href: commitUrl } : null,
+    {
+      label: "Copy SHA",
+      icon: "copy",
+      run: async () => {
+        if (!(await copyText(commit.sha))) throw new Error("Could not copy commit SHA");
+        notify(`Copied ${short}`);
+      },
+    },
+    {
+      label: "Copy message",
+      icon: "copy",
+      run: async () => {
+        if (!(await copyText(commit.message))) throw new Error("Could not copy commit message");
+        notify("Copied commit message");
+      },
+    },
+  ]);
+  return groups;
+}
+
+/**
+ * Context menu actions for the latest release version in the Releases hero.
+ * @param {{ tag: string, url: string }} latest
+ * @returns {ActionGroup[]}
+ */
+export function versionMenuActions(latest) {
+  return [
+    [
+      { label: "Open on GitHub", icon: "github", href: latest.url },
+      {
+        label: "Copy version",
+        icon: "copy",
+        run: async () => {
+          if (!(await copyText(latest.tag))) throw new Error("Could not copy version");
+          notify(`Copied ${latest.tag}`);
+        },
+      },
+    ],
+  ];
+}
+
+/**
  * Mount the release cut-form, post-action await tracking, mutation flows, and adder/patcher dialogs.
  * @param {object} options
  * @param {() => string | null} options.selected
  * @param {(repository?: string | null) => any} options.view
- * @param {() => boolean} options.fresh
+ * @param {(repository?: string | null) => boolean} options.fresh
+ * @param {(repository: string) => boolean} options.isLinked
  * @param {() => string[]} options.repositories
  * @param {(repositories: string[]) => void} options.setRepositories
  * @param {(repository: string | null, push?: boolean) => void} options.choose
  * @param {(build: any) => void} options.renderPreflight
- * @param {(flag: any) => HTMLElement} options.flagDetail
- * @param {() => void} [options.onCuttingChange]
+ * @param {(flag: any, repository?: string) => HTMLElement} options.flagDetail
+ * @param {(repository: string) => Promise<void>} options.remove
+ * @param {(repository: string) => void} [options.onStateChange]
  */
-export function releaseActions({ selected, view, fresh, repositories, setRepositories, choose, renderPreflight, flagDetail, onCuttingChange }) {
+export function releaseActions({ selected, view, fresh, isLinked, repositories, setRepositories, choose, renderPreflight, flagDetail, remove, onStateChange }) {
   const form = /** @type {HTMLFormElement} */ ($("cut-form"));
   const customTag = /** @type {HTMLInputElement} */ ($("f-tag"));
   const customRadio = /** @type {HTMLInputElement} */ ($("f-bump-custom"));
@@ -118,29 +334,39 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
 
   /** Active cut or rebuild tag per repository (lowercased key), and post-dispatch waits scoped by repository and action kind. @type {Map<string, string>} */
   const cutting = new Map();
+  /** In-flight public submissions by lowercased repository name. @type {Set<string>} */
+  const submittingRepos = new Set();
+  /** In-flight deployments by `<lowercased repository>\0<environment>`. @type {Set<string>} */
+  const deployingRepos = new Set();
   const waits = releaseWaits();
   /** @param {string | null | undefined} repository */
-  const cuttingKey = (repository) => repository?.toLowerCase() ?? "";
+  const repoKey = (repository) => repository?.toLowerCase() ?? "";
+  /** @param {string} repository @param {Environment} environment */
+  const deployKey = (repository, environment) => `${repoKey(repository)}\0${environment}`;
   /** @param {string | null | undefined} [repository] */
-  const cuttingTag = (repository = selected()) => (repository ? (cutting.get(cuttingKey(repository)) ?? "") : "");
+  const cuttingTag = (repository = selected()) => (repository ? (cutting.get(repoKey(repository)) ?? "") : "");
+  /** @param {string | null | undefined} [repository] */
+  const isSubmitting = (repository = selected()) => Boolean(repository && submittingRepos.has(repoKey(repository)));
+  /** @param {string | null | undefined} repository @param {Environment} environment */
+  const isDeploying = (repository, environment) => Boolean(repository && deployingRepos.has(deployKey(repository, environment)));
   /** @param {string} repository */
   const isSelected = (repository) => {
     const current = selected();
     return Boolean(current && sameName(current, repository));
   };
   /** @param {string} repository */
-  function syncCutting(repository) {
+  function syncState(repository) {
     if (!isSelected(repository)) return;
     syncForm();
-    onCuttingChange?.();
+    onStateChange?.(repository);
   }
 
-  /** @param {WaitSlot} slot @param {any} v */
-  const waiting = (slot, v) => waits.pending(selected(), slot, v);
-  /** @param {any} v */
-  const awaitingAny = (v) => waits.any(selected(), v);
-  /** Whether a deployment to an environment is on its way. @param {any} v @param {Environment} environment */
-  const deploymentActive = (v, environment) => Boolean(v?.deployment?.[environment].latestRun?.active || waiting(environment, v));
+  /** @param {WaitSlot} slot @param {any} v @param {string | null | undefined} [repository] */
+  const waiting = (slot, v, repository = selected()) => waits.pending(repository, slot, v);
+  /** @param {any} v @param {string | null | undefined} [repository] */
+  const awaitingAny = (v, repository = selected()) => waits.any(repository, v);
+  /** Whether a deployment to an environment is on its way. @param {any} v @param {Environment} environment @param {string | null | undefined} [repository] */
+  const deploymentActive = (v, environment, repository = selected()) => Boolean(v?.deployment?.[environment].latestRun?.active || waiting(environment, v, repository));
 
   /** The tag the form would cut. */
   function chosenTag() {
@@ -166,7 +392,7 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     // Retry comes first and is the default while there is a failed version; otherwise Patch is.
     /** @type {HTMLElement} */ (retry.parentElement).hidden = !failedTag(v);
     // The failed version is offered once, as Retry, not again as the bump that happens to equal it.
-    for (const bump of ["patch", "minor", "major"]) {
+    for (const bump of BUMP_ORDER) {
       const choice = /** @type {HTMLElement} */ (form.querySelector(`input[value="${bump}"]`)?.parentElement);
       choice.hidden = Boolean(failedTag(v)) && v.next[bump] === failedTag(v);
     }
@@ -191,98 +417,125 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     $("h-cut").textContent = !v ? "" : v.mode === "dispatch" ? `Starts the release workflow on ${at}` : `Tags ${at} and starts the release workflow`;
   }
 
-  /** Cut the chosen version at `at`, one of the unreleased commits; the head when none is given. @param {any} [at] */
-  async function cut(at, rebuild = false) {
-    const v = view();
-    const tag = rebuild ? v?.rebuild?.tag : chosenTag();
-    const repository = selected();
-    if (!v || !repository || cuttingTag(repository) || !fresh()) return;
-    $("e-tag").textContent = "";
-    if (!tag) {
-      $("e-tag").textContent = "Choose a version";
+  /**
+   * Cut a release (or publish a TestFlight rebuild) for `repository` at `at` (defaulting to its default-branch head).
+   * @param {{ repository?: string | null, tag?: string, at?: any, rebuild?: boolean }} [options]
+   */
+  async function cut({ repository = selected(), tag, at, rebuild = false } = {}) {
+    if (!repository) return;
+    const v = view(repository);
+    if (!v || cuttingTag(repository) || !fresh(repository)) return;
+    const fromForm = tag === undefined && !rebuild;
+    const resolvedTag = rebuild ? (tag ?? v.rebuild?.tag ?? "") : (tag ?? (isSelected(repository) ? chosenTag() : ""));
+    if (isSelected(repository)) $("e-tag").textContent = "";
+    if (!resolvedTag) {
+      if (isSelected(repository)) $("e-tag").textContent = "Choose a version";
       return;
     }
-    at ??= v.head;
+    const target = at ?? v.head;
+    if (!target?.sha) return;
     const commit = el("span");
-    commit.append(el("code", at.sha.slice(0, 7)), ` on ${v.defaultBranch}`, el("span", at.message, "sub"));
+    commit.append(el("code", target.sha.slice(0, 7)), ` on ${v.defaultBranch}`, el("span", target.message, "sub"));
     const facts = /** @type {[string, (Node | string)[]][]} */ ([["Repository", [repository]], ["Commit", [commit]]]);
-    const query = new URLSearchParams({ repository, sha: at.sha, variant: "distribution", fresh: "1" });
+    const query = new URLSearchParams({ repository, sha: target.sha, variant: "distribution", fresh: "1" });
     let preview;
     try {
       preflight.cancel();
       preview = await preflight.get(`/api/releases?${query}`);
     } catch (err) {
-      if (isSelected(repository)) notify(/** @type {Error} */ (err).message, true);
+      notify(isSelected(repository) ? /** @type {Error} */ (err).message : `${repository}: ${/** @type {Error} */ (err).message}`, true);
       return;
     }
-    if (!preview || !isSelected(repository) || cuttingTag(repository) || !fresh() || (!rebuild && tag !== chosenTag())) return;
+    if (!preview || cuttingTag(repository) || !fresh(repository)) return;
+    if (fromForm && (!isSelected(repository) || resolvedTag !== chosenTag())) return;
     const { build } = preview;
-    renderPreflight(build);
+    if (isSelected(repository)) renderPreflight(build);
     if (build?.blocked.length) return notify(build.blocked[0], true);
-    if (preview.mode !== v.mode || (rebuild && (!preview.rebuild?.available || preview.rebuild.tag !== tag)) ||
-        (v.mode !== "dispatch" && at.sha !== preview.head.sha)) {
+    if (preview.mode !== v.mode || (rebuild && (!preview.rebuild?.available || preview.rebuild.tag !== resolvedTag)) ||
+        (v.mode !== "dispatch" && target.sha !== preview.head.sha)) {
       notify("Release changed. Refresh and review the selected commit.", true);
       return;
     }
-    for (const flag of build?.flags ?? []) facts.push([flag.decision, [flagDetail(flag)]]);
+    for (const flag of build?.flags ?? []) facts.push([flag.decision, [flagDetail(flag, repository)]]);
     const dispatch = v.mode === "dispatch";
     const body = rebuild ? "Uploads a new TestFlight build and updates the release notes. The tag stays in place. Public testing is separate." : dispatch ? "Starts the release workflow. The tag is created when it succeeds." : "Starts the release workflow. The tag can't be moved afterwards.";
-    const action = rebuild ? "Publish new build" : `Cut ${tag}`;
-    if (!(await confirmAction({ title: rebuild ? `Publish another build of ${tag}?` : `${action}?`, facts, body, action }))) return;
-    if (!isSelected(repository) || cuttingTag(repository) || !fresh()) return;
-    cutting.set(cuttingKey(repository), tag);
-    syncCutting(repository);
+    const action = rebuild ? "Publish new build" : `Cut ${resolvedTag}`;
+    if (!(await confirmAction({ title: rebuild ? `Publish another build of ${resolvedTag}?` : `${action}?`, facts, body, action }))) return;
+    if (cuttingTag(repository) || !fresh(repository)) return;
+    if (fromForm && !isSelected(repository)) return;
+    cutting.set(repoKey(repository), resolvedTag);
+    if (!isSelected(repository)) choose(repository, true);
+    else syncState(repository);
+    const current = view(repository) ?? v;
     try {
-      const { release } = await api("POST", rebuild ? "/api/releases/rebuild" : "/api/releases", { repository, tag, sha: at.sha, expectedRevision: build?.revision });
-      notify(rebuild ? `Started a new TestFlight build of ${tag} in ${repository}` : dispatch ? `Started the release of ${release.tag} in ${repository}` : `Tagged ${release.tag} in ${repository}`);
-      waits.start(repository, rebuild ? "rebuild" : "cut", release.tag, rebuild ? (v.rebuild.run?.id ?? null) : v.attempt?.tag === release.tag ? v.attempt.run.id : null);
-      if (isSelected(repository)) resetForm();
+      const { release } = await api("POST", rebuild ? "/api/releases/rebuild" : "/api/releases", { repository, tag: resolvedTag, sha: target.sha, expectedRevision: build?.revision });
+      notify(rebuild ? `Started a new TestFlight build of ${resolvedTag} in ${repository}` : dispatch ? `Started the release of ${release.tag} in ${repository}` : `Tagged ${release.tag} in ${repository}`);
+      waits.start(repository, rebuild ? "rebuild" : "cut", release.tag, rebuild ? (current.rebuild?.run?.id ?? null) : current.attempt?.tag === release.tag ? current.attempt.run.id : null);
+      if (isSelected(repository)) {
+        resetForm();
+        syncState(repository);
+      }
     } catch (err) {
       const fields = /** @type {any} */ (err).data?.fields;
       const fieldError = fields?.tag ?? fields?.sha;
       if (fieldError && isSelected(repository)) $("e-tag").textContent = fieldError;
       else notify(isSelected(repository) ? /** @type {Error} */ (err).message : `${repository}: ${fieldError ?? /** @type {Error} */ (err).message}`, true);
     } finally {
-      cutting.delete(cuttingKey(repository));
+      cutting.delete(repoKey(repository));
       await refresh();
-      syncCutting(repository);
+      syncState(repository);
     }
   }
 
   /** Submit a shipped TestFlight build for review by starting the repository's TestFlight Public workflow. @param {string} repository @param {string} tag */
   async function makePublic(repository, tag) {
+    if (!fresh(repository) || isSubmitting(repository)) return;
     const facts = /** @type {[string, (Node | string)[]][]} */ ([["Repository", [repository]], ["Version", [el("code", tag)]]]);
     const body = "The workflow adds the existing TestFlight build to the external group and requests Apple’s review. Check App Store Connect for approval.";
     if (!(await confirmAction({ title: `Submit ${tag} for Beta App Review?`, facts, body, action: "Submit for review" }))) return;
+    if (!fresh(repository) || isSubmitting(repository)) return;
+    submittingRepos.add(repoKey(repository));
+    if (!isSelected(repository)) choose(repository, true);
+    else syncState(repository);
     const current = view(repository);
     const after = publicTag(current) === tag ? (promotion(current)?.run.id ?? null) : null;
     try {
       await api("POST", "/api/releases/public", { repository, tag });
       notify(`Started the TestFlight submission workflow for ${repository} ${tag}`);
       waits.start(repository, "public", tag, after);
+      syncState(repository);
     } finally {
+      submittingRepos.delete(repoKey(repository));
       await refresh();
+      syncState(repository);
     }
   }
 
-  /** Start the chosen repository's deployment of a commit: its head to staging, or what staging runs to production. @param {Environment} environment @param {string} sha */
-  async function deploy(environment, sha) {
-    const v = view();
-    const repository = selected();
-    if (!v || !repository) return;
+  /** Start a repository's deployment of a commit: its head to staging, or what staging runs to production. @param {string} repository @param {Environment} environment @param {string} sha */
+  async function deploy(repository, environment, sha) {
+    const v = view(repository);
+    if (!v || !fresh(repository) || isDeploying(repository, environment)) return;
     const short = sha.slice(0, 7);
     const facts = /** @type {[string, (Node | string)[]][]} */ ([["Repository", [repository]], ["Commit", [el("code", sha)]]]);
     const staging = environment === "staging";
     const body = staging ? "Starts the staging deployment workflow." : "Starts the production deployment workflow. Production changes when it succeeds.";
     if (!(await confirmAction({ title: staging ? `Deploy ${short} to staging?` : `Promote ${short} to production?`, facts, body, action: staging ? "Deploy" : `Promote ${short}` }))) return;
-    const after = v.deployment[environment].latestRun?.id ?? null;
+    const current = view(repository) ?? v;
+    if (!fresh(repository) || isDeploying(repository, environment)) return;
+    deployingRepos.add(deployKey(repository, environment));
+    if (!isSelected(repository)) choose(repository, true);
+    else syncState(repository);
+    const after = current.deployment?.[environment].latestRun?.id ?? null;
     try {
       const { deployment } = await api("POST", `/api/releases/${staging ? "staging" : "promote"}`, { repository, sha });
       notify(staging ? `Started deploying ${short} of ${repository} to staging` : `Started promoting ${short} of ${repository} to production`);
       // A run already shown, such as one started elsewhere meanwhile, is not waited for.
       if (deployment.run?.id !== after) waits.start(repository, environment, sha, after);
+      syncState(repository);
     } finally {
+      deployingRepos.delete(deployKey(repository, environment));
       await refresh();
+      syncState(repository);
     }
   }
 
@@ -313,6 +566,7 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
   function openPatcher(repository) {
     patching = repository;
     patcher.open(() => {
+      $("patcher-heading").textContent = `Automatic patch · ${repository}`;
       patchDays.value = view(repository)?.patch?.afterDays ?? "";
     });
   }
@@ -353,6 +607,43 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
       });
   }
 
+  /** Shared repository actions for both the context menu and the detail pane buttons. @param {string} repository */
+  function actionsFor(repository) {
+    const v = view(repository);
+    return releaseRepositoryActions(
+      repository,
+      {
+        view: v,
+        fresh: fresh(repository),
+        cutting: Boolean(cuttingTag(repository)),
+        submitting: isSubmitting(repository),
+        deployingStaging: isDeploying(repository, "staging"),
+        deployingProduction: isDeploying(repository, "production"),
+        waitingRelease: Boolean(waiting("release", v, repository)),
+        waitingPublic: Boolean(waiting("public", v, repository)),
+        stagingActive: deploymentActive(v, "staging", repository),
+        waitingProduction: Boolean(waiting("production", v, repository)),
+        linked: isLinked(repository),
+      },
+      { cut, makePublic, deploy, openPatcher, remove },
+    );
+  }
+
+  /** Context menu for an unreleased commit row. @param {string} repository @param {any} commit */
+  function commitMenu(repository, commit) {
+    return commitMenuActions(
+      repository,
+      {
+        view: view(repository),
+        commit,
+        tag: isSelected(repository) ? chosenTag() : "",
+        fresh: fresh(repository),
+        cutting: Boolean(cuttingTag(repository)),
+      },
+      { cut },
+    );
+  }
+
   form.addEventListener("change", () => {
     chosen = true;
     syncForm();
@@ -384,12 +675,18 @@ export function releaseActions({ selected, view, fresh, repositories, setReposit
     get cutting() {
       return cuttingTag();
     },
+    cuttingTag,
+    isSubmitting,
+    isDeploying,
     chosenTag,
     syncForm,
     resetSelection,
     waiting,
     awaitingAny,
     deploymentActive,
+    actionsFor,
+    commitMenu,
+    versionMenu: versionMenuActions,
     cut,
     makePublic,
     deploy,
