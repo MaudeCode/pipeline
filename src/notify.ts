@@ -55,7 +55,8 @@ export class CowtailNotifier {
       );
     }
     // Retries of one occurrence collapse into one item; the other outcomes happen once per attempt or occurrence.
-    const key = o.type === "dispatch_failed" || o.type === "missed" ? o.occurrenceId : o.type === "deployment_failed" ? o.runId : o.attemptId;
+    const baseKey = o.type === "dispatch_failed" || o.type === "missed" ? o.occurrenceId : o.type === "deployment_failed" ? o.runId : o.attemptId;
+    const key = (o.type === "run_failed" || o.type === "deployment_failed") && o.attempt && o.attempt > 1 ? `${baseKey}:${o.attempt}` : baseKey;
     const body = {
       ...item(o),
       links,

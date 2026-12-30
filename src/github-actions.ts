@@ -36,6 +36,11 @@ type WorkflowStep = { number: number; name: string; status: string; conclusion: 
 export type WorkflowJob = { id: number; name: string; status: string; conclusion: string | null; startedAt: string | null; completedAt: string | null; htmlUrl: string | null; steps: WorkflowStep[] };
 export type RunFilter = { workflow?: string; branch?: string; event?: string; /** Only runs on this commit. */ sha?: string; /** Only runs created at or after this instant. */ since?: number; limit: number };
 
+/** Outcome of asking GitHub to re-run or cancel a workflow run. Never retried automatically. */
+export type RunActionResult =
+  | { ok: true }
+  | { ok: false; kind: "not_found" | "refused" | "uncertain"; message: string; status?: number; retryAt?: number };
+
 type RawRun = {
   id: number;
   name?: string | null;
@@ -186,6 +191,46 @@ export class GitHubActions {
 
   async getRun(repository: string, runId: number): Promise<WorkflowRun> {
     return toRun(await this.transport.get<RawRun>(repository, `/actions/runs/${runId}`, "Reading workflow run failed"));
+  }
+
+  /** Ask GitHub to re-run all jobs or only the failed jobs of `runId`. Never retries. */
+  rerunRun(repository: string, runId: number, failedOnly = false): Promise<RunActionResult> {
+    return this.actOnRun(repository, runId, failedOnly ? "rerun-failed-jobs" : "rerun");
+  }
+
+  /** Ask GitHub to cancel `runId`. Never retries. */
+  cancelRun(repository: string, runId: number): Promise<RunActionResult> {
+    return this.actOnRun(repository, runId, "cancel");
+  }
+
+  /** Send one run action with a single-repository `actions: write` token. Never retries. */
+  private async actOnRun(repository: string, runId: number, action: "rerun" | "rerun-failed-jobs" | "cancel"): Promise<RunActionResult> {
+    let token: Token;
+    let path: string;
+    try {
+      const target = await this.transport.installedOrThrow(repository);
+      path = `${repoPath(target)}/actions/runs/${runId}/${action}`;
+      token = await this.transport.repositoryToken(target, DISPATCH);
+      this.transport.checkBlocked(target.installation);
+    } catch (err) {
+      if (err instanceof GitHubError) return { ok: false, kind: "uncertain", message: err.message, status: err.status ?? undefined, retryAt: err.retryAt };
+      return { ok: false, kind: "uncertain", message: err instanceof Error ? err.message : String(err) };
+    }
+    let res: Response;
+    try {
+      res = await this.transport.request("POST", path, token);
+    } catch (err) {
+      if (err instanceof GitHubError) return { ok: false, kind: "uncertain", message: err.message, status: err.status ?? undefined, retryAt: err.retryAt };
+      const reason = err instanceof Error && err.name === "TimeoutError" ? "timed out" : (err instanceof Error ? err.message : String(err));
+      return { ok: false, kind: "uncertain", message: reason };
+    }
+    if (res.ok) return { ok: true };
+    const message = await errorMessage(res);
+    if (res.status === 404) return { ok: false, kind: "not_found", message, status: 404 };
+    if (res.status >= 400 && res.status < 500 && res.status !== 401) {
+      return { ok: false, kind: "refused", message, status: res.status };
+    }
+    return { ok: false, kind: "uncertain", message: `HTTP ${res.status} ${message}`.trim(), status: res.status };
   }
 
   /** Recent runs of every workflow, or of one, newest first. Always read fresh: a run's state is what's being followed. */

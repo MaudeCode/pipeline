@@ -99,7 +99,7 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
       o.summary.label,
       o.summary.tone,
       o.attempts.length,
-      a ? [a.id, a.needsReview, a.dispatch.state, a.dispatch.error, a.workflow?.label, a.workflow?.tone, a.run?.id, a.run?.url, a.request.repository] : null,
+      a ? [a.id, a.needsReview, a.dispatch.state, a.dispatch.error, a.workflow?.label, a.workflow?.tone, a.run?.id, a.run?.url, a.run?.can, a.request.repository] : null,
     ];
   };
 

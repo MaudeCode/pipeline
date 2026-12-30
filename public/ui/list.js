@@ -1,6 +1,8 @@
 // @ts-check
 // Pick lists: the rows of a list pane, and their placeholders.
+import { api, refresh } from "../lib/api.js";
 import { newScheduleHref, runHref } from "../lib/format.js";
+import { confirmAction } from "./confirm.js";
 import { agoEl, bone, copyText, durationEl, el, markEl, show, toneDot } from "./elements.js";
 import { contextMenu, transferContextMenu } from "./menu.js";
 import { notify } from "./notify.js";
@@ -99,6 +101,78 @@ export function pickItem({ status, name, sub, lead, trail = "", off = false, mar
 }
 
 /**
+ * Confirm and execute a re-run or cancel action on a workflow run.
+ * When `load` is supplied (as from History), reads the live run first so confirmation names its commit and checks live state.
+ * @param {any} run
+ * @param {"rerunFailed" | "rerun" | "cancel"} kind
+ * @param {(() => Promise<any>) | undefined} load
+ */
+async function actOnRun(run, kind, load) {
+  const target = load ? await load() : run;
+  if (!target) return;
+  if (!target.can?.[kind]) {
+    notify(
+      kind === "cancel"
+        ? `Run #${target.id} is already ${target.badge?.label?.toLowerCase() ?? "completed"}`
+        : `Run #${target.id} can no longer be re-run`,
+      true,
+    );
+    await refresh(undefined, true);
+    return;
+  }
+  const name = target.workflow || target.title || `Run #${target.id}`;
+  const refLabel = target.refType === "tag" ? "Tag" : "Branch";
+  /** @type {[string, (Node | string)[]][]} */
+  const facts = [
+    ["Workflow", [name]],
+    ["Repository", [target.repository]],
+  ];
+  if (target.branch) facts.push([refLabel, [target.branch]]);
+  if (target.sha) facts.push(["Commit", [el("code", target.sha)]]);
+  const cancel = kind === "cancel";
+  const failedOnly = kind === "rerunFailed";
+  const confirmed = await confirmAction({
+    title: cancel ? `Cancel ${name}?` : failedOnly ? `Re-run failed jobs of ${name}?` : `Re-run all jobs of ${name}?`,
+    facts,
+    body: cancel ? "Steps that already ran are not undone." : "It runs the same commit again, not the newest one.",
+    action: cancel ? "Cancel run" : failedOnly ? "Re-run failed jobs" : "Re-run all jobs",
+    danger: cancel,
+  });
+  if (!confirmed) return;
+  try {
+    if (cancel) {
+      await api("POST", `/api/runs/${target.id}/cancel`, { repository: target.repository });
+      notify(`Requested cancel for ${name}`);
+    } else {
+      await api("POST", `/api/runs/${target.id}/rerun`, { repository: target.repository, failedOnly });
+      notify(failedOnly ? `Re-running failed jobs of ${name}` : `Re-running ${name}`);
+    }
+  } catch (err) {
+    notify(err instanceof Error ? err.message : String(err), true);
+  } finally {
+    await refresh(undefined, true);
+  }
+}
+
+/**
+ * Re-run and cancel actions for a workflow run, decided solely from the server's `run.can` flags.
+ * Shared across the Runs detail toolbar, run context menus (Runs and Releases), and linked dispatches in History.
+ * @param {any} run a run view (or stub `{ id, repository, can }` paired with `options.load`)
+ * @param {{ load?: () => Promise<any> }} [options]
+ * @returns {import("./elements.js").Action[]}
+ */
+export function runActions(run, { load } = {}) {
+  const can = run?.can;
+  if (!can) return [];
+  /** @type {import("./elements.js").Action[]} */
+  const list = [];
+  if (can.rerunFailed) list.push({ label: "Re-run failed jobs", icon: "rotate-ccw", run: () => actOnRun(run, "rerunFailed", load) });
+  if (can.rerun) list.push({ label: "Re-run all jobs", icon: "refresh-cw", run: () => actOnRun(run, "rerun", load) });
+  if (can.cancel) list.push({ label: "Cancel run", icon: "ban", danger: true, run: () => actOnRun(run, "cancel", load) });
+  return list;
+}
+
+/**
  * "Open on GitHub" action for a workflow run, shared between the detail toolbar button and run context menus.
  * @param {any} r a run view
  * @returns {import("./elements.js").Action | null}
@@ -133,6 +207,9 @@ function runScheduleAction(r) {
  * @returns {import("./menu.js").ActionGroup[]}
  */
 export function runMenuGroups(r, repositoryActions) {
+  const actions = runActions(r);
+  const rerun = actions.filter((a) => !a.danger);
+  const cancel = actions.filter((a) => a.danger);
   const refWord = r.refType === "tag" ? "tag" : r.refType === "branch" ? "branch" : "branch or tag";
   /** @type {import("./menu.js").ActionGroup} */
   const primary = [
@@ -161,7 +238,7 @@ export function runMenuGroups(r, repositoryActions) {
       ? repositoryActions()
       : (r.repository ? [{ label: "Runs in this repository", icon: "activity", href: `/runs?${new URLSearchParams({ repository: r.repository })}` }] : [])),
   ];
-  return [primary, secondary];
+  return [rerun, primary, secondary, cancel];
 }
 
 /**

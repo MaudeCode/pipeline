@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, verify, type KeyObject } from "node:crypto";
 import { readWorkflow, WORKFLOWS } from "./github";
 import { RUN_TITLES } from "./projection";
-import { DELIVERIES_KEPT_MS, HOUR_MS, MINUTE_MS } from "./store";
+import { DAY_MS, DELIVERIES_KEPT_MS, HOUR_MS, MINUTE_MS } from "./store";
 
 export const blobSha = (content: string) => createHash("sha1").update(content).digest("hex");
 
@@ -50,10 +50,14 @@ export type FakeRun = {
   undeployed?: boolean;
   /** Which attempt this is; the first when left out. */
   attempt?: number;
+  /** When the current re-run attempt started, for autoCompleteMs without changing createdAt. */
+  attemptStartedAt?: number;
+  /** Last status update timestamp, when changed by a re-run or cancel. */
+  updatedAt?: number;
   /** Its jobs are still listed as running, as GitHub's job list can trail a run that finished. */
   jobsTrail?: boolean;
-  /** Individual GET results in order. A null slot uses the current run. */
-  reads?: (Extract<Fault, { kind: "status" }> | null)[];
+  /** Individual GET results in order. A null slot uses the current run; a snapshot simulates a stale read. */
+  reads?: (Extract<Fault, { kind: "status" }> | { kind: "snapshot"; status: string; conclusion: string | null; attempt: number } | null)[];
 };
 
 /** One delivery of the App's webhook, answered with `status`. */
@@ -153,6 +157,8 @@ export class FakeGitHub {
   readonly runs: FakeRun[] = [];
   /** Every dispatch request received, including ones answered with a fault. */
   readonly dispatchRequests: Array<{ repository: string; workflow: string; ref: string; inputs: Record<string, unknown> }> = [];
+  /** Every rerun/cancel request received, including ones answered with a fault. */
+  readonly runActionRequests: Array<{ repository: string; runId: number; action: "rerun" | "rerun-failed-jobs" | "cancel" }> = [];
   readonly tokenRequests: Array<{ installation: number; repositories?: string[]; permissions: Record<string, string> }> = [];
   /** Repositories per page of /installation/repositories, at most the requested per_page. */
   pageSize = 100;
@@ -221,7 +227,7 @@ export class FakeGitHub {
   get blobRequests(): string[] {
     return this.requests.flatMap((r) => r.match(/\/git\/blobs\/([0-9a-f]+)$/)?.slice(1) ?? []);
   }
-  readonly faults: { app: Fault[]; deliveries: Fault[]; dispatch: Fault[]; token: Fault[]; repositories: Fault[] } = { app: [], deliveries: [], dispatch: [], token: [], repositories: [] };
+  readonly faults: { app: Fault[]; deliveries: Fault[]; dispatch: Fault[]; runAction: Fault[]; token: Fault[]; repositories: Fault[] } = { app: [], deliveries: [], dispatch: [], runAction: [], token: [], repositories: [] };
   /** The webhook events the App is subscribed to. */
   appEvents = ["workflow_run", "workflow_job", "push", "create", "delete"];
   /** When someone turns the rest on in the App's settings. */
@@ -547,7 +553,7 @@ export class FakeGitHub {
 
   /** A run ends. A tag-last release run creates its tag as its last step, so only when it succeeds. */
   private finish(run: FakeRun, conclusion: string): void {
-    Object.assign(run, { status: "completed", conclusion });
+    Object.assign(run, { status: "completed", conclusion, ...(run.attemptStartedAt !== undefined && { updatedAt: this.now() }) });
     const { tag, sha } = run.inputs;
     if (conclusion !== "success" || typeof tag !== "string" || typeof sha !== "string" || this.runName(run) !== `${RUN_TITLES.release} ${tag}`) return;
     const tags = this.tagRefs.get(run.repository) ?? new Map();
@@ -592,7 +598,7 @@ export class FakeGitHub {
 
   private view(run: FakeRun) {
     if (this.autoCompleteMs !== undefined && run.status !== "completed") {
-      const age = this.now() - run.createdAt;
+      const age = this.now() - (run.attemptStartedAt ?? run.createdAt);
       if (age >= this.autoCompleteMs) this.finish(run, "success");
       else if (age >= 5_000) run.status = "in_progress";
     }
@@ -611,7 +617,7 @@ export class FakeGitHub {
       head_sha: run.sha ?? createHash("sha1").update(`${run.repository}#${run.id}`).digest("hex"),
       run_attempt: run.attempt ?? 1,
       created_at: new Date(run.createdAt).toISOString(),
-      updated_at: new Date(run.createdAt + (run.status === "completed" ? MINUTE_MS : 0)).toISOString(),
+      updated_at: new Date(run.updatedAt ?? (run.createdAt + (run.status === "completed" ? MINUTE_MS : 0))).toISOString(),
     };
   }
 
@@ -993,10 +999,49 @@ export class FakeGitHub {
       return new Response(null, { status: 302, headers: { Location: this.jobLogLocations.get(jobId) ?? `${this.url}/_logs/${jobId}` } });
     }
 
+    if ((m = rest.match(/^actions\/runs\/(\d+)\/(rerun|rerun-failed-jobs|cancel)$/)) && req.method === "POST") {
+      if (token.permissions.actions !== "write") return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+      const runId = Number(m[1]);
+      const action = m[2] as "rerun" | "rerun-failed-jobs" | "cancel";
+      this.runActionRequests.push({ repository, runId, action });
+      const fault = this.faults.runAction.shift();
+      if (fault?.kind === "status") return this.respond(fault);
+      if (fault?.kind === "hang") return this.hang();
+      const run = this.runs.find((r) => r.repository === repository && r.id === runId);
+      if (!run) return Response.json({ message: "Not Found" }, { status: 404 });
+      if (action === "cancel") {
+        if (run.status === "completed") return Response.json({ message: "Cannot cancel a workflow run that is completed." }, { status: 409 });
+        run.status = "completed";
+        run.conclusion = "cancelled";
+        run.updatedAt = this.now();
+        if (fault?.kind === "create-then-hang") return this.hang();
+        if (fault?.kind === "create-then-status") return Response.json({ message: "Server Error" }, { status: fault.status });
+        return Response.json({}, { status: 202 });
+      }
+      const wf = this.workflowOf(run);
+      if (wf && wf.state !== "active") return Response.json({ message: "Cannot re-run a disabled workflow." }, { status: 403 });
+      if (run.status !== "completed") return Response.json({ message: "This run is currently in progress and cannot be re-run." }, { status: 409 });
+      if (this.now() - run.createdAt > 30 * DAY_MS) return Response.json({ message: "This workflow run is over 30 days old and cannot be re-run." }, { status: 403 });
+      if (action === "rerun-failed-jobs" && !["failure", "timed_out", "cancelled"].includes(run.conclusion ?? "")) {
+        return Response.json({ message: "No failed jobs found to re-run." }, { status: 403 });
+      }
+      run.attempt = (run.attempt ?? 1) + 1;
+      run.status = "queued";
+      run.conclusion = null;
+      run.attemptStartedAt = this.now();
+      run.updatedAt = this.now();
+      if (fault?.kind === "create-then-hang") return this.hang();
+      if (fault?.kind === "create-then-status") return Response.json({ message: "Server Error" }, { status: fault.status });
+      return Response.json({}, { status: 201 });
+    }
+
     if ((m = rest.match(/^actions\/runs\/(\d+)$/)) && req.method === "GET") {
       const run = this.runs.find((r) => r.repository === repository && r.id === Number(m![1]));
       const fault = run?.reads?.shift();
-      if (fault) return this.respond(fault);
+      if (fault?.kind === "status") return this.respond(fault);
+      if (fault?.kind === "snapshot" && run) {
+        return Response.json({ ...this.view(run), status: fault.status, conclusion: fault.conclusion, run_attempt: fault.attempt });
+      }
       return run ? Response.json(this.view(run)) : Response.json({ message: "Not Found" }, { status: 404 });
     }
 

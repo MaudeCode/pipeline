@@ -7,7 +7,7 @@ import { readGroup, following, keepAnswer, newer, paintKept, recallAnswer, refre
 import { pageTitle, plural, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList } from "./ui/detail.js";
 import { $, actionButton, badge, bone, button, copyText, durationEl, el, externalLink, relativeEl, show, toneDot } from "./ui/elements.js";
-import { keyedList, runGitHubAction, runItem, runMenuGroups, skeletonItems, skeletonList, updateRows } from "./ui/list.js";
+import { keyedList, runActions, runGitHubAction, runItem, runMenuGroups, skeletonItems, skeletonList, updateRows } from "./ui/list.js";
 import { contextMenu } from "./ui/menu.js";
 import { notify } from "./ui/notify.js";
 import { splitPage } from "./ui/split.js";
@@ -148,7 +148,7 @@ function render() {
     updateRows(
       list,
       shown,
-      (r) => [!repository, r.workflow, r.workflowPath, r.title, r.repository, r.branch, r.refType, r.sha, r.htmlUrl, r.event, r.badge, r.active, r.createdAt, split.selected === String(r.id), params],
+      (r) => [!repository, r.workflow, r.workflowPath, r.title, r.repository, r.branch, r.refType, r.sha, r.htmlUrl, r.event, r.badge, r.active, r.can, r.attempt, r.createdAt, split.selected === String(r.id), params],
       (r) => {
         const { li, a } = runItem(r, !repository, () => runRepositoryActions(r));
         split.link(a, r.id);
@@ -385,10 +385,16 @@ function renderDetail() {
       return [detailShell.head, detailShell.jobsBlock, detailShell.factsBlock];
     });
     const shell = /** @type {NonNullable<typeof detailShell>} */ (detailShell);
-    show(shell.head, [run.id, run.workflow, run.badge, run.title, run.branch, run.htmlUrl], () => {
+    show(shell.head, [run.id, run.workflow, run.badge, run.title, run.branch, run.htmlUrl, run.can], () => {
+      const actions = runActions(run);
       const gh = runGitHubAction(run);
+      const buttons = [
+        ...actions.filter((a) => !a.danger),
+        ...(gh ? [gh] : []),
+        ...actions.filter((a) => a.danger),
+      ].map((a) => actionButton(a));
       return [
-        ...detailHead(run.workflow ?? `Run ${run.id}`, [badge(run.badge), [run.title, run.branch].filter(Boolean).join(" · ")], ...(gh ? [actionButton(gh)] : [])).children,
+        ...detailHead(run.workflow ?? `Run ${run.id}`, [badge(run.badge), [run.title, run.branch].filter(Boolean).join(" · ")], ...buttons).children,
       ];
     });
     const tallyText = jobs?.length ? tally(jobs) : "";

@@ -118,10 +118,10 @@ export async function checkDispatchMenu({ engine, origin, page, h, atRest }) {
   assert.equal(await menu.count(), 1, `${engine}: right-clicking a dispatch row on History opens the context menu`);
   assert.deepEqual(
     await menuLabels(),
-    ["Open run", "Open run on GitHub", "Open schedule", "Only this schedule"],
-    `${engine}: dispatch with run only offers run and schedule actions`,
+    ["Open run", "Open run on GitHub", "Re-run all jobs", "Open schedule", "Only this schedule"],
+    `${engine}: successful dispatch with run offers run, rerun, and schedule actions`,
   );
-  assert.equal(await menu.locator('[role="separator"]').count(), 1, `${engine}: run and schedule groups are separated`);
+  assert.equal(await menu.locator('[role="separator"]').count(), 2, `${engine}: run, rerun, and schedule groups are separated`);
 
   const openRunHref = await menu.getByRole("menuitem", { name: "Open run", exact: true }).getAttribute("href");
   assert(openRunHref && openRunHref.startsWith(`/runs?repository=${encodeURIComponent(nightly.repository)}&run=`), `${engine}: Open run points to the run in Pipeline (${openRunHref})`);
@@ -141,7 +141,7 @@ export async function checkDispatchMenu({ engine, origin, page, h, atRest }) {
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open in new tab", "Copy link", "Open run", "Open run on GitHub", "Open schedule", "Only this schedule"],
+    ["Open in new tab", "Copy link", "Open run", "Open run on GitHub", "Re-run all jobs", "Open schedule", "Only this schedule"],
     `${engine}: right-clicking schedule link prepends link actions`,
   );
   assert.equal(
@@ -157,7 +157,7 @@ export async function checkDispatchMenu({ engine, origin, page, h, atRest }) {
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open in new tab", "Copy link", "Open run", "Open run on GitHub", "Open schedule", "Only this schedule"],
+    ["Open in new tab", "Copy link", "Open run", "Open run on GitHub", "Re-run all jobs", "Open schedule", "Only this schedule"],
     `${engine}: right-clicking run badge link prepends link actions`,
   );
   assert.equal(
@@ -260,7 +260,7 @@ export async function checkDispatchMenu({ engine, origin, page, h, atRest }) {
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open run", "Open run on GitHub", "Open schedule", "Only this schedule", "Copy error"],
+    ["Open run", "Open run on GitHub", "Open schedule", "Only this schedule", "Copy error", "Cancel run"],
     `${engine}: reconciled row menu switches from review actions to run actions`,
   );
   await page.keyboard.press("Escape");
@@ -284,7 +284,7 @@ export async function checkDispatchMenu({ engine, origin, page, h, atRest }) {
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open run", "Open run on GitHub", "Open schedule", "Only this schedule", "Copy error"],
+    ["Open run", "Open run on GitHub", "Open schedule", "Only this schedule", "Copy error", "Cancel run"],
     `${engine}: manually linked row menu offers run actions instead of review actions`,
   );
   await page.keyboard.press("Escape");
@@ -391,7 +391,7 @@ export async function checkDispatchMenu({ engine, origin, page, h, atRest }) {
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open in new tab", "Copy link", "Open run", "Open run on GitHub"],
+    ["Open in new tab", "Copy link", "Open run", "Open run on GitHub", "Re-run all jobs"],
     `${engine}: compact dispatch run badge link opens link and run actions without schedule items`,
   );
   assert.equal(
@@ -407,7 +407,7 @@ export async function checkDispatchMenu({ engine, origin, page, h, atRest }) {
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open run", "Open run on GitHub"],
+    ["Open run", "Open run on GitHub", "Re-run all jobs"],
     `${engine}: compact dispatch non-link right-click omits Open in new tab and schedule items`,
   );
   await page.keyboard.press("Escape");

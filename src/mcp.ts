@@ -8,7 +8,7 @@ import { FLAG_ACTIONS, PATCH_AFTER_MAX_DAYS } from "./validation";
 type Args = Record<string, unknown>;
 
 const INSTRUCTIONS =
-  "Manages cron schedules that dispatch GitHub Actions workflows. To add a schedule: call list_repositories, then list_workflows and list_refs for the repository, then preview_cron to check the timing, then create_schedule. To follow workflow runs, including ones Pipeline did not start: list_runs, then get_run for its jobs and steps, and get_job_log for a finished job. To cut a release: get_release, then cut_release with a tag and the SHA of the commit to release (the head it returned, or in dispatch mode any commit since the latest release), then get_release again to follow its runs. A release puts its repository on the operator's Releases page; to set a repository up for releases before its first, or to give it an automatic patch release, call add_release_repository, and list_release_repositories shows the page's list. A repository with mode \"tag\" is released by creating the tag; one with mode \"dispatch\" by starting its release workflow, which creates the tag when it succeeds, and a failed attempt's version can be cut again. When get_release shows rebuild.available, call rebuild_release with the repository, rebuild.tag and head.sha to publish another TestFlight build without moving the tag. When get_release returns public, the repository can make a shipped version's TestFlight build public: call make_release_public with that version's tag, then get_release to follow the run. When get_release returns deployment, the repository deploys commits to staging and promotes them to production, apart from its releases: call deploy_staging, then promote_release once canPromote is true, and get_release to follow either. Feature flags decide which builds a feature ships in: dev, internal or public. list_flag_repositories and list_feature_flags show them, and decide_feature_flag moves one for the next build. A repository declares its flags in .github/feature-flags.json; once a change to that file is on the default branch, call preview_flag_import, then import_feature_flags with its sha. A refused call returns the API's JSON error, which names any permission this token lacks; the operator grants permissions.";
+  "Manages cron schedules that dispatch GitHub Actions workflows. To add a schedule: call list_repositories, then list_workflows and list_refs for the repository, then preview_cron to check the timing, then create_schedule. To follow workflow runs, including ones Pipeline did not start: list_runs, then get_run for its jobs, steps and what can be done with it, and get_job_log for a finished job; rerun_run re-runs a finished run on its original commit and cancel_run cancels one still going, after checking can in get_run. To cut a release: get_release, then cut_release with a tag and the SHA of the commit to release (the head it returned, or in dispatch mode any commit since the latest release), then get_release again to follow its runs. A release puts its repository on the operator's Releases page; to set a repository up for releases before its first, or to give it an automatic patch release, call add_release_repository, and list_release_repositories shows the page's list. A repository with mode \"tag\" is released by creating the tag; one with mode \"dispatch\" by starting its release workflow, which creates the tag when it succeeds, and a failed attempt's version can be cut again. When get_release shows rebuild.available, call rebuild_release with the repository, rebuild.tag and head.sha to publish another TestFlight build without moving the tag. When get_release returns public, the repository can make a shipped version's TestFlight build public: call make_release_public with that version's tag, then get_release to follow the run. When get_release returns deployment, the repository deploys commits to staging and promotes them to production, apart from its releases: call deploy_staging, then promote_release once canPromote is true, and get_release to follow either. Feature flags decide which builds a feature ships in: dev, internal or public. list_flag_repositories and list_feature_flags show them, and decide_feature_flag moves one for the next build. A repository declares its flags in .github/feature-flags.json; once a change to that file is on the default branch, call preview_flag_import, then import_feature_flags with its sha. A refused call returns the API's JSON error, which names any permission this token lacks; the operator grants permissions.";
 
 const ID = { type: "integer", minimum: 1 };
 const REPOSITORY = { type: "string", description: "owner/repo, as list_repositories returns it" };
@@ -123,7 +123,24 @@ const TOOLS: Record<string, Tool> = {
     },
     readOnly: true,
   },
-  get_run: { route: "GET /api/runs/:id", description: "One workflow run with its jobs and their steps. Needs the runs permission.", ...inRepository },
+  get_run: { route: "GET /api/runs/:id", description: "One workflow run with its jobs, their steps and what can be done with it (can). Needs the runs permission.", ...inRepository },
+  rerun_run: {
+    route: "POST /api/runs/:id/rerun",
+    description: "Re-run a finished workflow run (all jobs, or only failed jobs when failedOnly is true). Uses the run's original commit, not the newest one, so re-running an older deployment puts that commit back. Check can.rerun or can.rerunFailed in get_run first. On a 502 error, GitHub may have started the re-run; call get_run before trying again. Needs the manageRuns permission.",
+    properties: {
+      id: ID,
+      repository: REPOSITORY,
+      failedOnly: { type: "boolean", description: "Re-run only failed jobs when true; defaults to false (all jobs)" },
+    },
+    required: ["id", "repository"],
+  },
+  cancel_run: {
+    route: "POST /api/runs/:id/cancel",
+    description: "Cancel a queued, waiting or running workflow run. Steps that already ran are not undone. Check can.cancel in get_run first. On a 502 error, GitHub may have cancelled the run; call get_run before trying again. Needs the manageRuns permission.",
+    properties: { id: ID, repository: REPOSITORY },
+    required: ["id", "repository"],
+    destructive: true,
+  },
   preview_release_notes: {
     route: "GET /api/release-notes",
     description: "Preview internal, beta and Store notes for a frozen workflow run. Needs release or flagOwner.",

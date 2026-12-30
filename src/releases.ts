@@ -165,7 +165,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
         deployedCommit(repository, runs[environment], environment, seen),
         latestDeployment(repository, runs[environment], environment, seen),
       ]);
-      return environmentView(workflow, sha, latest, repository);
+      return environmentView(workflow, sha, latest, repository, now());
     };
     const [staging, production] = await Promise.all([side("staging", state.stagingWorkflow), side("production", state.promoteWorkflow)]);
     const aheadOfProduction = staging.deployedSha !== null && staging.deployedSha !== production.deployedSha;
@@ -229,7 +229,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
         publicTag,
         available: stableInfo!.commit !== state.head.sha && processed?.headSha !== state.head.sha &&
           !runs.some((r) => r.status !== "completed") && !promotions.some((r) => r.status !== "completed"),
-        run: builds[0] ? runView(builds[0], repository) : null,
+        run: builds[0] ? runView(builds[0], repository, undefined, now()) : null,
       },
       attempt,
       htmlUrl: state.htmlUrl,
@@ -242,7 +242,7 @@ export function createReleases({ store, source, github, log, now, answerFor, obs
       // run for the version the page shows.
       public: state.publicWorkflow ? {
         workflow: state.publicWorkflow,
-        runs: [publicTag ? promotionView(currentPromotions, publicTag, repository) : null].filter((p) => p !== null),
+        runs: [publicTag ? promotionView(currentPromotions, publicTag, repository, now()) : null].filter((p) => p !== null),
       } : null,
       // What staging and production run, when the repository has a workflow for either.
       deployment,

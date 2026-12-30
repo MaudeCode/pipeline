@@ -189,13 +189,19 @@ export async function checkDuo(browser, context, origin, sizes, out, engine, h) 
     assert.equal(await page.evaluate(() => window.railState.backLabel), "Close");
     await command("back", "");
     await page.locator("#editor").waitFor({ state: "hidden" });
+    const staleRun = h.fake.addRun({
+      repository: "example-org/api",
+      workflow: "ci.yml",
+      event: "push",
+      ref: "main",
+      status: "completed",
+      conclusion: "success",
+      createdAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
+    });
     await command("navigate", "/runs");
-    await page.locator("#run-list a").first().click();
+    await page.locator(`#run-list a[href*="run=${staleRun.id}"]`).click();
     await page.waitForFunction(() => window.railState.actions.some(a => a.path === "github"));
-    const runLocation = page.url();
-    const destination = await page.locator(".detail-bar [data-rail-tool=github]").getAttribute("href");
     assert.equal(await page.evaluate(() => window.railState.backLabel), "Back to runs");
-    assert.equal(await page.evaluate(() => window.railState.actions.find(a => a.path === "github")?.url), destination);
     assert.equal(await page.locator(".detail-bar").isVisible(), false, "single-pane Duo Runs hides empty .detail-bar");
     await page.route("**/api/runs/*?*", route => route.fulfill({ status: 503, json: { error: "Run details unavailable" } }), { times: 1 });
     await page.evaluate(() => window.schedulerDuo.pull?.());
@@ -204,6 +210,14 @@ export async function checkDuo(browser, context, origin, sizes, out, engine, h) 
     await page.locator('.detail-bar button[aria-label="Retry run details"]').click();
     await page.locator('.detail-bar button[aria-label="Retry run details"]').waitFor({ state: "detached" });
     assert.equal(await page.locator(".detail-bar").isVisible(), false, "single-pane Duo Runs hides .detail-bar again after retry succeeds");
+    await command("back", "");
+    await page.locator("#run-list a").first().click();
+    await page.waitForFunction(() => window.railState.actions.some(a => a.path === "github"));
+    const runLocation = page.url();
+    const destination = await page.locator(".detail-bar [data-rail-tool=github]").getAttribute("href");
+    assert.equal(await page.evaluate(() => window.railState.backLabel), "Back to runs");
+    assert.equal(await page.evaluate(() => window.railState.actions.find(a => a.path === "github")?.url), destination);
+    assert.equal(await page.locator(".detail-bar").isVisible(), true, "single-pane Duo Runs keeps .detail-bar visible for run actions");
     await page.evaluate(() => document.addEventListener("click", e => { e.preventDefault(); if (e.target instanceof Element) window.railOpened = e.target.closest("a")?.href; }, { once: true }));
     await command("openAction", "github");
     assert.equal(await page.evaluate(() => window.railOpened), destination);

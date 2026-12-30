@@ -237,6 +237,12 @@ const MIGRATIONS: (string | ((sql: SQL) => Promise<void>))[] = [
    CREATE INDEX IF NOT EXISTS occurrences_manual ON occurrences (schedule_id, scheduled_at DESC) WHERE kind = 'manual';
    CREATE INDEX IF NOT EXISTS sessions_expires ON sessions (expires_at);
    CREATE INDEX IF NOT EXISTS sign_ins_kind_expires ON sign_ins (kind, expires_at DESC);`,
+  // Track run attempts and re-run follow windows for linked dispatches and deployments.
+  `ALTER TABLE attempts ADD COLUMN workflow_followed_at BIGINT;
+   ALTER TABLE attempts ADD COLUMN workflow_attempt BIGINT;
+   ALTER TABLE attempts ADD COLUMN min_run_attempt BIGINT;
+   ALTER TABLE deployments ADD COLUMN min_attempt BIGINT;
+   ALTER TABLE starts ADD COLUMN run_attempt BIGINT;`,
 ];
 
 /** The number of migrations a database this release has opened has had. */

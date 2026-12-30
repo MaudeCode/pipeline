@@ -119,7 +119,7 @@ export function createAnswers({
   }
 
   async function readRuns(repository: string, checkedAt: string) {
-    const runs = (await fromGitHub("workflow runs", () => github.listRuns(repository, { limit: RUNS_LIMIT }))).map((r) => runView(r, repository));
+    const runs = (await fromGitHub("workflow runs", () => github.listRuns(repository, { limit: RUNS_LIMIT }))).map((r) => runView(r, repository, undefined, now()));
     return { repository, checkedAt, runs, active: runs.some((r) => r.active), settling: false };
   }
 

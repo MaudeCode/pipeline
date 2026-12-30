@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { seedDemo } from "../src/demo";
+import { DEPLOY_STAGING, PROMOTE_PRODUCTION } from "../src/fake-github";
 import { MINUTE, REPOS, deliver, harness, requestsDuring, type Harness } from "./harness";
 
 let h: Harness;
@@ -308,7 +309,6 @@ test("run views report refType only when the server knows whether head_branch is
   const cliRelease = (await h.call("GET", "/api/releases?repository=acme-labs/cli")).body;
   expect(cliRelease.attempt.run.refType).toBeNull();
 });
-
 test("run views expose workflowPath from GitHub's path without any @ref suffix", async () => {
   h = await harness();
   h.fake.setWorkflows(REPOS[0], [
@@ -333,4 +333,352 @@ test("run views expose workflowPath from GitHub's path without any @ref suffix",
 
   const single = (await h.call("GET", `/api/runs/${withRef.id}?repository=${REPOS[0]}`)).body.run as { workflowPath?: string | null };
   expect(single.workflowPath).toBe(".github/workflows/nightly.yml");
+});
+
+test("run views report can flags by status, conclusion, and 30-day window, and rerun/cancel routes act once", async () => {
+  h = await harness();
+  const DAY = 24 * 60 * MINUTE;
+  const failed = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "failure", createdAt: h.clock.t });
+  const timedOut = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "timed_out", createdAt: h.clock.t });
+  const cancelled = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "cancelled", createdAt: h.clock.t });
+  const succeeded = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.t });
+  const running = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "in_progress", conclusion: null, createdAt: h.clock.t });
+  const waiting = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "waiting", conclusion: null, createdAt: h.clock.t });
+  const stale = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "failure", createdAt: h.clock.t - 30 * DAY - 1 });
+
+  const canOf = async (id: number) => (await h.call("GET", `/api/runs/${id}?repository=${REPOS[0]}`)).body.run.can;
+  expect(await canOf(failed.id)).toEqual({ rerun: true, rerunFailed: true, cancel: false });
+  expect(await canOf(timedOut.id)).toEqual({ rerun: true, rerunFailed: true, cancel: false });
+  expect(await canOf(cancelled.id)).toEqual({ rerun: true, rerunFailed: true, cancel: false });
+  expect(await canOf(succeeded.id)).toEqual({ rerun: true, rerunFailed: false, cancel: false });
+  expect(await canOf(running.id)).toEqual({ rerun: false, rerunFailed: false, cancel: true });
+  expect(await canOf(waiting.id)).toEqual({ rerun: false, rerunFailed: false, cancel: true });
+  expect(await canOf(stale.id)).toEqual({ rerun: false, rerunFailed: false, cancel: false });
+
+  const originalSha = (await h.call("GET", `/api/runs/${failed.id}?repository=${REPOS[0]}`)).body.run.sha;
+  const rerunRes = await h.call("POST", `/api/runs/${failed.id}/rerun`, { repository: REPOS[0], failedOnly: true });
+  expect(rerunRes.status).toBe(202);
+  const afterRerun = (await h.call("GET", `/api/runs/${failed.id}?repository=${REPOS[0]}`)).body.run;
+  expect(afterRerun).toMatchObject({ status: "queued", conclusion: null, attempt: 2, sha: originalSha, can: { rerun: false, rerunFailed: false, cancel: true } });
+
+  const cancelRes = await h.call("POST", `/api/runs/${running.id}/cancel`, { repository: REPOS[0] });
+  expect(cancelRes.status).toBe(202);
+  const afterCancel = (await h.call("GET", `/api/runs/${running.id}?repository=${REPOS[0]}`)).body.run;
+  expect(afterCancel).toMatchObject({ status: "completed", conclusion: "cancelled", can: { rerun: true, rerunFailed: true, cancel: false } });
+});
+
+test("rerun and cancel use a single-repo actions:write token, send one request even on timeout, surface refusals, and log who acted", async () => {
+  h = await harness({ env: { DISPATCH_TIMEOUT_SECONDS: "5" } });
+  const repo = REPOS[0];
+  h.fake.setWorkflows(repo, [
+    { name: "CI", path: ".github/workflows/ci.yml", state: "active", content: "on: push\n" },
+    { name: "Disabled", path: ".github/workflows/disabled.yml", state: "disabled_manually", content: "on: push\n" },
+  ]);
+  const failed = h.fake.addRun({ repository: repo, workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "failure", createdAt: h.clock.t });
+  const disabledRun = h.fake.addRun({ repository: repo, workflow: "disabled.yml", event: "push", ref: "main", status: "completed", conclusion: "failure", createdAt: h.clock.t });
+  const running = h.fake.addRun({ repository: repo, workflow: "ci.yml", event: "push", ref: "main", status: "in_progress", conclusion: null, createdAt: h.clock.t });
+
+  // Populate saved runs snapshot so we can verify a refusal invalidates it.
+  expect((await h.call("GET", `/api/runs?repository=${repo}`)).status).toBe(200);
+
+  // Invalid failedOnly is rejected with 400 before contacting GitHub.
+  const bad = await h.call("POST", `/api/runs/${failed.id}/rerun`, { repository: repo, failedOnly: "yes" });
+  expect([bad.status, bad.body.fields?.failedOnly]).toEqual([400, "failedOnly must be a boolean"]);
+  expect(h.fake.runActionRequests).toEqual([]);
+
+  // Default failedOnly (omitted) calls /rerun with a repository-scoped actions:write token.
+  const rerunAll = await h.call("POST", `/api/runs/${failed.id}/rerun`, { repository: repo });
+  expect([rerunAll.status, rerunAll.body]).toEqual([202, { repository: repo, runId: failed.id, failedOnly: false }]);
+  expect(h.fake.runActionRequests).toEqual([{ repository: repo, runId: failed.id, action: "rerun" }]);
+  expect(h.fake.tokenRequests).toContainEqual({
+    installation: 1000,
+    repositories: ["api"],
+    permissions: { actions: "write" },
+  });
+  expect(h.logs.some((l) => l.includes("Workflow run re-run requested") && l.includes('"by":"operator"'))).toBe(true);
+
+  // Missing run returns 404.
+  expect((await h.call("POST", "/api/runs/424242/rerun", { repository: repo })).status).toBe(404);
+
+  // Disabled workflow refusal returns 409 with GitHub's own message and marks saved runs stale.
+  const disabledRefusal = await h.call("POST", `/api/runs/${disabledRun.id}/rerun`, { repository: repo });
+  expect(disabledRefusal.status).toBe(409);
+  expect(disabledRefusal.body.error).toContain("Cannot re-run a disabled workflow");
+
+  // Completing a run on GitHub behind a cached snapshot: cancel refusal returns 409 with GitHub's reason,
+  // and the next GET /api/runs reads fresh from GitHub instead of returning the stale in_progress list.
+  h.fake.completeRun(running.id, "success");
+  const finishedRefusal = await h.call("POST", `/api/runs/${running.id}/cancel`, { repository: repo });
+  expect(finishedRefusal.status).toBe(409);
+  expect(finishedRefusal.body.error).toContain("Cannot cancel a workflow run that is completed");
+  const refreshed = await h.call("GET", `/api/runs?repository=${repo}`);
+  expect(refreshed.body.runs.find((r: { id: number }) => r.id === running.id).status).toBe("completed");
+
+  // Timeout sends exactly one request and returns 502 telling the caller to call get_run before trying again.
+  const beforeTimeout = h.fake.runActionRequests.length;
+  h.fake.faults.runAction.push({ kind: "hang" });
+  const timedOutReq = h.call("POST", `/api/runs/${failed.id}/cancel`, { repository: repo });
+  await h.fake.waitForHang();
+  h.clock.advance(6_000);
+  const timedOutRes = await timedOutReq;
+  expect(timedOutRes.status).toBe(502);
+  expect(timedOutRes.body.error).toContain("get_run");
+  expect(h.fake.runActionRequests).toHaveLength(beforeTimeout + 1);
+
+  // 5xx from GitHub also returns 502 naming get_run with one request.
+  h.fake.faults.runAction.push({ kind: "create-then-status", status: 500 });
+  const serverErr = await h.call("POST", `/api/runs/${failed.id}/cancel`, { repository: repo });
+  expect(serverErr.status).toBe(502);
+  expect(serverErr.body.error).toContain("get_run");
+  expect(h.fake.runActionRequests).toHaveLength(beforeTimeout + 2);
+});
+
+test("manageRuns permission gates rerun and cancel, scopes to repositories, defaults off on legacy tokens, and logs the token name", async () => {
+  h = await harness();
+  const run0 = h.fake.addRun({ repository: REPOS[0], workflow: "release.yml", event: "workflow_dispatch", ref: "main", status: "completed", conclusion: "failure", createdAt: h.clock.t });
+  const run1 = h.fake.addRun({ repository: REPOS[1], workflow: "ci.yml", event: "push", ref: "main", status: "in_progress", conclusion: null, createdAt: h.clock.t });
+
+  const issue = async (name: string, permissions: object, repositories: string[] | null = [REPOS[0]]) =>
+    await h.issueToken({ name, permissions, repositories });
+  const reader = await issue("reader", { runs: true, release: true });
+  const manager = await issue("run-manager", { manageRuns: true });
+
+  // Simulate a token persisted before manageRuns existed (no manageRuns key in JSON).
+  const legacy = await issue("legacy-token", { runs: true });
+  await h.app.store.query("UPDATE api_tokens SET permissions = ? WHERE id = ?", [JSON.stringify({ read: "all", runs: true }), legacy.id]);
+
+  for (const caller of [reader, legacy]) {
+    for (const [path, body] of [
+      [`/api/runs/${run0.id}/rerun`, { repository: REPOS[0], failedOnly: true }],
+      [`/api/runs/${run0.id}/cancel`, { repository: REPOS[0] }],
+    ] as const) {
+      const denied = await h.call("POST", path, body, caller.headers);
+      expect([caller.id, path, denied.status, denied.body.error]).toEqual([caller.id, path, 403, "This token needs the manageRuns permission"]);
+    }
+  }
+
+  // Repository outside the token's list returns the same 404 as an uninstalled repository.
+  for (const outside of [REPOS[1], "unknown-org/missing"]) {
+    const res = await h.call("POST", `/api/runs/${run1.id}/cancel`, { repository: outside }, manager.headers);
+    expect([outside, res.status]).toEqual([outside, 404]);
+  }
+
+  // manageRuns covers release/deployment runs in its repositories even without release permission, and logs the token name.
+  expect((await h.call("POST", `/api/runs/${run0.id}/rerun`, { repository: REPOS[0], failedOnly: true }, manager.headers)).status).toBe(202);
+  expect(h.logs.some((l) => l.includes("Workflow run re-run requested") && l.includes('"by":"token run-manager"'))).toBe(true);
+  expect((await h.call("POST", `/api/runs/${run0.id}/cancel`, { repository: REPOS[0] }, manager.headers)).status).toBe(202);
+  expect(h.logs.some((l) => l.includes("Workflow run cancel requested") && l.includes('"by":"token run-manager"'))).toBe(true);
+});
+
+test("re-running a failed scheduled dispatch reopens History past 48 hours, ignores stale attempt reads, and notifies once on failure", async () => {
+  const posts: { body: any }[] = [];
+  h = await harness({
+    env: { COWTAIL_URL: "https://cowtail.example.com", COWTAIL_TOKEN: "cts_source-token-0123456789", PUBLIC_URL: "https://scheduler.example.com" },
+    fetch: (async (_url: string, init: RequestInit) => {
+      posts.push({ body: JSON.parse(init.body as string) });
+      return Response.json({ ok: true }, { status: 201 });
+    }) as typeof fetch,
+  });
+
+  const s = await h.createSchedule();
+  await h.call("POST", `/api/schedules/${s.id}/pause`);
+  const triggered = await h.call("POST", `/api/schedules/${s.id}/trigger`);
+  const occId = triggered.body.occurrence.id as number;
+  const occurrence = async () => (await h.history()).find((o: { id: number }) => o.id === occId)!;
+  const run = h.fake.runs[0]!;
+  h.fake.completeRun(run.id, "failure");
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "failure" });
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.body.dedupeKey).toMatch(/^pipeline:run_failed:\d+$/);
+
+  // Move 50 hours forward (past the 48-hour dispatch polling window, inside 30 days) with webhook off.
+  h.clock.advance(50 * 60 * MINUTE);
+  expect((await h.call("POST", `/api/runs/${run.id}/rerun`, { repository: REPOS[0], failedOnly: true })).status).toBe(202);
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "queued", conclusion: null });
+  expect((await occurrence()).latestAttempt.run.can).toEqual({ rerun: false, rerunFailed: false, cancel: true });
+
+  // A late read reporting the earlier attempt 1 (completed/failure) must not close History or send a duplicate alert.
+  run.reads = [{ kind: "snapshot", status: "completed", conclusion: "failure", attempt: 1 }];
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "queued", conclusion: null });
+  expect(posts).toHaveLength(1);
+
+  // Once GitHub reports attempt 2 succeeded, History updates to success even without a webhook.
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(run.id, "success");
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "success" });
+  expect(posts).toHaveLength(1);
+
+  // Re-running again and failing reports one new failure notice (and no duplicate on subsequent ticks).
+  h.clock.advance(2 * MINUTE);
+  expect((await h.call("POST", `/api/runs/${run.id}/rerun`, { repository: REPOS[0] })).status).toBe(202);
+  h.fake.completeRun(run.id, "failure");
+  await h.tick();
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "failure" });
+  expect(posts).toHaveLength(2);
+  expect(posts[1]!.body.dedupeKey).toMatch(/^pipeline:run_failed:\d+:3$/);
+});
+
+test("re-running a deployment Pipeline started re-follows it past 48 hours and reports a failed re-run once", async () => {
+  const posts: { body: any }[] = [];
+  h = await harness({
+    env: { COWTAIL_URL: "https://cowtail.example.com", COWTAIL_TOKEN: "cts_source-token-0123456789", PUBLIC_URL: "https://scheduler.example.com" },
+    fetch: (async (_url: string, init: RequestInit) => {
+      posts.push({ body: JSON.parse(init.body as string) });
+      return Response.json({ ok: true }, { status: 201 });
+    }) as typeof fetch,
+  });
+  h.fake.setWorkflows(REPOS[0], [
+    { name: "Nightly", path: ".github/workflows/nightly.yml", state: "active", content: "on: workflow_dispatch\n" },
+    DEPLOY_STAGING,
+    PROMOTE_PRODUCTION,
+  ]);
+  const deployed = (await h.call("POST", "/api/releases/staging", { repository: REPOS[0] })).body.deployment;
+  const deployRun = h.fake.runs.find((r) => r.id === deployed.run.id)!;
+  h.fake.completeRun(deployRun.id, "success");
+  await h.tick();
+  expect(posts).toHaveLength(0);
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).toBeNull();
+
+  // Re-run past the original 48-hour window; stale attempt-1 read does not close it, and attempt-2 failure reports once.
+  h.clock.advance(50 * 60 * MINUTE);
+  expect((await h.call("POST", `/api/runs/${deployRun.id}/rerun`, { repository: REPOS[0] })).status).toBe(202);
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).not.toBeNull();
+
+  deployRun.reads = [{ kind: "snapshot", status: "completed", conclusion: "success", attempt: 1 }];
+  await h.tick();
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).not.toBeNull();
+
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(deployRun.id, "failure");
+  await h.tick();
+  h.clock.advance(2 * MINUTE);
+  await h.tick();
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).toBeNull();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.body).toMatchObject({
+    kind: "failure",
+    title: `api: Deploy Staging ${deployed.sha.slice(0, 7)} failure`,
+    dedupeKey: `pipeline:deployment_failed:${deployRun.id}:2`,
+  });
+});
+
+test("uncertain 502 re-runs reconcile History and deployment tracking without falsely reopening when GitHub never started", async () => {
+  const posts: { body: any }[] = [];
+  h = await harness({
+    env: { COWTAIL_URL: "https://cowtail.example.com", COWTAIL_TOKEN: "cts_source-token-0123456789", PUBLIC_URL: "https://scheduler.example.com" },
+    fetch: (async (_url: string, init: RequestInit) => {
+      posts.push({ body: JSON.parse(init.body as string) });
+      return Response.json({ ok: true }, { status: 201 });
+    }) as typeof fetch,
+  });
+  h.fake.setWorkflows(REPOS[0], [
+    { name: "Nightly", path: ".github/workflows/nightly.yml", state: "active", content: "on: workflow_dispatch\n" },
+    DEPLOY_STAGING,
+    PROMOTE_PRODUCTION,
+  ]);
+
+  // 1. Linked dispatch: first 502 happened BEFORE GitHub started -> History stays failed; retry 202 tracks attempt 2.
+  const s = await h.createSchedule();
+  await h.call("POST", `/api/schedules/${s.id}/pause`);
+  const occId = (await h.call("POST", `/api/schedules/${s.id}/trigger`)).body.occurrence.id as number;
+  const occurrence = async () => (await h.history()).find((o: { id: number }) => o.id === occId)!;
+  const run = h.fake.runs[0]!;
+  h.fake.completeRun(run.id, "failure");
+  await h.tick();
+  expect(posts).toHaveLength(1);
+
+  h.fake.faults.runAction.push({ kind: "status", status: 500 });
+  expect((await h.call("POST", `/api/runs/${run.id}/rerun`, { repository: REPOS[0] })).status).toBe(502);
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "failure" });
+  expect((await h.call("GET", `/api/runs/${run.id}?repository=${REPOS[0]}`)).body.run.attempt).toBe(1);
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "failure" });
+  expect(posts).toHaveLength(1);
+
+  // Retry succeeds (attempt 2), then another 502 occurs AFTER GitHub started attempt 3 -> get_run reconciles and tracks it to failure.
+  expect((await h.call("POST", `/api/runs/${run.id}/rerun`, { repository: REPOS[0] })).status).toBe(202);
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(run.id, "success");
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "success" });
+
+  h.clock.advance(2 * MINUTE);
+  h.fake.faults.runAction.push({ kind: "create-then-status", status: 500 });
+  expect((await h.call("POST", `/api/runs/${run.id}/rerun`, { repository: REPOS[0] })).status).toBe(502);
+  // History stays completed/success until GitHub confirms attempt 3; calling get_run immediately restores queued tracking.
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "success" });
+  expect((await h.call("GET", `/api/runs/${run.id}?repository=${REPOS[0]}`)).body.run).toMatchObject({ status: "queued", attempt: 3 });
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "queued", conclusion: null });
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(run.id, "failure");
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "failure" });
+  expect(posts).toHaveLength(2);
+  expect(posts[1]!.body.dedupeKey).toMatch(/^pipeline:run_failed:\d+:3$/);
+
+  // 2. Deployment: 502 occurs AFTER GitHub started attempt 2 -> polling reconciles and notifies once on failure.
+  const deployed = (await h.call("POST", "/api/releases/staging", { repository: REPOS[0] })).body.deployment;
+  const deployRun = h.fake.runs.find((r) => r.id === deployed.run.id)!;
+  h.fake.completeRun(deployRun.id, "success");
+  await h.tick();
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).toBeNull();
+
+  h.fake.faults.runAction.push({ kind: "create-then-status", status: 500 });
+  expect((await h.call("POST", `/api/runs/${deployRun.id}/rerun`, { repository: REPOS[0] })).status).toBe(502);
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).not.toBeNull();
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(deployRun.id, "failure");
+  await h.tick();
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).toBeNull();
+  expect(posts).toHaveLength(3);
+  expect(posts[2]!.body.dedupeKey).toBe(`pipeline:deployment_failed:${deployRun.id}:2`);
+});
+
+test("recordDeploymentStatus checks persisted min_attempt so an in-flight attempt-1 poll cannot delete a re-followed deployment", async () => {
+  const posts: { body: any }[] = [];
+  h = await harness({
+    env: { COWTAIL_URL: "https://cowtail.example.com", COWTAIL_TOKEN: "cts_source-token-0123456789", PUBLIC_URL: "https://scheduler.example.com" },
+    fetch: (async (_url: string, init: RequestInit) => {
+      posts.push({ body: JSON.parse(init.body as string) });
+      return Response.json({ ok: true }, { status: 201 });
+    }) as typeof fetch,
+  });
+  h.fake.setWorkflows(REPOS[0], [
+    { name: "Nightly", path: ".github/workflows/nightly.yml", state: "active", content: "on: workflow_dispatch\n" },
+    DEPLOY_STAGING,
+    PROMOTE_PRODUCTION,
+  ]);
+  const deployed = (await h.call("POST", "/api/releases/staging", { repository: REPOS[0] })).body.deployment;
+  const deployRun = h.fake.runs.find((r) => r.id === deployed.run.id)!;
+
+  // Capture the deployment row snapshot before the re-run (minAttempt: null), as an in-flight poll holds it.
+  const staleSnapshot = (await h.app.store.openDeployment(REPOS[0], deployRun.id))!;
+  expect(staleSnapshot.minAttempt).toBeNull();
+
+  // While that poll is in flight, the run finishes and is re-run, updating the persisted row to min_attempt = 2.
+  h.fake.completeRun(deployRun.id, "failure");
+  expect((await h.call("POST", `/api/runs/${deployRun.id}/rerun`, { repository: REPOS[0] })).status).toBe(202);
+  expect((await h.app.store.openDeployment(REPOS[0], deployRun.id))?.minAttempt).toBe(2);
+
+  // The stale in-flight poll returns attempt 1 completed/failure using the old snapshot: must not delete the row or notify.
+  await h.app.store.recordDeploymentStatus(
+    staleSnapshot,
+    { id: deployRun.id, status: "completed", conclusion: "failure", htmlUrl: deployed.run.htmlUrl, attempt: 1 },
+    h.clock.t,
+  );
+  expect((await h.app.store.openDeployment(REPOS[0], deployRun.id))?.minAttempt).toBe(2);
+  expect(posts).toHaveLength(0);
+
+  // Once attempt 2 finishes with failure, the deployment closes and notifies once for attempt 2.
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(deployRun.id, "failure");
+  await h.tick();
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).toBeNull();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.body.dedupeKey).toBe(`pipeline:deployment_failed:${deployRun.id}:2`);
 });

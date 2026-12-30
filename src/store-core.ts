@@ -13,11 +13,11 @@ export type StoreOutcome = OutcomeSubject &
     | { type: "dispatch_failed"; attemptId: number; occurrenceId: number; state: "rejected" | "not_sent"; error: string | null }
     | { type: "needs_review"; attemptId: number }
     | { type: "missed"; /** The newest missed occurrence. */ occurrenceId: number; count: number }
-    | { type: "run_failed"; attemptId: number; conclusion: string | null; htmlUrl: string | null }
+    | { type: "run_failed"; attemptId: number; conclusion: string | null; htmlUrl: string | null; attempt?: number }
   );
 
 /** A deployment run ended without success. */
-type DeploymentOutcome = { type: "deployment_failed"; repository: string; workflow: string; title: string; runId: number; conclusion: string | null; htmlUrl: string };
+type DeploymentOutcome = { type: "deployment_failed"; repository: string; workflow: string; title: string; runId: number; conclusion: string | null; htmlUrl: string; attempt?: number };
 export type Outcome = StoreOutcome | DeploymentOutcome;
 
 /**
