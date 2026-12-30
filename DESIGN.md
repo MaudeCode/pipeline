@@ -9,6 +9,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Piece | Call | Module |
 |---|---|---|
 | Find an element by ID, create an element, icon, button or checkbox | `$`, `el`, `svgIcon`, `button`, `checkbox` | `ui/elements.js` |
+| Shared action drawn as an icon button or link on the page | `actionButton` | `ui/elements.js` |
 | Count beside a heading, hidden when zero | `showCount` | `ui/elements.js` |
 | Settings tabs over each settings page, ending in the version and sign-out where the navigation is a tab bar | `subnav` (from `settings: true` in `PAGES`) | `src/pages.ts` |
 | The sidebar open or folded to a rail, and its toggle | `SIDE_TOGGLE` in `src/pages.ts`, state in `public/reveal.js` | both |
@@ -20,7 +21,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Keep relative times and running durations current on the page | `tick` | `ui/elements.js` |
 | How old the answer on screen is ("Checking…", "Checked 4 minutes ago"), and the warning on a row that could not be read again | `showChecked`, `staleMark` | `ui/checked.js` |
 | A small icon in a row that says something about it, in the accent or a tone | `markEl` | `ui/elements.js` |
-| Read-only field with a copy button and optional mask/reveal toggle; copy a field's value to the clipboard | `copyField`, `copyValue` | `ui/elements.js` |
+| Read-only field with a copy button and optional mask/reveal toggle; copy a field's value or arbitrary text to the clipboard | `copyField`, `copyValue`, `copyText` | `ui/elements.js` |
 | Stable list membership and per-row updates | `keyedList`, `updateRows` | `ui/list.js` |
 | Placeholder bar while loading | `bone` | `ui/elements.js` |
 | Grouped options of a select | `choiceOptions` | `ui/elements.js` |
@@ -37,7 +38,8 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Searchable dropdown | `Combobox` | `ui/combobox.js` |
 | A list's filters: the button, its panel of fields, the chips, the URL | `listFilters` | `ui/filters.js` |
 | A panel opened below its button or above it near the bottom edge | `attachPopover`, `markFilter` | `ui/popover.js` |
-| Repositories as filter choices, cached and fresh installed repositories with `/api/meta` metadata, the organization and repository selects that pick one, a checkbox picker for several, a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositorySelects`, `repositoryPicker`, `repositoryLink` | `ui/repositories.js` |
+| Shared right-click and keyboard context menu | `contextMenu` | `ui/menu.js` |
+| Repositories as filter choices, cached and fresh installed repositories with `/api/meta` metadata, the organization and repository selects that pick one, a checkbox picker for several, repository menu actions and a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositorySelects`, `repositoryPicker`, `repositoryActions`, `repositoryLink` | `ui/repositories.js` |
 | Feature and verified inclusion links | `flagLink`, `releaseLink` | `ui/flags.js` |
 | Build notes previews, pending launches and editor | `readEdition`, `renderEdition` | `ui/edition.js` |
 | Schedule editor modal: organization/repository selects, workflow/ref/time zone pickers, repeat builder, cron preview and save | `scheduleEditor` | `ui/schedule-editor.js` |
@@ -62,7 +64,7 @@ The server owns the document: `public/layout.html` is the one shell, `public/pag
 - **What matters is first.** A detail pane leads with what it was opened for: a run with its jobs, a schedule with its next run and its recent dispatches. Settings and identifiers come after, as properties.
 - **Actions stay in reach.** The bar at the top of a pane holds its actions and stays while the pane scrolls.
 - **One accent.** Indigo is for primary actions, links and focus. The current page and the chosen row are a grey fill, not the accent. Status uses the five tones and nothing else.
-- **Buttons are icons.** Every action is an icon button with a tooltip and an accessible name: the accent "+" that adds to a list (in an empty state too), the filter, run now, edit, delete, show log, "Open on GitHub". Words go in a button only when they are information the icon cannot carry: the version a release button will cut ("Cut v1.4.1"), and a dialog's Cancel and submit.
+- **Buttons are icons.** Every action on the page is an icon button with a tooltip and an accessible name: the accent "+" that adds to a list (in an empty state too), the filter, run now, edit, delete, show log, "Open on GitHub". Words go in a button only when they are information the icon cannot carry: the version a release button will cut ("Cut v1.4.1"), and a dialog's Cancel and submit. Context menus are the exception: every menu item shows an icon followed by words.
 - **Nothing decorative.** No eyebrow labels, no subtitles that repeat the heading, no empty-state prose beyond the fact and the action.
 - **System fonts.** The CSP is `default-src 'self'`, so nothing is loaded from elsewhere. Inter is used where the device has it.
 - **Never blank, never jumping.** What is known paints first: the server embeds what it has, which it reads again whenever GitHub reports a change, the browser keeps its last answer, and fresh data replaces it in place. What is not known yet is a skeleton in the shape of the content. Nothing that appears later moves what is already on screen.
@@ -219,6 +221,9 @@ Selects use a drawn chevron, so they look the same in every browser. `.combobox`
 
 ### Repository scope
 Radios for "All installed repositories (n)" or "Selected (n)", with the counts live. Selected opens the `.repository-list` (`repositoryPicker`): a filter box, then one group per organization with a sibling tri-state checkbox beside its `details` disclosure (owner and tally in the summary, a checkbox per repository inside).
+
+### Context menu
+One shared `.context-menu` popover (`contextMenu` in `ui/menu.js`, `role=menu` and `menuitem`) served by a single document `contextmenu` listener and a `WeakMap` of targets, so rebuilt rows need no cleanup and a live refresh behind an open menu leaves it open and in place. It opens at the pointer (or at the focused element on the Menu key or Shift+F10), kept 8 px inside the window and scrolling when taller than the window. Each line holds an icon followed by words, groups split by a hairline, dangerous actions red and last, with no submenus. The item under the pointer or keyboard focus takes the list grey fill (`--bg-hover`), and opening has no motion under `prefers-reduced-motion`. When opened on a link, the menu starts with Open in new tab and Copy link. The browser's own menu still opens on text fields, selected text, Shift+right-click, and anywhere without actions. Arrows, Home, End and first letters move, Enter runs, Escape and Tab close it and return focus to the same element even when a refresh rebuilt it meanwhile. Only one menu opens at a time; an outside click closes it without doing anything else, and scrolling, going Back or opening a dialog close it. Failed actions report through `notify()`, and a running action stays disabled until it settles.
 
 ### Dialog
 Built by `dialogChrome` from a `<dialog data-title data-submit>` that holds only its content: `.dialog-head` (title, close icon), `.dialog-body` (scrolls), `.actions` (Cancel, then the primary action, right aligned). Width 680 px, `--radius-lg`, `--shadow-modal`. On a phone (640 px wide and under) it is a sheet: as wide as the screen, on the bottom edge, its two actions sharing the width. It rises into place and falls away. A tap outside closes it, as Cancel does, unless something has been typed into it since it opened. Opened, focus goes to the field marked `autofocus`, or to the title when there is none, never to Close.
