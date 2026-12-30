@@ -1,5 +1,5 @@
 // @ts-check
-// One shared right-click and keyboard context menu across the site.
+// One shared right-click, long-press and keyboard context menu across the site.
 import { copyText, el, externalLink, safeUrl, svgIcon } from "./elements.js";
 import { notify } from "./notify.js";
 
@@ -14,14 +14,31 @@ const menus = new WeakMap();
 const inFlight = new Set();
 
 const EDGE = 8;
+const SHEET_WIDTH = 640;
+const LONG_PRESS_MS = 500;
+const MOVE_LIMIT = 10;
+const SWALLOW_CLICK_MS = 500;
+const SUPPRESS_CONTEXT_MENU_MS = 1000;
 const NON_TEXT_INPUTS = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"]);
 
 /** @type {HTMLDivElement | null} */
 let menu = null;
 let listenersInstalled = false;
 let suppressContextMenu = false;
+let suppressTouchContextMenu = false;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let touchContextMenuTimer = null;
 let swallowClick = false;
+/** @type {ReturnType<typeof setTimeout> | null} */
+let swallowClickTimer = null;
+let swallowTouchEnd = false;
 let openedByKeyboard = false;
+/** Active touch pointer IDs, so a second finger cancels a pending long press. @type {Set<number>} */
+const activeTouchPointers = new Set();
+/** @type {{ pointerId: number, target: EventTarget | null, owner: Element, provider: ActionGroups, x: number, y: number, timer: ReturnType<typeof setTimeout> } | null} */
+let pendingPress = null;
+/** Pointer ID of the touch press that opened the current menu, whose lift must not activate anything. @type {number | null} */
+let longPressPointerId = null;
 /** macOS WebKit auto-selects the word under the pointer between pointerdown and contextmenu; sample selection before that happens. */
 let rightClickTracked = false;
 let rightClickHadSelection = false;
@@ -55,6 +72,16 @@ function isEditable(target) {
   if (field instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(field.type);
   if (field instanceof HTMLTextAreaElement) return true;
   return field instanceof HTMLElement && field.isContentEditable;
+}
+
+/** Whether `target` is a log block whose native long-press selection must be preserved on touch. @param {EventTarget | null} target */
+function isLog(target) {
+  return target instanceof Element && Boolean(target.closest("pre, .log"));
+}
+
+/** Whether `target` is a split-pane resize handle that owns touch dragging. @param {EventTarget | null} target */
+function isGrip(target) {
+  return target instanceof Element && Boolean(target.closest(".grip, [role='separator']"));
 }
 
 /** Whether `target` sits inside a non-empty text selection where the browser's own menu must open. @param {EventTarget | null} target */
@@ -266,9 +293,15 @@ function buildItem(owner, action) {
 function ensureMenu() {
   if (!menu) {
     menu = el("div", undefined, "context-menu");
+    menu.id = "context-menu";
     menu.popover = "manual";
     menu.setAttribute("role", "menu");
     menu.tabIndex = -1;
+    menu.addEventListener("toggle", (event) => {
+      if (/** @type {ToggleEvent} */ (event).newState === "closed" && !isOpen() && (openAnchor || dialogObserver)) {
+        closeMenu({ restoreFocus: false });
+      }
+    });
     menu.addEventListener("pointermove", (event) => {
       if (event.pointerType !== "mouse" || !menu) return;
       const item = event.target instanceof Element ? event.target.closest('[role="menuitem"]') : null;
@@ -288,12 +321,39 @@ function ensureMenu() {
   return menu;
 }
 
-/** Place the open menu at `openAnchor`, keeping all edges at least 8 px inside the window and scrolling if taller. */
+/** Height reserved at the bottom edge by the browser's bottom tab bar, or 0 when absent or in the Duo app. */
+function bottomInset() {
+  if (document.documentElement.dataset.duo) return 0;
+  const side = document.querySelector(".side");
+  if (!(side instanceof HTMLElement)) return 0;
+  const rect = side.getBoundingClientRect();
+  if (rect.height > 0 && rect.width > rect.height && rect.top >= window.innerHeight - rect.height - 2) {
+    return Math.max(0, Math.round(window.innerHeight - rect.top));
+  }
+  return 0;
+}
+
+/** Place the open menu as a bottom sheet under 640 px wide, or anchored inside the viewport when wider. */
 function positionMenu() {
   if (!menu || !openAnchor || !menu.matches(":popover-open")) return;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const maxH = Math.max(0, vh - 2 * EDGE);
+  const insetBottom = bottomInset();
+  const sheet = vw <= SHEET_WIDTH;
+  menu.classList.toggle("sheet", sheet);
+  if (sheet) {
+    const topGap = vh <= 480 ? EDGE : 24;
+    const maxH = Math.max(0, vh - insetBottom - topGap);
+    menu.style.removeProperty("left");
+    menu.style.removeProperty("top");
+    menu.style.removeProperty("transform-origin");
+    menu.style.setProperty("--menu-bottom", `${insetBottom}px`);
+    menu.style.setProperty("--menu-max", `${Math.floor(maxH)}px`);
+    return;
+  }
+  menu.style.removeProperty("--menu-bottom");
+  const usableBottom = vh - insetBottom;
+  const maxH = Math.max(0, usableBottom - 2 * EDGE);
   menu.style.setProperty("--menu-max", `${Math.floor(maxH)}px`);
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
@@ -305,13 +365,13 @@ function positionMenu() {
   if (openAnchor.anchor) {
     const r = openAnchor.anchor;
     left = r.left + width <= vw - EDGE ? r.left : vw - EDGE - width;
-    if (r.bottom + 4 + height <= vh - EDGE) {
+    if (r.bottom + 4 + height <= usableBottom - EDGE) {
       top = r.bottom + 4;
     } else if (r.top - 4 - height >= EDGE) {
       top = r.top - 4 - height;
       flippedY = true;
     } else {
-      top = Math.max(EDGE, vh - EDGE - height);
+      top = Math.max(EDGE, usableBottom - EDGE - height);
     }
   } else {
     const { x, y } = openAnchor;
@@ -321,18 +381,18 @@ function positionMenu() {
       left = x - width;
       flippedX = true;
     }
-    if (y + height <= vh - EDGE) {
+    if (y + height <= usableBottom - EDGE) {
       top = y;
     } else if (y - height >= EDGE) {
       top = y - height;
       flippedY = true;
     } else {
-      top = Math.max(EDGE, Math.min(y, vh - EDGE - height));
+      top = Math.max(EDGE, Math.min(y, usableBottom - EDGE - height));
     }
   }
 
   left = Math.max(EDGE, Math.min(left, vw - width - EDGE));
-  top = Math.max(EDGE, Math.min(top, vh - height - EDGE));
+  top = Math.max(EDGE, Math.min(top, usableBottom - height - EDGE));
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
   menu.style.transformOrigin = `${flippedX ? "right" : "left"} ${flippedY ? "bottom" : "top"}`;
@@ -343,11 +403,82 @@ function isOpen() {
   return Boolean(menu && menu.matches(":popover-open"));
 }
 
-/** @param {Event} event */
-function onOutsidePointerDown(event) {
+/** Whether `event` landed inside the open menu box (excluding its backdrop). @param {Event} event */
+function isInsideMenu(event) {
+  if (!menu) return false;
+  const target = event.target instanceof Node ? event.target : null;
+  if (!target || !menu.contains(target)) return false;
+  if (target === menu && "clientX" in event && "clientY" in event) {
+    const ptr = /** @type {PointerEvent | MouseEvent} */ (event);
+    if (Number.isFinite(ptr.clientX) && Number.isFinite(ptr.clientY)) {
+      const r = menu.getBoundingClientRect();
+      return ptr.clientX >= r.left && ptr.clientX <= r.right && ptr.clientY >= r.top && ptr.clientY <= r.bottom;
+    }
+  }
+  return true;
+}
+
+function clearSwallowClick() {
   swallowClick = false;
-  const mouse = /** @type {PointerEvent} */ (event);
-  const secondary = mouse.button === 2 || (mouse.button === 0 && mouse.ctrlKey);
+  if (swallowClickTimer !== null) {
+    clearTimeout(swallowClickTimer);
+    swallowClickTimer = null;
+  }
+}
+
+function armSwallowClick() {
+  clearSwallowClick();
+  swallowClick = true;
+  swallowClickTimer = setTimeout(() => {
+    swallowClick = false;
+    swallowClickTimer = null;
+  }, SWALLOW_CLICK_MS);
+}
+
+function clearSuppressTouchContextMenu() {
+  suppressTouchContextMenu = false;
+  if (touchContextMenuTimer !== null) {
+    clearTimeout(touchContextMenuTimer);
+    touchContextMenuTimer = null;
+  }
+}
+
+function armSuppressTouchContextMenu() {
+  clearSuppressTouchContextMenu();
+  suppressTouchContextMenu = true;
+  touchContextMenuTimer = setTimeout(() => {
+    suppressTouchContextMenu = false;
+    touchContextMenuTimer = null;
+  }, SUPPRESS_CONTEXT_MENU_MS);
+}
+
+function cancelPendingPress() {
+  if (!pendingPress) return;
+  clearTimeout(pendingPress.timer);
+  pendingPress.owner.removeAttribute("data-long-pressing");
+  pendingPress = null;
+  window.removeEventListener("scroll", onPendingPressScroll, { capture: true });
+}
+
+function onPendingPressScroll() {
+  cancelPendingPress();
+}
+
+function hasTouchPressActive() {
+  return activeTouchPointers.size > 0 || pendingPress !== null || longPressPointerId !== null;
+}
+
+/** @param {PointerEvent} event */
+function onPointerDown(event) {
+  clearSwallowClick();
+  swallowTouchEnd = false;
+  clearSuppressTouchContextMenu();
+  const isTouch = event.pointerType === "touch";
+  if (isTouch) {
+    activeTouchPointers.add(event.pointerId);
+    if (activeTouchPointers.size > 1) cancelPendingPress();
+  }
+  const secondary = !isTouch && (event.button === 2 || (event.button === 0 && event.ctrlKey));
   if (secondary) {
     rightClickTracked = true;
     rightClickHadSelection = hasSelectedText(event.target);
@@ -355,38 +486,102 @@ function onOutsidePointerDown(event) {
   }
   rightClickTracked = false;
   rightClickHadSelection = false;
-  if (!isOpen() || !menu) return;
-  const target = event.target instanceof Node ? event.target : null;
-  if (target && menu.contains(target)) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  swallowClick = true;
-  closeMenu({ restoreFocus: false });
+  if (isOpen() && menu) {
+    if (isInsideMenu(event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    armSwallowClick();
+    if (isTouch) swallowTouchEnd = true;
+    closeMenu({ restoreFocus: false });
+    return;
+  }
+  if (!isTouch || activeTouchPointers.size !== 1) return;
+  if (isEditable(event.target) || isLog(event.target) || isGrip(event.target) || hasSelectedText(event.target)) return;
+  const match = findOwner(event.target);
+  if (!match) return;
+  cancelPendingPress();
+  const { pointerId, clientX: x, clientY: y, target } = event;
+  match.owner.setAttribute("data-long-pressing", "");
+  window.addEventListener("scroll", onPendingPressScroll, { capture: true, passive: true });
+  pendingPress = {
+    pointerId,
+    target,
+    owner: match.owner,
+    provider: match.provider,
+    x,
+    y,
+    timer: setTimeout(() => {
+      const press = pendingPress;
+      cancelPendingPress();
+      if (!press || activeTouchPointers.size !== 1 || !activeTouchPointers.has(press.pointerId)) return;
+      if (!press.owner.isConnected || hasSelectedText(press.target)) return;
+      if (openMenu(press.owner, press.provider, press.target, { x: press.x, y: press.y }, false)) {
+        window.getSelection?.()?.removeAllRanges();
+        longPressPointerId = press.pointerId;
+        swallowTouchEnd = true;
+        armSwallowClick();
+        armSuppressTouchContextMenu();
+      }
+    }, LONG_PRESS_MS),
+  };
+}
+
+/** @param {PointerEvent} event */
+function onPointerMove(event) {
+  if (!pendingPress || event.pointerType !== "touch" || event.pointerId !== pendingPress.pointerId) return;
+  if (Math.hypot(event.clientX - pendingPress.x, event.clientY - pendingPress.y) > MOVE_LIMIT) {
+    cancelPendingPress();
+  }
 }
 
 /** @param {Event} event */
 function onOutsideMouseOrPointerUp(event) {
+  if (event.type === "pointerup" || event.type === "pointercancel") {
+    const ptr = /** @type {PointerEvent} */ (event);
+    if (ptr.pointerType === "touch") {
+      activeTouchPointers.delete(ptr.pointerId);
+      if (pendingPress && pendingPress.pointerId === ptr.pointerId) cancelPendingPress();
+      if (longPressPointerId !== null && ptr.pointerId === longPressPointerId) {
+        longPressPointerId = null;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+    }
+  }
   if (!swallowClick) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  if (event.type === "pointerup" || event.type === "mouseup") {
-    requestAnimationFrame(() => {
-      swallowClick = false;
-    });
+}
+
+/** @param {TouchEvent} event */
+function onTouchStart(event) {
+  if (event.touches.length > 1) cancelPendingPress();
+}
+
+/** @param {TouchEvent} event */
+function onTouchEnd(event) {
+  if (swallowTouchEnd || longPressPointerId !== null) {
+    if (event.type === "touchend" && event.cancelable) event.preventDefault();
+    if (event.touches.length === 0) swallowTouchEnd = false;
+  }
+  if (event.touches.length === 0) {
+    cancelPendingPress();
+    activeTouchPointers.clear();
+    longPressPointerId = null;
   }
 }
 
 /** @param {Event} event */
 function onOutsideClick(event) {
   if (swallowClick) {
-    swallowClick = false;
+    clearSwallowClick();
     event.preventDefault();
     event.stopImmediatePropagation();
     return;
   }
   if (!isOpen() || !menu) return;
-  const target = event.target instanceof Node ? event.target : null;
-  if (target && menu.contains(target)) return;
+  if (isInsideMenu(event)) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   closeMenu({ restoreFocus: false });
@@ -410,6 +605,9 @@ function onScroll(event) {
 }
 
 function onHistoryOrLeave() {
+  cancelPendingPress();
+  activeTouchPointers.clear();
+  longPressPointerId = null;
   if (isOpen()) closeMenu({ restoreFocus: false });
 }
 
@@ -452,6 +650,8 @@ function closeMenu({ restoreFocus: shouldRestore = false } = {}) {
   openedByKeyboard = false;
   openScrollPositions = new Map();
   detachOpenWatchers();
+  menu?.classList.remove("sheet");
+  menu?.style.removeProperty("--menu-bottom");
   if (menu?.matches(":popover-open")) menu.hidePopover();
   if (shouldRestore) restoreFocus(saved);
 }
@@ -465,6 +665,7 @@ function closeMenu({ restoreFocus: shouldRestore = false } = {}) {
  * @param {boolean} keyboard
  */
 function openMenu(owner, provider, originTarget, anchor, keyboard) {
+  cancelPendingPress();
   const linkHref = findLink(originTarget, owner);
   const groups = normalizeGroups(provider(), linkHref);
   if (!groups.length) {
@@ -502,6 +703,9 @@ function openMenu(owner, provider, originTarget, anchor, keyboard) {
   openScrollPositions = new Map();
   for (let cur = owner.parentElement; cur; cur = cur.parentElement) {
     openScrollPositions.set(cur, { top: cur.scrollTop, left: cur.scrollLeft });
+  }
+  for (const pane of document.querySelectorAll("main, .list-pane, .detail-pane")) {
+    if (!openScrollPositions.has(pane)) openScrollPositions.set(pane, { top: pane.scrollTop, left: pane.scrollLeft });
   }
 
   node.showPopover();
@@ -630,14 +834,22 @@ function onKeyDown(event) {
 function onContextMenu(event) {
   const tracked = rightClickTracked;
   const selected = tracked ? rightClickHadSelection : hasSelectedText(event.target);
+  const fromTouch = /** @type {MouseEvent & { pointerType?: string }} */ (event).pointerType === "touch" || hasTouchPressActive();
+  const press = pendingPress;
+  cancelPendingPress();
   rightClickTracked = false;
   rightClickHadSelection = false;
+  if (suppressTouchContextMenu && (fromTouch || !tracked)) {
+    clearSuppressTouchContextMenu();
+    event.preventDefault();
+    return;
+  }
   if (suppressContextMenu) {
     suppressContextMenu = false;
     event.preventDefault();
     return;
   }
-  if (event.shiftKey || isEditable(event.target) || selected) {
+  if (event.shiftKey || isEditable(event.target) || selected || (fromTouch && (isLog(event.target) || isGrip(event.target)))) {
     closeMenu({ restoreFocus: false });
     return;
   }
@@ -647,19 +859,27 @@ function onContextMenu(event) {
     return;
   }
   // Clear Safari/WebKit's accidental word selection created between pointerdown and contextmenu.
-  if (tracked && !selected && hasSelectedText(event.target)) {
+  if ((tracked || fromTouch) && !selected && hasSelectedText(event.target)) {
     window.getSelection()?.removeAllRanges();
   }
   const hasCoords = Number.isFinite(event.clientX) && Number.isFinite(event.clientY);
-  const keyboardLike = !hasCoords || (event.button === 0 && event.clientX === 0 && event.clientY === 0);
+  const zeroCoords = event.button === 0 && event.clientX === 0 && event.clientY === 0;
+  const keyboardLike = !fromTouch && (!hasCoords || zeroCoords);
   const anchor = keyboardLike && event.target instanceof Element
     ? (() => {
         const rect = event.target.getBoundingClientRect();
         return { x: rect.left, y: rect.bottom, anchor: rect };
       })()
-    : { x: hasCoords ? event.clientX : EDGE, y: hasCoords ? event.clientY : EDGE };
+    : fromTouch && (!hasCoords || zeroCoords) && press
+      ? { x: press.x, y: press.y }
+      : { x: hasCoords ? event.clientX : EDGE, y: hasCoords ? event.clientY : EDGE };
   if (openMenu(match.owner, match.provider, event.target, anchor, keyboardLike)) {
     event.preventDefault();
+    if (fromTouch) {
+      if (press) longPressPointerId = press.pointerId;
+      swallowTouchEnd = true;
+      armSwallowClick();
+    }
   }
 }
 
@@ -668,15 +888,24 @@ function installListeners() {
   listenersInstalled = true;
   document.addEventListener("contextmenu", onContextMenu);
   document.addEventListener("keydown", onKeyDown, true);
-  window.addEventListener("pointerdown", onOutsidePointerDown, true);
+  window.addEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
   window.addEventListener("mousedown", onOutsideMouseOrPointerUp, true);
   window.addEventListener("pointerup", onOutsideMouseOrPointerUp, true);
+  window.addEventListener("pointercancel", onOutsideMouseOrPointerUp, true);
   window.addEventListener("mouseup", onOutsideMouseOrPointerUp, true);
+  window.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
+  window.addEventListener("touchend", onTouchEnd, { capture: true, passive: false });
+  window.addEventListener("touchcancel", onTouchEnd, { capture: true, passive: false });
   window.addEventListener("click", onOutsideClick, true);
+  window.addEventListener("blur", cancelPendingPress);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) cancelPendingPress();
+  });
 }
 
 /**
- * Attach a shared right-click and keyboard context menu to `node`.
+ * Attach a shared right-click, long-press and keyboard context menu to `node`.
  * `actions` is called when the menu opens and returns groups of actions.
  * @template {Element} T
  * @param {T} node @param {ActionGroups} actions
@@ -684,6 +913,7 @@ function installListeners() {
  */
 export function contextMenu(node, actions) {
   menus.set(node, actions);
+  node.setAttribute("data-context-menu", "");
   installListeners();
   return node;
 }
@@ -697,8 +927,10 @@ export function transferContextMenu(from, to) {
   const provider = menus.get(from);
   if (provider) {
     menus.set(to, provider);
+    to.setAttribute("data-context-menu", "");
     installListeners();
   } else {
     menus.delete(to);
+    to.removeAttribute("data-context-menu");
   }
 }

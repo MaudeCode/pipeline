@@ -28,6 +28,7 @@ export function factList() {
     dd.append(...value);
     d.append(el("dt", term), dd);
     facts.append(d);
+    return d;
   };
   return { facts, fact };
 }

@@ -283,7 +283,10 @@ main.split { display: grid; grid-template-columns: var(--list) minmax(0, 1fr); g
 /* A panel opened under its button (`attachPopover`), such as a list's filters. */
 .popover-panel { max-height: var(--pop-max, calc(100dvh - 16px)); overflow-y: auto; position: fixed; inset: auto; margin: 0; width: min(300px, calc(100vw - 16px)); padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-raised); color: var(--fg); box-shadow: var(--shadow-pop); }
 .popover-panel .field:first-child { margin-top: 0; }
-/* Shared right-click and keyboard context menu (`contextMenu` in `ui/menu.js`). */
+/* Shared right-click, long-press and keyboard context menu (`contextMenu` in `ui/menu.js`). */
+[data-context-menu] { -webkit-touch-callout: none; }
+[data-context-menu][data-long-pressing] { -webkit-user-select: none; user-select: none; }
+[data-context-menu] :is(input, textarea, [contenteditable], pre, .log) { -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }
 .context-menu { position: fixed; inset: auto; margin: 0; min-width: 180px; max-width: min(280px, calc(100vw - 16px)); max-height: var(--menu-max, calc(100dvh - 16px)); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-1); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg-raised); color: var(--fg); box-shadow: var(--shadow-pop); }
 .context-menu:focus { outline: none; }
 .context-menu [role="menuitem"] { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; min-height: max(var(--row), var(--control)); padding: 0 var(--space-2); border: 0; border-radius: var(--radius); background: transparent; color: var(--fg); font: inherit; font-size: var(--text-md); font-weight: 400; line-height: 1.3; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; transition: none; }
@@ -692,9 +695,16 @@ body.login-page { display: block; overflow-y: auto; }
   /* The notification clears the bar. */
   :is(#status, #live-status) { bottom: calc(70px + var(--space-3)); }
 }
-/* A phone: a dialog is a sheet that rises from the bottom edge, as wide as the screen. */
+/* A phone: dialogs and context menus are sheets that rise from the bottom edge, as wide as the screen. */
 @media (max-width: 640px) {
   dialog, dialog.confirm { --dialog-gap: 24px; width: 100%; max-width: 100%; max-height: calc(100dvh - var(--dialog-gap)); margin: auto 0 0; border-width: 1px 0 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+  .context-menu { left: 0; right: 0; top: auto; bottom: var(--menu-bottom, 0px); width: 100%; max-width: 100%; padding: var(--space-2); border-width: 1px 0 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; box-shadow: var(--shadow-modal); }
+  .context-menu::backdrop { inset: 0 0 var(--menu-bottom, 0px) 0; background: rgb(0 0 0 / 0.4); }
+  .context-menu [role="menuitem"] { min-height: 44px; padding: 0 var(--space-3); }
+  @media (prefers-reduced-motion: no-preference) {
+    .context-menu:popover-open { transition: opacity 160ms, translate 160ms; @starting-style { opacity: 0; scale: 1; translate: 0 12px; } }
+    .context-menu:popover-open::backdrop { transition: opacity 160ms; @starting-style { opacity: 0; } }
+  }
   .dialog-body { padding-bottom: var(--space-5); }
   .actions { padding-bottom: var(--space-4); }
   .actions button { flex: 1; }

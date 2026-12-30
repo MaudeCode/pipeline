@@ -189,6 +189,42 @@ export async function checkDuo(browser, context, origin, sizes, out, engine, h) 
     assert.equal(await page.evaluate(() => window.railState.backLabel), "Close");
     await command("back", "");
     await page.locator("#editor").waitFor({ state: "hidden" });
+    // Context menu counts as an active panel in Duo on both displays: Back closes it, rail tools step aside, and pull-to-refresh does not start.
+    for (const [width, height] of /** @type {[number, number][]} */ ([[382, 580], [951, 585]])) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(([w, h]) => window.innerWidth === w && window.innerHeight === h, [width, height]);
+      if (width >= 701) await page.locator("#detail h2").first().waitFor();
+      await row.waitFor();
+      const beforeUrl = page.url();
+      await row.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: Math.round(rect.left + 24),
+          clientY: Math.round(rect.top + rect.height / 2),
+        }));
+      });
+      const openMenu = page.locator('[role="menu"]:popover-open');
+      await openMenu.waitFor();
+      await page.waitForFunction(() => window.railState?.modal === true && window.railState?.back === true && window.railState?.backLabel === "Close" && window.railState?.actions.length === 0);
+      assert.equal(await drag(".list-pane"), false, `${engine} Duo ${width}px: pull-to-refresh must not start while context menu is open`);
+      if (width === 382) {
+        await page.waitForFunction(() => document.getAnimations().every(a => a.effect?.getComputedTiming().iterations === Infinity));
+        const sheet = await openMenu.boundingBox();
+        assert(sheet && Math.round(sheet.x) === 0 && Math.round(sheet.width) === 382 && Math.abs(sheet.y + sheet.height - height) <= 1,
+          `${engine} Duo 382px: sheet rests on bottom edge without browser tab bar offset (${JSON.stringify(sheet)})`);
+      }
+      await command("back", "");
+      await openMenu.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => window.railState?.modal === false && window.railState?.actions.length > 0);
+      assert.equal(page.url(), beforeUrl, `${engine} Duo ${width}px: Back closes the context menu and does nothing else`);
+    }
+    await page.setViewportSize({ width: 382, height: 580 });
+    await page.waitForFunction(() => window.innerWidth === 382 && window.railState?.back === true);
+    await command("back", "");
+    await page.waitForFunction(() => !new URL(location.href).searchParams.has("schedule") && window.railState?.back === false);
     const staleRun = h.fake.addRun({
       repository: "example-org/api",
       workflow: "ci.yml",

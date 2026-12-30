@@ -22,6 +22,7 @@ import { checkSchedulePrefill } from "../test/schedule-prefill.mjs";
 import { checkSettingsMenu } from "../test/settings-menu.mjs";
 import { checkSlowGithub } from "../test/slow-github.mjs";
 import { checkStateRaces } from "../test/state-races.mjs";
+import { checkTouchMenu } from "../test/touch-menu.mjs";
 import { checkViewportMatrix } from "../test/viewport-matrix.mjs";
 import { checkWebhooksWorking } from "../test/webhooks-working.mjs";
 import { checkDuo } from "./check-duo.mjs";
@@ -125,6 +126,7 @@ for (const size of sizes) {
 cases.set("oidc", checkOidcFlows);
 cases.set("dialogs", checkDialogPopover);
 cases.set("context-menu", checkContextMenu);
+cases.set("touch-menu", checkTouchMenu);
 cases.set("dispatch-menu", checkDispatchMenu);
 cases.set("schedule-menu", checkScheduleMenu);
 cases.set("schedule-prefill", checkSchedulePrefill);
