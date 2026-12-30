@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { installPausedClock, required } from "./browser-helpers.mjs";
+import { readsFinished, trackReads } from "./browser-reads.mjs";
 
 /**
  * Verify right-clicking workflow runs and jobs (`runItem`, Runs detail head, and Jobs block):
@@ -17,6 +18,7 @@ import { installPausedClock, required } from "./browser-helpers.mjs";
  */
 export async function checkRunJobMenu({ engine, origin, browser, context, page, h }) {
   await page.setViewportSize({ width: 1440, height: 900 });
+  await trackReads(page);
 
   /** Stub clipboard writes so both Chromium and WebKit deterministically record copied text. @param {import("playwright-core").Page} target */
   const installClipboardCapture = (target = page) =>
@@ -40,6 +42,7 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   // --- 1. Runs page across all repositories ---
   await page.goto(origin + "/runs");
   await page.locator("#run-list a.run-row").first().waitFor();
+  await readsFinished(page);
   await installClipboardCapture();
 
   // 1a. Push tag run on Runs (example-org/api Release v1.4.0): server cannot tell it is a tag -> "Copy branch or tag".
@@ -89,6 +92,7 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   // 1c. Run detail head on Runs (all repositories): opens menu with no link actions on the title, and actions work.
   await prRow.click();
   await page.locator("#detail .detail-title h2", { hasText: "CI" }).waitFor();
+  await readsFinished(page);
   await page.locator("#detail .detail-title h2").click({ button: "right" });
   await menu.waitFor();
   assert.deepEqual(
@@ -109,12 +113,14 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   await menu.waitFor({ state: "hidden" });
   await narrowed;
   await page.locator(".filter-chips .chip", { hasText: "Repository" }).waitFor();
+  await readsFinished(page);
   assert.equal(new URL(page.url()).searchParams.get("repository"), "example-org/api", `${engine}: Only this repository updates URL`);
   assert.equal(await page.locator("#run-list a.run-row").filter({ hasText: "acme-labs/site" }).count(), 0, `${engine}: narrowed list hides other repositories`);
 
   await page.reload();
   await page.locator("#run-list a.run-row").first().waitFor();
   await page.locator(".filter-chips .chip", { hasText: "Repository" }).waitFor();
+  await readsFinished(page);
   assert.equal(new URL(page.url()).searchParams.get("repository"), "example-org/api", `${engine}: repository filter survives reload`);
 
   await page.locator("#run-list a.run-row").first().click({ button: "right" });
@@ -141,6 +147,7 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   const lintJob = page.locator("#detail .job", { hasText: "lint" });
   await buildJob.waitFor();
   await lintJob.waitFor();
+  await readsFinished(page);
   await installClipboardCapture();
 
   // Failed build job opens by itself; passing lint job starts folded.
@@ -223,6 +230,7 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   await page.goto(`${origin}/runs?repository=example-org/web&run=${runningRelease.id}`);
   const runningBuild = page.locator("#detail .job", { hasText: "build" });
   await runningBuild.waitFor();
+  await readsFinished(page);
   await runningBuild.locator("summary").click({ button: "right" });
   await menu.waitFor();
   assert.deepEqual(
@@ -244,6 +252,7 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   try {
     await page.goto(`${origin}/runs?repository=example-org/web&run=${runningRelease.id}`);
     await runningBuild.waitFor();
+    await readsFinished(page);
     const noLinkPrevented = await runningBuild.locator("summary").evaluate((node) => {
       const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 400, clientY: 200, button: 2 });
       return !node.dispatchEvent(ev);
@@ -263,6 +272,7 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   await page.goto(origin + "/releases?repository=example-org/api");
   const releaseRunRow = page.locator("#d-runs a.run-row").first();
   await releaseRunRow.waitFor();
+  await readsFinished(page);
   await installClipboardCapture();
   await releaseRunRow.click({ button: "right" });
   await menu.waitFor();
@@ -281,11 +291,14 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
     page.waitForURL((url) => url.pathname === "/runs" && url.searchParams.get("repository") === "example-org/api"),
     menu.getByRole("menuitem", { name: "Runs in this repository", exact: true }).click(),
   ]);
+  await page.locator("#run-list a.run-row").first().waitFor();
+  await readsFinished(page);
 
   // Deployment run on Releases (example-org/web): offers Copy branch and Runs in this repository.
   await page.goto(origin + "/releases?repository=example-org/web");
   const deployRunRow = page.locator("#d-deployment a.run-row").first();
   await deployRunRow.waitFor();
+  await readsFinished(page);
   await installClipboardCapture();
   await deployRunRow.click({ button: "right" });
   await menu.waitFor();
@@ -304,12 +317,14 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   let addedRun = null;
   try {
     await installPausedClock(pollPage, Date.now(), 5_000);
+    await trackReads(pollPage);
     await pollPage.route("**/api/events*", () => {});
     await pollPage.goto(origin + "/runs?repository=example-org/web");
     const targetFake = required(h.fake.runs.find((r) => r.repository === "example-org/web" && r.workflow === "ci.yml"));
     const targetView = (await h.call("GET", `/api/runs/${targetFake.id}?repository=example-org/web`)).body.run;
     const targetRow = pollPage.locator(`#run-list a.run-row[href*="run=${targetFake.id}"]`);
     await targetRow.waitFor();
+    await readsFinished(pollPage);
     await installClipboardCapture(pollPage);
 
     // Open the menu for targetFake while the page is actively polling every 10s (web has an in_progress release run).
@@ -332,6 +347,7 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
     await pollPage.clock.fastForward(10_000);
     await refreshed;
     await pollPage.locator(`#run-list a.run-row[href*="run=${addedRun.id}"]`).waitFor();
+    await readsFinished(pollPage);
 
     // The menu stayed open across the refresh and still acts on the run it was opened for.
     assert.equal(await pollMenu.count(), 1, `${engine}: open run menu stays open across 10-second refresh`);
