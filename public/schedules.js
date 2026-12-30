@@ -7,7 +7,8 @@ import { updateRows, pickItem, skeletonItems } from "./ui/list.js";
 import { api, readGroup, refresh, start } from "./lib/api.js";
 import { describeCron, formatZoned, pageTitle, sameName, when } from "./lib/format.js";
 import { block, detailHead, factList, hero } from "./ui/detail.js";
-import { $, badge, button, el, relativeEl, show, showCount, untilEl } from "./ui/elements.js";
+import { $, actionButton, badge, copyText, el, relativeEl, show, showCount, untilEl } from "./ui/elements.js";
+import { contextMenu } from "./ui/menu.js";
 import { notify } from "./ui/notify.js";
 import { scheduleEditor } from "./ui/schedule-editor.js";
 import { dispatchItem } from "./ui/timeline.js";
@@ -53,31 +54,109 @@ let detailFullRead = null;
  * @type {Promise<void[]> | undefined} */
 let detailReady;
 
-/** @param {any} s */
+/** Find the latest schedule object by ID. @param {number} id */
+const scheduleById = (id) => schedules.find((s) => s.id === id);
+
+/** Return the latest schedule for `id`, or throw a clear deletion error. @param {number} id @param {string} name */
+function liveSchedule(id, name) {
+  const current = scheduleById(id);
+  if (!current) throw new Error(`${name} was deleted`);
+  return current;
+}
+
+/** Run a schedule API call, turning a 404 from a concurrent deletion into a clear message and refreshing the list.
+ * @template T
+ * @param {string} name @param {() => Promise<T>} call */
+async function withSchedule(name, call) {
+  try {
+    return await call();
+  } catch (err) {
+    if (/** @type {any} */ (err)?.status === 404) {
+      await refresh();
+      throw new Error(`${name} was deleted`);
+    }
+    throw err;
+  }
+}
+
+/** Primary actions for a schedule, shared between the detail bar (`actionButton`) and `contextMenu`.
+ * @param {any} s
+ * @returns {[import("./ui/elements.js").Action, import("./ui/elements.js").Action, import("./ui/elements.js").Action, import("./ui/elements.js").Action]} */
 function scheduleActions(s) {
+  const { id, name } = s;
+  const wantEnabled = !s.enabled;
   return [
-    button("Run now", "zap", async () => {
-      const { occurrence } = await api("POST", `/api/schedules/${s.id}/trigger`);
-      notify(`${s.name}: ${occurrence.summary.label}`, occurrence.summary.tone === "error");
-      await refresh();
-    }, "quiet"),
-    button(s.enabled ? "Pause" : "Resume", s.enabled ? "pause" : "play", async () => {
-      await api("POST", `/api/schedules/${s.id}/${s.enabled ? "pause" : "resume"}`);
-      await refresh();
-    }, "quiet"),
-    button("Edit", "pencil", async () => editor.open(s), "quiet"),
-    button(
-      "Delete",
-      "trash-2",
-      async () => {
-        if (!(await confirmAction({ title: `Delete ${s.name}?`, body: "The schedule and its dispatch history are removed. Runs it started stay on GitHub.", action: "Delete", danger: true }))) return;
-        await api("DELETE", `/api/schedules/${s.id}`);
-        notify(`Deleted ${s.name}`);
-        split.choose(null);
+    {
+      label: "Run now",
+      icon: "zap",
+      run: async () => {
+        const current = liveSchedule(id, name);
+        const { occurrence } = await withSchedule(current.name, () => api("POST", `/api/schedules/${id}/trigger`));
+        notify(`${current.name}: ${occurrence.summary.label}`, occurrence.summary.tone === "error");
         await refresh();
       },
-      "quiet danger",
-    ),
+    },
+    {
+      label: s.enabled ? "Pause" : "Resume",
+      icon: s.enabled ? "pause" : "play",
+      run: async () => {
+        const current = liveSchedule(id, name);
+        if (current.enabled === wantEnabled) {
+          notify(`${current.name} is already ${wantEnabled ? "active" : "paused"}`);
+          return;
+        }
+        await withSchedule(current.name, () => api("POST", `/api/schedules/${id}/${wantEnabled ? "resume" : "pause"}`));
+        await refresh();
+      },
+    },
+    {
+      label: "Edit",
+      icon: "pencil",
+      run: async () => {
+        editor.open(liveSchedule(id, name));
+      },
+    },
+    {
+      label: "Delete",
+      icon: "trash-2",
+      danger: true,
+      run: async () => {
+        const current = liveSchedule(id, name);
+        if (!(await confirmAction({ title: `Delete ${current.name}?`, body: "The schedule and its dispatch history are removed. Runs it started stay on GitHub.", action: "Delete", danger: true }))) return;
+        const confirmed = liveSchedule(id, current.name);
+        await withSchedule(confirmed.name, () => api("DELETE", `/api/schedules/${id}`));
+        notify(`Deleted ${confirmed.name}`);
+        if (split.selected === String(id)) split.choose(null);
+        await refresh();
+      },
+    },
+  ];
+}
+
+/** Context menu groups for schedule `id`, read from its live state when the menu opens.
+ * @param {number} id @returns {import("./ui/menu.js").ActionGroup[]} */
+function scheduleMenu(id) {
+  const s = scheduleById(id);
+  if (!s) return [];
+  const [run, toggle, edit, remove] = scheduleActions(s);
+  return [
+    [run, toggle, { ...edit, label: "Edit…" }],
+    [
+      { label: "History of this schedule", icon: "history", href: `/history?schedule=${s.id}` },
+      { label: "Runs in this repository", icon: "activity", href: `/runs?${new URLSearchParams({ repository: s.repository })}` },
+    ],
+    [
+      {
+        label: "Copy cron expression",
+        icon: "copy",
+        run: async () => {
+          const current = liveSchedule(id, s.name);
+          if (!(await copyText(current.cron))) throw new Error("Could not copy cron expression");
+          notify(`Copied ${current.cron}`);
+        },
+      },
+    ],
+    [{ ...remove, label: "Delete…" }],
   ];
 }
 
@@ -115,6 +194,7 @@ function renderList() {
       title: [last ? `Last dispatch: ${last.summary.label}` : s.state.label, s.enabled && s.nextRunAt ? `Next run ${when(s.nextRunAt)}` : ""].filter(Boolean).join(" · "),
     });
     split.link(a, s.id);
+    contextMenu(a, () => scheduleMenu(s.id));
     return li;
   });
 }
@@ -141,7 +221,8 @@ function renderDetail() {
 
 /** @param {any} s @param {import("./lib/api.js").FullRead | null} [initialRead] */
 function buildDetail(s, initialRead = null) {
-  const head = detailHead(s.name, `${s.repository} · ${s.workflow} @ ${s.ref}`, ...scheduleActions(s));
+  const head = detailHead(s.name, `${s.repository} · ${s.workflow} @ ${s.ref}`, ...scheduleActions(s).map((action) => actionButton(action)));
+  contextMenu(head, () => scheduleMenu(s.id));
   const heroEl = el("div", undefined, "hero");
   heroEl.append(
     ...(s.enabled && s.nextRunAt
