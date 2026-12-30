@@ -664,8 +664,8 @@ export class Store {
     return this.schedules.recordDeploymentStatus(d, run, now);
   }
 
-  refollowDeployment(repository: string, runId: number, now: number): Promise<boolean> {
-    return this.schedules.refollowDeployment(repository, runId, now);
+  refollowDeployment(repository: string, runId: number, now: number, opts?: { uncertain?: boolean }): Promise<boolean> {
+    return this.schedules.refollowDeployment(repository, runId, now, opts);
   }
 
   pruneDeployments(before: number, maxLookups: number): Promise<void> {
@@ -678,6 +678,14 @@ export class Store {
 
   reopenRun(repository: string, runId: number, now: number): Promise<boolean> {
     return this.schedules.reopenRun(repository, runId, now);
+  }
+
+  noteUncertainRerun(repository: string, runId: number, now: number): Promise<boolean> {
+    return this.schedules.noteUncertainRerun(repository, runId, now);
+  }
+
+  reconcileRerun(repository: string, run: { id: number; status: string; conclusion: string | null; htmlUrl: string; attempt: number }, now: number): Promise<boolean> {
+    return this.schedules.reconcileRerun(repository, run, now);
   }
 
   runsToPoll(now: number, minIntervalMs: number, maxAgeMs: number, limit: number): Promise<AttemptRow[]> {

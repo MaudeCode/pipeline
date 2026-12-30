@@ -1,14 +1,8 @@
 // @ts-check
 // Pick lists: the rows of a list pane, and their placeholders.
-<<<<<<< HEAD
-import { newScheduleHref, runHref } from "../lib/format.js";
-||||||| parent of 74c3121 (feat: re-run and cancel workflow runs from the UI, API and MCP (PIPE-113))
-import { runHref } from "../lib/format.js";
-=======
 import { api, refresh } from "../lib/api.js";
-import { runHref } from "../lib/format.js";
+import { newScheduleHref, runHref } from "../lib/format.js";
 import { confirmAction } from "./confirm.js";
->>>>>>> 74c3121 (feat: re-run and cancel workflow runs from the UI, API and MCP (PIPE-113))
 import { agoEl, bone, copyText, durationEl, el, markEl, show, toneDot } from "./elements.js";
 import { contextMenu, transferContextMenu } from "./menu.js";
 import { notify } from "./notify.js";

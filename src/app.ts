@@ -1200,6 +1200,10 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
           });
           throw new HttpError(409, { error: result.message });
         }
+        if (action === "rerun") {
+          await store.noteUncertainRerun(repository, runId, now());
+          await store.refollowDeployment(repository, runId, now(), { uncertain: true });
+        }
         log.warn(action === "cancel" ? "Cancelling workflow run failed" : "Re-running workflow run failed", {
           repository, runId, ...(action === "rerun" && { failedOnly }), by: who(principal), status: result.status, error: result.message,
         });
@@ -1238,6 +1242,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const repository = await repositoryFor(principal, "runs", url);
       const runId = id(rawId);
       const [run, jobs] = await fromGitHub("the run", () => Promise.all([github.getRun(repository, runId), github.listJobs(repository, runId)]), "Run not found");
+      if (await store.reconcileRerun(repository, run, now())) await events.publish();
       return json({ repository, run: runView(run, repository, undefined, now()), jobs: jobs.map(jobView) });
     }
     if (resource === "jobs" && parts.length === 3 && action === "log") {

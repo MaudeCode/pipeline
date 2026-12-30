@@ -532,7 +532,11 @@ test("re-running a deployment Pipeline started re-follows it past 48 hours and r
       return Response.json({ ok: true }, { status: 201 });
     }) as typeof fetch,
   });
-  h.fake.setWorkflows(REPOS[0], [DEPLOY_STAGING, PROMOTE_PRODUCTION]);
+  h.fake.setWorkflows(REPOS[0], [
+    { name: "Nightly", path: ".github/workflows/nightly.yml", state: "active", content: "on: workflow_dispatch\n" },
+    DEPLOY_STAGING,
+    PROMOTE_PRODUCTION,
+  ]);
   const deployed = (await h.call("POST", "/api/releases/staging", { repository: REPOS[0] })).body.deployment;
   const deployRun = h.fake.runs.find((r) => r.id === deployed.run.id)!;
   h.fake.completeRun(deployRun.id, "success");
@@ -561,4 +565,120 @@ test("re-running a deployment Pipeline started re-follows it past 48 hours and r
     title: `api: Deploy Staging ${deployed.sha.slice(0, 7)} failure`,
     dedupeKey: `pipeline:deployment_failed:${deployRun.id}:2`,
   });
+});
+
+test("uncertain 502 re-runs reconcile History and deployment tracking without falsely reopening when GitHub never started", async () => {
+  const posts: { body: any }[] = [];
+  h = await harness({
+    env: { COWTAIL_URL: "https://cowtail.example.com", COWTAIL_TOKEN: "cts_source-token-0123456789", PUBLIC_URL: "https://scheduler.example.com" },
+    fetch: (async (_url: string, init: RequestInit) => {
+      posts.push({ body: JSON.parse(init.body as string) });
+      return Response.json({ ok: true }, { status: 201 });
+    }) as typeof fetch,
+  });
+  h.fake.setWorkflows(REPOS[0], [
+    { name: "Nightly", path: ".github/workflows/nightly.yml", state: "active", content: "on: workflow_dispatch\n" },
+    DEPLOY_STAGING,
+    PROMOTE_PRODUCTION,
+  ]);
+
+  // 1. Linked dispatch: first 502 happened BEFORE GitHub started -> History stays failed; retry 202 tracks attempt 2.
+  const s = await h.createSchedule();
+  await h.call("POST", `/api/schedules/${s.id}/pause`);
+  const occId = (await h.call("POST", `/api/schedules/${s.id}/trigger`)).body.occurrence.id as number;
+  const occurrence = async () => (await h.history()).find((o: { id: number }) => o.id === occId)!;
+  const run = h.fake.runs[0]!;
+  h.fake.completeRun(run.id, "failure");
+  await h.tick();
+  expect(posts).toHaveLength(1);
+
+  h.fake.faults.runAction.push({ kind: "status", status: 500 });
+  expect((await h.call("POST", `/api/runs/${run.id}/rerun`, { repository: REPOS[0] })).status).toBe(502);
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "failure" });
+  expect((await h.call("GET", `/api/runs/${run.id}?repository=${REPOS[0]}`)).body.run.attempt).toBe(1);
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "failure" });
+  expect(posts).toHaveLength(1);
+
+  // Retry succeeds (attempt 2), then another 502 occurs AFTER GitHub started attempt 3 -> get_run reconciles and tracks it to failure.
+  expect((await h.call("POST", `/api/runs/${run.id}/rerun`, { repository: REPOS[0] })).status).toBe(202);
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(run.id, "success");
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "success" });
+
+  h.clock.advance(2 * MINUTE);
+  h.fake.faults.runAction.push({ kind: "create-then-status", status: 500 });
+  expect((await h.call("POST", `/api/runs/${run.id}/rerun`, { repository: REPOS[0] })).status).toBe(502);
+  // History stays completed/success until GitHub confirms attempt 3; calling get_run immediately restores queued tracking.
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "success" });
+  expect((await h.call("GET", `/api/runs/${run.id}?repository=${REPOS[0]}`)).body.run).toMatchObject({ status: "queued", attempt: 3 });
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "queued", conclusion: null });
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(run.id, "failure");
+  await h.tick();
+  expect((await occurrence()).latestAttempt.workflow).toMatchObject({ status: "completed", conclusion: "failure" });
+  expect(posts).toHaveLength(2);
+  expect(posts[1]!.body.dedupeKey).toMatch(/^pipeline:run_failed:\d+:3$/);
+
+  // 2. Deployment: 502 occurs AFTER GitHub started attempt 2 -> polling reconciles and notifies once on failure.
+  const deployed = (await h.call("POST", "/api/releases/staging", { repository: REPOS[0] })).body.deployment;
+  const deployRun = h.fake.runs.find((r) => r.id === deployed.run.id)!;
+  h.fake.completeRun(deployRun.id, "success");
+  await h.tick();
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).toBeNull();
+
+  h.fake.faults.runAction.push({ kind: "create-then-status", status: 500 });
+  expect((await h.call("POST", `/api/runs/${deployRun.id}/rerun`, { repository: REPOS[0] })).status).toBe(502);
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).not.toBeNull();
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(deployRun.id, "failure");
+  await h.tick();
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).toBeNull();
+  expect(posts).toHaveLength(3);
+  expect(posts[2]!.body.dedupeKey).toBe(`pipeline:deployment_failed:${deployRun.id}:2`);
+});
+
+test("recordDeploymentStatus checks persisted min_attempt so an in-flight attempt-1 poll cannot delete a re-followed deployment", async () => {
+  const posts: { body: any }[] = [];
+  h = await harness({
+    env: { COWTAIL_URL: "https://cowtail.example.com", COWTAIL_TOKEN: "cts_source-token-0123456789", PUBLIC_URL: "https://scheduler.example.com" },
+    fetch: (async (_url: string, init: RequestInit) => {
+      posts.push({ body: JSON.parse(init.body as string) });
+      return Response.json({ ok: true }, { status: 201 });
+    }) as typeof fetch,
+  });
+  h.fake.setWorkflows(REPOS[0], [
+    { name: "Nightly", path: ".github/workflows/nightly.yml", state: "active", content: "on: workflow_dispatch\n" },
+    DEPLOY_STAGING,
+    PROMOTE_PRODUCTION,
+  ]);
+  const deployed = (await h.call("POST", "/api/releases/staging", { repository: REPOS[0] })).body.deployment;
+  const deployRun = h.fake.runs.find((r) => r.id === deployed.run.id)!;
+
+  // Capture the deployment row snapshot before the re-run (minAttempt: null), as an in-flight poll holds it.
+  const staleSnapshot = (await h.app.store.openDeployment(REPOS[0], deployRun.id))!;
+  expect(staleSnapshot.minAttempt).toBeNull();
+
+  // While that poll is in flight, the run finishes and is re-run, updating the persisted row to min_attempt = 2.
+  h.fake.completeRun(deployRun.id, "failure");
+  expect((await h.call("POST", `/api/runs/${deployRun.id}/rerun`, { repository: REPOS[0] })).status).toBe(202);
+  expect((await h.app.store.openDeployment(REPOS[0], deployRun.id))?.minAttempt).toBe(2);
+
+  // The stale in-flight poll returns attempt 1 completed/failure using the old snapshot: must not delete the row or notify.
+  await h.app.store.recordDeploymentStatus(
+    staleSnapshot,
+    { id: deployRun.id, status: "completed", conclusion: "failure", htmlUrl: deployed.run.htmlUrl, attempt: 1 },
+    h.clock.t,
+  );
+  expect((await h.app.store.openDeployment(REPOS[0], deployRun.id))?.minAttempt).toBe(2);
+  expect(posts).toHaveLength(0);
+
+  // Once attempt 2 finishes with failure, the deployment closes and notifies once for attempt 2.
+  h.clock.advance(2 * MINUTE);
+  h.fake.completeRun(deployRun.id, "failure");
+  await h.tick();
+  expect(await h.app.store.openDeployment(REPOS[0], deployRun.id)).toBeNull();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]!.body.dedupeKey).toBe(`pipeline:deployment_failed:${deployRun.id}:2`);
 });

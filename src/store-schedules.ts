@@ -492,53 +492,68 @@ export class SchedulesStore {
 
   /** What a check of a followed deployment found; null when it found no run. A finished run is followed no longer, and told once if it did not succeed. */
   async recordDeploymentStatus(d: DeploymentRow, run: { id: number; status: string; conclusion: string | null; htmlUrl: string; attempt?: number } | null, now: number): Promise<void> {
-    if (run && d.minAttempt !== null && run.attempt !== undefined && run.attempt < d.minAttempt) {
-      await this.core.run("UPDATE deployments SET checks = checks + 1, checked_at = ? WHERE id = ?", now, d.id);
-      return;
-    }
-    if (run?.status !== "completed") {
-      await this.core.run("UPDATE deployments SET run_id = COALESCE(run_id, ?), checks = checks + 1, checked_at = ? WHERE id = ?", run?.id ?? null, now, d.id);
-      if (run) await this.rememberDeploymentRun(d, run);
-      return;
-    }
-    if (!(await this.core.run("DELETE FROM deployments WHERE id = ?", d.id))) return;
-    await this.rememberDeploymentRun(d, run);
-    if (run.conclusion !== null && !isFailureConclusion(run.conclusion)) return;
-    this.core.tell({
-      type: "deployment_failed",
-      repository: d.repository,
-      workflow: d.workflow,
-      title: d.title,
-      runId: run.id,
-      conclusion: run.conclusion,
-      htmlUrl: run.htmlUrl,
-      ...(run.attempt !== undefined && { attempt: run.attempt }),
+    await this.core.locked(async () => {
+      const current = (await this.core.get(
+        `SELECT min_attempt AS "minAttempt" FROM deployments WHERE id = ?`,
+        d.id,
+      )) as { minAttempt: number | null } | null;
+      if (!current) return;
+      if (run && current.minAttempt !== null && run.attempt !== undefined && run.attempt < current.minAttempt) {
+        await this.core.run("UPDATE deployments SET checks = checks + 1, checked_at = ? WHERE id = ?", now, d.id);
+        return;
+      }
+      if (run?.status !== "completed") {
+        await this.core.run("UPDATE deployments SET run_id = COALESCE(run_id, ?), checks = checks + 1, checked_at = ? WHERE id = ?", run?.id ?? null, now, d.id);
+        if (run) await this.rememberDeploymentRun(d, run);
+        return;
+      }
+      if (!(await this.core.run("DELETE FROM deployments WHERE id = ?", d.id))) return;
+      await this.rememberDeploymentRun(d, run);
+      if (run.conclusion !== null && !isFailureConclusion(run.conclusion)) return;
+      this.core.tell({
+        type: "deployment_failed",
+        repository: d.repository,
+        workflow: d.workflow,
+        title: d.title,
+        runId: run.id,
+        conclusion: run.conclusion,
+        htmlUrl: run.htmlUrl,
+        ...(run.attempt !== undefined && { attempt: run.attempt }),
+      });
     });
   }
 
-  /** Follow a deployment Pipeline started again when its run is re-run. Returns true if a deployment was found and followed. */
-  async refollowDeployment(repository: string, runId: number, now: number): Promise<boolean> {
+  /**
+   * Follow a deployment Pipeline started again when its run is re-run (or when the re-run's outcome is uncertain).
+   * Returns true if a deployment was found and followed.
+   */
+  async refollowDeployment(repository: string, runId: number, now: number, { uncertain = false } = {}): Promise<boolean> {
     return this.core.locked(async () => {
-      const existing = (await this.core.get(
-        `SELECT id, min_attempt AS "minAttempt" FROM deployments WHERE run_id = ? AND repository = ?`,
-        runId, repository,
-      )) as { id: number; minAttempt: number | null } | null;
-      if (existing) {
-        await this.core.run(
-          "UPDATE deployments SET created_at = ?, checked_at = NULL, min_attempt = ? WHERE id = ?",
-          now, (existing.minAttempt ?? 1) + 1, existing.id,
-        );
-        return true;
-      }
       const start = (await this.core.get(
         `SELECT repository, workflow, sha, run_attempt AS "runAttempt" FROM starts
          WHERE repository = ? AND run_id = ? AND workflow IN (?, ?) ORDER BY number DESC LIMIT 1`,
         repository, runId, WORKFLOWS.deployStaging, WORKFLOWS.promoteProduction,
       )) as { repository: string; workflow: string; sha: string; runAttempt: number | null } | null;
+      const recordedAttempt = start?.runAttempt ?? 1;
+      const existing = (await this.core.get(
+        `SELECT id, min_attempt AS "minAttempt" FROM deployments WHERE run_id = ? AND repository = ?`,
+        runId, repository,
+      )) as { id: number; minAttempt: number | null } | null;
+      if (existing) {
+        // Keep the pending expected attempt when an earlier uncertain re-run already raised min_attempt ahead of starts.run_attempt.
+        const nextAttempt = existing.minAttempt !== null && (uncertain || existing.minAttempt > recordedAttempt)
+          ? existing.minAttempt
+          : Math.max(existing.minAttempt ?? 1, recordedAttempt) + 1;
+        await this.core.run(
+          "UPDATE deployments SET created_at = ?, checked_at = NULL, min_attempt = ? WHERE id = ?",
+          now, nextAttempt, existing.id,
+        );
+        return true;
+      }
       if (!start) return false;
       const name = start.workflow === WORKFLOWS.deployStaging ? DEPLOY_JOBS.staging : DEPLOY_JOBS.production;
       await this.followDeployment(
-        { repository: start.repository, workflow: start.workflow, title: `${name} ${start.sha}`, runId, afterRun: 0, minAttempt: (start.runAttempt ?? 1) + 1 },
+        { repository: start.repository, workflow: start.workflow, title: `${name} ${start.sha}`, runId, afterRun: 0, minAttempt: recordedAttempt + 1 },
         now,
       );
       return true;
@@ -552,7 +567,13 @@ export class SchedulesStore {
 
   /** Match the immutable dispatch request, even if its schedule has since changed repositories. */
   async openRun(repository: string, runId: number): Promise<AttemptRow | null> {
-    const row = await this.core.get(`SELECT ${ATTEMPT_COLUMNS} FROM attempts a WHERE a.run_id = ? AND a.workflow_status IS DISTINCT FROM 'completed'`, runId);
+    const row = await this.core.get(
+      `SELECT ${ATTEMPT_COLUMNS} FROM attempts a
+       WHERE a.run_id = ?
+         AND (a.workflow_status IS DISTINCT FROM 'completed'
+           OR (a.min_run_attempt IS NOT NULL AND COALESCE(a.workflow_attempt, 1) < a.min_run_attempt))`,
+      runId,
+    );
     if (!row) return null;
     const linked = attempt(row);
     return sameRepository(linked.request.repository, repository) ? linked : null;
@@ -562,14 +583,15 @@ export class SchedulesStore {
   async reopenRun(repository: string, runId: number, now: number): Promise<boolean> {
     return this.core.locked(async () => {
       const row = (await this.core.get(
-        `SELECT a.id, a.request, a.workflow_attempt AS "workflowAttempt", a.min_run_attempt AS "minRunAttempt"
+        `SELECT a.id, a.request, a.workflow_status AS "workflowStatus", a.workflow_attempt AS "workflowAttempt", a.min_run_attempt AS "minRunAttempt"
          FROM attempts a WHERE a.run_id = ?`,
         runId,
-      )) as { id: number; request: string; workflowAttempt: number | null; minRunAttempt: number | null } | null;
+      )) as { id: number; request: string; workflowStatus: string | null; workflowAttempt: number | null; minRunAttempt: number | null } | null;
       if (!row) return false;
       const request = JSON.parse(row.request) as DispatchRequest;
       if (!sameRepository(request.repository, repository)) return false;
-      const nextAttempt = Math.max(row.workflowAttempt ?? 1, row.minRunAttempt ?? 1) + 1;
+      const awaitingUncertain = row.workflowStatus === "completed" && row.minRunAttempt !== null && (row.workflowAttempt ?? 1) < row.minRunAttempt;
+      const nextAttempt = awaitingUncertain ? row.minRunAttempt! : Math.max(row.workflowAttempt ?? 1, row.minRunAttempt ?? 1) + 1;
       await this.core.run(
         `UPDATE attempts SET workflow_status = 'queued', workflow_conclusion = NULL, workflow_checked_at = NULL,
            workflow_followed_at = ?, min_run_attempt = ? WHERE id = ?`,
@@ -580,10 +602,61 @@ export class SchedulesStore {
     });
   }
 
-  /** Runs whose workflow status is still open and recent enough to poll. */
+  /**
+   * Record that a re-run request returned an uncertain outcome (timeout/5xx) so polling, webhooks, and `get_run`
+   * reconcile tracking if GitHub started the next attempt, without falsely marking History as queued if it did not.
+   */
+  async noteUncertainRerun(repository: string, runId: number, now: number): Promise<boolean> {
+    return this.core.locked(async () => {
+      const row = (await this.core.get(
+        `SELECT a.id, a.request, a.workflow_status AS "workflowStatus", a.workflow_attempt AS "workflowAttempt", a.min_run_attempt AS "minRunAttempt"
+         FROM attempts a WHERE a.run_id = ?`,
+        runId,
+      )) as { id: number; request: string; workflowStatus: string | null; workflowAttempt: number | null; minRunAttempt: number | null } | null;
+      if (!row) return false;
+      const request = JSON.parse(row.request) as DispatchRequest;
+      if (!sameRepository(request.repository, repository)) return false;
+      const awaitingUncertain = row.workflowStatus === "completed" && row.minRunAttempt !== null && (row.workflowAttempt ?? 1) < row.minRunAttempt;
+      const nextAttempt = awaitingUncertain ? row.minRunAttempt! : Math.max(row.workflowAttempt ?? 1, row.minRunAttempt ?? 1) + 1;
+      await this.core.run(
+        `UPDATE attempts SET workflow_checked_at = NULL, workflow_followed_at = ?, min_run_attempt = ? WHERE id = ?`,
+        now, nextAttempt, row.id,
+      );
+      return true;
+    });
+  }
+
+  /** Reconcile an open or uncertain re-run tracking record when a run read confirms its new attempt. */
+  async reconcileRerun(
+    repository: string,
+    run: { id: number; status: string; conclusion: string | null; htmlUrl: string; attempt: number },
+    now: number,
+  ): Promise<boolean> {
+    let changed = false;
+    const linked = await this.openRun(repository, run.id);
+    if (
+      linked &&
+      linked.minRunAttempt !== null &&
+      run.attempt >= linked.minRunAttempt &&
+      (linked.workflowStatus !== run.status || linked.workflowConclusion !== run.conclusion || linked.workflowAttempt !== run.attempt)
+    ) {
+      await this.recordWorkflowStatus(linked.id, run.status, run.conclusion, now, run.attempt);
+      changed = true;
+    }
+    const deployment = await this.openDeployment(repository, run.id);
+    if (deployment && deployment.minAttempt !== null && run.attempt >= deployment.minAttempt) {
+      await this.recordDeploymentStatus(deployment, run, now);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Runs whose workflow status is still open (or awaiting confirmation of an uncertain re-run) and recent enough to poll. */
   async runsToPoll(now: number, minIntervalMs: number, maxAgeMs: number, limit: number): Promise<AttemptRow[]> {
     return (await this.core.all(`SELECT ${ATTEMPT_COLUMNS} FROM attempts a
-         WHERE a.run_id IS NOT NULL AND (a.workflow_status IS NULL OR a.workflow_status <> 'completed')
+         WHERE a.run_id IS NOT NULL
+           AND (a.workflow_status IS NULL OR a.workflow_status <> 'completed'
+             OR (a.min_run_attempt IS NOT NULL AND COALESCE(a.workflow_attempt, 1) < a.min_run_attempt))
            AND COALESCE(a.workflow_followed_at, a.created_at) >= ? AND (a.workflow_checked_at IS NULL OR a.workflow_checked_at <= ?)
          ORDER BY a.workflow_checked_at IS NOT NULL, a.workflow_checked_at, a.id LIMIT ?`, now - maxAgeMs, now - minIntervalMs, limit))
       .map((r) => attempt(r));
@@ -593,16 +666,20 @@ export class SchedulesStore {
   async recordWorkflowStatus(attemptId: number, status: string | null, conclusion: string | null, now: number, runAttempt: number | null = null): Promise<void> {
     await this.core.locked(async () => {
       const before = (await this.core.get(
-        `SELECT workflow_status AS status, html_url AS "htmlUrl", min_run_attempt AS "minRunAttempt" FROM attempts WHERE id = ?`,
+        `SELECT workflow_status AS status, html_url AS "htmlUrl", workflow_attempt AS "workflowAttempt", min_run_attempt AS "minRunAttempt" FROM attempts WHERE id = ?`,
         attemptId,
-      )) as { status: string | null; htmlUrl: string | null; minRunAttempt: number | null } | null;
+      )) as { status: string | null; htmlUrl: string | null; workflowAttempt: number | null; minRunAttempt: number | null } | null;
+      if (!before) return;
+      const awaitingRerun = before.minRunAttempt !== null && (before.workflowAttempt ?? 1) < before.minRunAttempt;
       // A slower periodic read may arrive after a webhook already recorded completion.
-      if (!before || before.status === "completed") return;
-      // After a re-run, ignore a late read that still reports the earlier run attempt.
+      if (before.status === "completed" && !awaitingRerun) return;
+      // After a re-run (confirmed or uncertain), ignore a late read that still reports the earlier run attempt.
       if (status === null || (before.minRunAttempt !== null && runAttempt !== null && runAttempt < before.minRunAttempt)) {
         await this.core.run("UPDATE attempts SET workflow_checked_at = ? WHERE id = ?", now, attemptId);
         return;
       }
+      // Never reopen a completed attempt awaiting an uncertain re-run without an attempt number proving it moved forward.
+      if (before.status === "completed" && awaitingRerun && runAttempt === null) return;
       await this.core.run(
         "UPDATE attempts SET workflow_status = ?, workflow_conclusion = ?, workflow_checked_at = ?, workflow_attempt = COALESCE(?, workflow_attempt) WHERE id = ?",
         status, conclusion, now, runAttempt, attemptId,
