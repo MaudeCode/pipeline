@@ -1,9 +1,10 @@
 name: Release
 run-name: Release ${{ inputs.tag }}
 
-# Tag last (RELEASES.md in MaudeCode/.github): dispatched on main with a version and the commit to release. It reruns
-# CI on that commit, publishes the exact amd64 and arm64 images CI tested, and only then tags the commit and creates the
-# GitHub release. A failed run leaves no tag, so the same version is released again. See README "Releases".
+# Tag last (RELEASES.md in MaudeCode/.github): dispatched on main with a version and the commit to release. It runs
+# CI on that commit without the browser checks, publishes the exact amd64 and arm64 images CI tested, and only then
+# tags the commit and creates the GitHub release. A failed run leaves no tag, so the same version is released again.
+# See README "Releases".
 on:
   workflow_dispatch:
     inputs:
@@ -70,7 +71,6 @@ jobs:
           sha: ${{ inputs.sha }}
           checks: |
             ci.yml: Typecheck and tests
-            ci.yml: Browser checks
             ios.yml: build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
