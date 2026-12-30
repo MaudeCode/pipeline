@@ -509,11 +509,27 @@ function openMenu(owner, provider, originTarget, anchor, keyboard) {
 
   if (keyboard) {
     const first = enabledItems()[0];
-    (first ?? node).focus({ preventScroll: true });
+    if (first) focusMenuItem(first);
+    else node.focus({ preventScroll: true });
   } else {
     node.focus({ preventScroll: true });
   }
   return true;
+}
+
+/** Focus `item` without scrolling the page, revealing it within `menu` when the menu overflows. @param {HTMLElement | undefined} item */
+function focusMenuItem(item) {
+  if (!item || !menu) return;
+  item.focus({ preventScroll: true });
+  if (menu.scrollHeight <= menu.clientHeight) return;
+  const itemRect = item.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const pad = menu.clientTop + 4;
+  if (itemRect.top < menuRect.top + pad) {
+    menu.scrollTop -= menuRect.top + pad - itemRect.top;
+  } else if (itemRect.bottom > menuRect.bottom - pad) {
+    menu.scrollTop += itemRect.bottom - (menuRect.bottom - pad);
+  }
 }
 
 /** Move focus among enabled menu items by `delta`, or jump to an index. @param {number} index */
@@ -521,7 +537,7 @@ function focusItemAt(index) {
   const items = enabledItems();
   if (!items.length) return;
   const target = items[((index % items.length) + items.length) % items.length];
-  target?.focus({ preventScroll: true });
+  focusMenuItem(target);
 }
 
 /** @param {KeyboardEvent} event */
@@ -579,7 +595,7 @@ function onKeyDown(event) {
       for (let offset = 1; offset <= items.length; offset++) {
         const candidate = items[(currentIndex + offset) % items.length];
         if (candidate?.textContent?.trim().toLowerCase().startsWith(needle)) {
-          candidate.focus({ preventScroll: true });
+          focusMenuItem(candidate);
           break;
         }
       }

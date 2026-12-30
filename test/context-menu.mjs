@@ -453,6 +453,34 @@ export async function checkContextMenu({ engine, origin, page, h, atRest }) {
   assert(scrollInfo.scrollTop > 0, `${engine}: tall menu actually scrolled`);
   assert.equal(await menu.count(), 1, `${engine}: scrolling inside the menu does not close it`);
 
+  // Keyboard End/Home inside a tall menu scrolls the focused item into view within the menu without scrolling the page.
+  await page.keyboard.press("End");
+  const endVisible = await menu.evaluate((el) => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !el.contains(active)) return null;
+    const m = el.getBoundingClientRect();
+    const a = active.getBoundingClientRect();
+    return {
+      text: active.textContent?.trim(),
+      within: a.top >= m.top - 1 && a.bottom <= m.bottom + 1,
+      scrollTop: el.scrollTop,
+    };
+  });
+  assert(endVisible && endVisible.text === "Tall option 40" && endVisible.within && endVisible.scrollTop > 0, `${engine}: End scrolls last tall menu item into view (${JSON.stringify(endVisible)})`);
+  await page.keyboard.press("Home");
+  const homeVisible = await menu.evaluate((el) => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !el.contains(active)) return null;
+    const m = el.getBoundingClientRect();
+    const a = active.getBoundingClientRect();
+    return {
+      text: active.textContent?.trim(),
+      within: a.top >= m.top - 1 && a.bottom <= m.bottom + 1,
+      scrollTop: el.scrollTop,
+    };
+  });
+  assert(homeVisible && homeVisible.text === "Tall option 1" && homeVisible.within && homeVisible.scrollTop === 0, `${engine}: Home scrolls first tall menu item back into view (${JSON.stringify(homeVisible)})`);
+
   // Action that fails shows error through notify().
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.waitForFunction(() => window.innerWidth === 1440 && window.innerHeight === 900);
