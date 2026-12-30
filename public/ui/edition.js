@@ -4,8 +4,9 @@ import { when } from "../lib/format.js";
 import { confirmAction } from "./confirm.js";
 import { block, factList } from "./detail.js";
 import { formDialog } from "./dialog.js";
-import { $, button, el, show } from "./elements.js";
+import { $, actionButton, el, show } from "./elements.js";
 import { flagLink } from "./flags.js";
+import { contextMenu } from "./menu.js";
 import { notify } from "./notify.js";
 
 const path = "/api/release-notes";
@@ -89,20 +90,26 @@ export function renderEdition(detail) {
       const entries = (edition.edit?.entries ?? []).filter((/** @type {any} */ n) => n.featureId === id);
       const original = entries.find((/** @type {any} */ n) => n.summary) ?? entries[0];
       const launch = original?.summary ? original : edition.edit?.launches.find((/** @type {any} */ n) => n.featureId === id);
-      const edit = button("Edit launch for " + id, "pencil", async () => {
-        editing = { edition, snapshot, id, original };
-        editor.open(() => {
-          $("edition-heading").textContent = "Edit launch · " + id;
-          testing.value = original?.testing ?? "";
-          summary.value = launch?.summary ?? "";
-          approved.checked = !!launch?.approved;
-          highlights.value = launch?.highlights.join(", ") ?? "";
-        });
-      }, "quiet");
+      const editAction = {
+        label: "Edit launch for " + id,
+        icon: "pencil",
+        run: async () => {
+          editing = { edition, snapshot, id, original };
+          editor.open(() => {
+            $("edition-heading").textContent = "Edit launch · " + id;
+            testing.value = original?.testing ?? "";
+            summary.value = launch?.summary ?? "";
+            approved.checked = !!launch?.approved;
+            highlights.value = launch?.highlights.join(", ") ?? "";
+          });
+        },
+      };
+      const edit = actionButton(editAction, "quiet");
       const line = el("span", launch?.summary ?? "No summary");
       if (original?.testing) line.append(el("span", "Testing · " + original.testing, "sub"));
       if (launch?.highlights.length) line.append(el("span", "Highlights · " + launch.highlights.join(", "), "sub"));
-      fact(launch?.approved ? "Approved" : "Pending", [flagLink(edition.repository, id), line, ...(locked ? [] : [edit])]);
+      const row = fact(launch?.approved ? "Approved" : "Pending", [flagLink(edition.repository, id), line, ...(locked ? [] : [edit])]);
+      if (!locked) contextMenu(row, () => [[{ ...editAction, label: "Edit launch…" }]]);
     }
     return [...block("Release notes · revision " + edition.revision).children, facts];
   });

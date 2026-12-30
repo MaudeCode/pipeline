@@ -4,7 +4,8 @@ import { confirmAction } from "./ui/confirm.js";
 import { block } from "./ui/detail.js";
 import { formDialog } from "./ui/dialog.js";
 import { api, start } from "./lib/api.js";
-import { $, badge, button, el, relativeEl, show } from "./ui/elements.js";
+import { $, actionButton, badge, copyText, el, relativeEl, show } from "./ui/elements.js";
+import { contextMenu } from "./ui/menu.js";
 import { notify } from "./ui/notify.js";
 import { repositoryLink } from "./ui/repositories.js";
 
@@ -29,21 +30,38 @@ function rows(lines) {
   return list;
 }
 
-/** The buttons of a service: connect it, or replace what it is connected with and disconnect it.
- * @param {"apple" | "kanvil"} what @param {string} name @param {boolean} on @param {string} body what stops */
-function actions(what, name, on, body) {
+/** Shared action descriptors for a service block: connect it, or replace its credential and disconnect it.
+ * @param {"apple" | "kanvil"} what @param {string} name @param {boolean} on @param {string} body what stops
+ * @returns {import("./ui/elements.js").Action[]} */
+function serviceActions(what, name, on, body) {
   const open = async () => dialogs[what].open(form => {
     if (what === "kanvil" && connections.kanvil) /** @type {HTMLInputElement} */ (form.elements.namedItem("url")).value = connections.kanvil.url;
   });
-  if (!on) return button(`Connect ${name}`, "plus", open, "primary");
+  if (!on) return [{ label: `Connect ${name}`, icon: "plus", run: open }];
+  return [
+    { label: `Replace the ${name} ${what === "apple" ? "key" : "token"}`, icon: "rotate-ccw", run: open },
+    {
+      label: `Disconnect ${name}`,
+      icon: "ban",
+      danger: true,
+      run: async () => {
+        if (!(await confirmAction({ title: `Disconnect ${name}?`, body, action: "Disconnect", danger: true }))) return;
+        connections = await api("DELETE", `${path}/${what}`);
+        if (what === "kanvil") projects = null;
+        render();
+        notify(`${name} disconnected`);
+      },
+    },
+  ];
+}
+
+/** The buttons of a service: connect it, or replace what it is connected with and disconnect it.
+ * @param {"apple" | "kanvil"} what @param {string} name @param {boolean} on @param {string} body what stops */
+function actions(what, name, on, body) {
+  const list = serviceActions(what, name, on, body);
+  if (!on) return actionButton(/** @type {import("./ui/elements.js").Action} */ (list[0]), "primary");
   const group = el("span", undefined, "row-action-group");
-  group.append(button(`Replace the ${name} ${what === "apple" ? "key" : "token"}`, "rotate-ccw", open, "quiet"), button(`Disconnect ${name}`, "ban", async () => {
-    if (!(await confirmAction({ title: `Disconnect ${name}?`, body, action: "Disconnect", danger: true }))) return;
-    connections = await api("DELETE", `${path}/${what}`);
-    if (what === "kanvil") projects = null;
-    render();
-    notify(`${name} disconnected`);
-  }, "quiet"));
+  group.append(...list.map(action => actionButton(action, "quiet")));
   return group;
 }
 
@@ -78,14 +96,28 @@ function projectSelect({ repository, project }) {
 function render() {
   const { unreadable, apple, kanvil, apps } = connections;
   $("c-unreadable").hidden = !unreadable;
-  show($("c-apple"), [apple, apps.map(a => [a.repository, a.badge, a.checkedAt])], () => [block("App Store Connect",
-    apple?.fixed ? undefined : actions("apple", "App Store Connect", !!apple, "Pipeline stops seeing which builds are in TestFlight and on the App Store, and opens no cleanup tickets."),
+  const appleDisconnectBody = "Pipeline stops seeing which builds are in TestFlight and on the App Store, and opens no cleanup tickets.";
+  const kanvilDisconnectBody = "Pipeline opens no more cleanup tickets. The ones it opened stay.";
+  show($("c-apple"), [apple, apps.map(a => [a.repository, a.badge, a.checkedAt])], () => [contextMenu(block("App Store Connect",
+    apple?.fixed ? undefined : actions("apple", "App Store Connect", !!apple, appleDisconnectBody),
     !apple && !apps.length ? el("p", "Not connected", "muted small") :
       apps.length ? rows(apps.map(a => [[repositoryLink(a.repository), ...(a.checkedAt ? [sub("Checked ", relativeEl(a.checkedAt))] : [])], badge(a.badge)])) :
-        el("p", "No app's builds are trusted yet", "muted small"))]);
-  show($("c-kanvil"), [kanvil], () => [block("Kanvil",
-    kanvil?.fixed ? undefined : actions("kanvil", "Kanvil", !!kanvil, "Pipeline opens no more cleanup tickets. The ones it opened stay."),
-    el("p", kanvil ? new URL(kanvil.url).host : "Not connected", kanvil ? "" : "muted small"))]);
+        el("p", "No app's builds are trusted yet", "muted small")), () =>
+    connections.apple?.fixed ? [] : [serviceActions("apple", "App Store Connect", !!connections.apple, appleDisconnectBody)])]);
+  show($("c-kanvil"), [kanvil], () => [contextMenu(block("Kanvil",
+    kanvil?.fixed ? undefined : actions("kanvil", "Kanvil", !!kanvil, kanvilDisconnectBody),
+    el("p", kanvil ? new URL(kanvil.url).host : "Not connected", kanvil ? "" : "muted small")), () => [
+    ...(connections.kanvil?.fixed ? [] : [serviceActions("kanvil", "Kanvil", !!connections.kanvil, kanvilDisconnectBody)]),
+    ...(connections.kanvil ? [[{
+      label: "Copy address",
+      icon: "copy",
+      run: async () => {
+        const url = connections.kanvil?.url;
+        if (!url || !(await copyText(url))) throw new Error("Could not copy address");
+        notify("Copied address");
+      },
+    }]] : []),
+  ])]);
   const ready = !!kanvil && apps.length > 0;
   $("c-tickets").hidden = !ready;
   show($("c-tickets"), ready && [apps.map(a => [a.repository, a.fixed, a.project]), projects], () => !ready ? [] : [block("Cleanup tickets", undefined,

@@ -130,6 +130,31 @@ export async function checkViewportMatrix({ engine, origin, out, context, page, 
     }
     if (path === "/feature-flags") await page.locator("#flag-list a").first().waitFor();
     if (path === "/releases") await page.locator("#release-list strong", { hasText: /v1\.[45]/ }).waitFor();
+    if (width === 382 || width === 1440) {
+      // Every page in PAGES must offer at least one live context menu.
+      const openedMenuCount = await page.evaluate(() => {
+        const targets = Array.from(document.querySelectorAll("[data-context-menu]")).filter((el) => el instanceof HTMLElement && el.checkVisibility());
+        for (const el of targets) {
+          const rect = el.getBoundingClientRect();
+          const ev = new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: Math.round(rect.left + Math.min(16, rect.width / 2)),
+            clientY: Math.round(rect.top + Math.min(16, rect.height / 2)),
+          });
+          el.dispatchEvent(ev);
+          const open = document.querySelector('[role="menu"]:popover-open');
+          if (open) {
+            const count = open.querySelectorAll('[role="menuitem"]').length;
+            /** @type {HTMLElement} */ (open).hidePopover();
+            if (count > 0) return count;
+          }
+        }
+        return 0;
+      });
+      assert(openedMenuCount > 0, `${engine} ${width} ${path}: page in PAGES offers no context menu`);
+    }
     await page.screenshot({ path: `${out}/${engine}-${width}-${path.slice(1) || "schedules"}.png`, fullPage: true });
     if (path === "/feature-flags") {
       await page.locator("#flag-list a", { hasText: "mobile" }).click();

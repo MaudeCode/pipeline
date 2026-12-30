@@ -27,7 +27,7 @@ export function startRail(refresh) {
     document.querySelector("main")?.prepend(nav);
   }
   const documentId = crypto.randomUUID();
-  const activePanel = () => document.querySelector("dialog[open], .popover-panel:popover-open");
+  const activePanel = () => document.querySelector(".context-menu:popover-open, .popover-panel:popover-open") ?? document.querySelector("dialog[open]");
   const detailOnly = () => !!document.querySelector(".split.has-selection") && !document.querySelector(".list-pane")?.checkVisibility();
   function controls() {
     if (activePanel()) return [];

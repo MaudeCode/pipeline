@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { box } from "./browser-helpers.mjs";
+import { box, setViewport } from "./browser-helpers.mjs";
 
 /**
  * Verify the shared right-click context menu (`ui/menu.js`) and its first use on `repositoryLink`:
@@ -419,12 +419,26 @@ export async function checkContextMenu({ engine, origin, page, h, atRest }) {
     document.body.append(host);
   });
 
-  // Corner clamping at 382 px, 951 px, and 1440 px.
+  // Sheet layout at 382 px (under 640 px) and corner clamping at 669 px, 951 px, and 1440 px.
+  await setViewport(page, 382, 580);
+  await page.mouse.click(378, 576, { button: "right" });
+  await menu.waitFor();
+  await atRest();
+  const sheetBounds = await box(menu);
+  const tabBarBounds = await box(page.locator(".side"));
+  assert.equal(Math.round(sheetBounds.x), 0, `${engine} 382px: sheet starts at left edge (${sheetBounds.x})`);
+  assert.equal(Math.round(sheetBounds.width), 382, `${engine} 382px: sheet spans viewport width (${sheetBounds.width})`);
+  assert(sheetBounds.y >= 7, `${engine} 382px: sheet top (${sheetBounds.y}) >= 8px edge`);
+  assert(sheetBounds.y + sheetBounds.height <= tabBarBounds.y + 1, `${engine} 382px: sheet clears tab bar (${sheetBounds.y + sheetBounds.height} <= ${tabBarBounds.y})`);
+  const itemHeight = (await box(menu.locator('[role="menuitem"]').first())).height;
+  assert(itemHeight >= 44, `${engine} 382px: sheet lines are at least 44 px tall (${itemHeight})`);
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+
   /** @type {[number, number][]} */
-  const corners = [[382, 580], [951, 585], [1440, 900]];
+  const corners = [[669, 867], [951, 585], [1440, 900]];
   for (const [width, height] of corners) {
-    await page.setViewportSize({ width, height });
-    await page.waitForFunction((w) => window.innerWidth === w, width);
+    await setViewport(page, width, height);
     await page.mouse.click(width - 4, height - 4, { button: "right" });
     await menu.waitFor();
     await atRest();

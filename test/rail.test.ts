@@ -89,7 +89,7 @@ class FakeElement extends EventTarget {
     this.querySelectorAllCalls++;
     return selector === "input[name], select[name]" && this.field ? [this.field] : [];
   }
-  closest() { return null; }
+  closest(_selector?: string): FakeElement | null { return null; }
   matches() { return false; }
   checkVisibility() {
     this.checkVisibilityCalls++;
@@ -98,6 +98,7 @@ class FakeElement extends EventTarget {
 }
 class FakeAnchor extends FakeElement { protocol = "https:"; href = ""; }
 class FakeButton extends FakeElement {}
+class FakeDialog extends FakeElement {}
 class FakeInput extends FakeElement {}
 class FakeSelect extends FakeElement { options: FakeElement[] = []; }
 
@@ -117,9 +118,12 @@ function withRailDom<T>(
     tools?: FakeElement[];
     listPane?: FakeElement | null;
     detailPane?: FakeElement | null;
+    openMenu?: FakeElement | null;
     nativeFilters?: boolean;
     trackPositions?: boolean;
     controlledTimers?: boolean;
+    onPull?: () => Promise<void>;
+    onHistoryBack?: () => void;
     sessionStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };
   },
   fn: (env: {
@@ -127,7 +131,7 @@ function withRailDom<T>(
       schedulerDuo?: { version: number; nativeFilters?: boolean; savePosition?(position: any): void; publish(state: any): void };
       schedulerRail?: (action: string, path: string, context: string) => void;
     };
-    doc: EventTarget & { hidden: boolean; querySelectorCalls: number };
+    doc: EventTarget & { hidden: boolean; querySelectorCalls: number; querySelector(selector: string): FakeElement | null };
     published: any[];
     positions: any[];
     assigned: string[];
@@ -154,6 +158,7 @@ function withRailDom<T>(
   win.schedulerDuo = {
     version: 1,
     ...(options.nativeFilters ? { nativeFilters: true } : {}),
+    ...(options.onPull ? { pull: options.onPull } : {}),
     ...(options.trackPositions ? { savePosition: position => { positions.push(position); } } : {}),
     publish: state => { published.push(state); },
   };
@@ -166,6 +171,7 @@ function withRailDom<T>(
       doc.querySelectorCalls++;
       if (selector === ".list-pane") return options.listPane ?? null;
       if (selector === ".detail-pane") return options.detailPane ?? null;
+      if (selector.includes(".context-menu:popover-open")) return options.openMenu ?? null;
       return null;
     },
     querySelectorAll: (selector: string) => (selector === ".side nav a" ? options.tabs : selector === "[data-rail-tool]" ? (options.tools ?? []) : []),
@@ -214,12 +220,12 @@ function withRailDom<T>(
       assign: (url: URL | string) => { assigned.push(String(url)); },
     },
     sessionStorage,
-    history: { state: null, replaceState() {}, back() {} },
+    history: { state: null, replaceState() {}, back() { options.onHistoryBack?.(); } },
     MutationObserver: FakeObserver,
     Element: FakeElement,
     HTMLAnchorElement: FakeAnchor,
     HTMLButtonElement: FakeButton,
-    HTMLDialogElement: FakeElement,
+    HTMLDialogElement: FakeDialog,
     HTMLElement: FakeElement,
     HTMLInputElement: FakeInput,
     HTMLSelectElement: FakeSelect,
@@ -407,5 +413,69 @@ test("startRail keeps action objects out of context and skips filter option read
     // Opening filters reads the popover fields once.
     win.schedulerRail?.("openAction", "filter", published[1].context);
     expect(popover.querySelectorAllCalls).toBe(1);
+  });
+});
+
+test("startRail counts an open context menu as activePanel, hides tools, blocks pull-to-refresh, and closes it on Back", () => {
+  const tab = makeTabLink("/", "Schedules", "calendar", { current: true });
+  const addTool = new FakeButton();
+  addTool.dataset.railTool = "add";
+  addTool.dataset.label = "New schedule";
+  const pane = new FakeElement();
+  pane.closest = () => pane;
+  let menuOpen = false;
+  let hiddenCalls = 0;
+  let pulls = 0;
+  let historyBacks = 0;
+  const menuEl = Object.assign(new FakeElement(), {
+    id: "context-menu",
+    hidePopover() {
+      hiddenCalls++;
+      menuOpen = false;
+    },
+  });
+
+  withRailDom({
+    tabs: [tab],
+    tools: [addTool],
+    listPane: pane,
+    openMenu: null,
+    onPull: async () => { pulls++; },
+    onHistoryBack: () => { historyBacks++; },
+  }, ({ win, doc, published }) => {
+    const origQuery = doc.querySelector;
+    doc.querySelector = (selector: string) => {
+      if (selector.includes(".context-menu:popover-open")) return menuOpen ? menuEl : null;
+      return origQuery.call(doc, selector);
+    };
+    startRail(async () => {});
+    expect(published.at(-1).modal).toBe(false);
+    expect(published.at(-1).actions).toHaveLength(1);
+
+    // Open the context menu and fire the popover toggle event.
+    menuOpen = true;
+    doc.dispatchEvent(new Event("toggle"));
+    const openState = published.at(-1);
+    expect(openState.modal).toBe(true);
+    expect(openState.back).toBe(true);
+    expect(openState.backLabel).toBe("Close");
+    expect(openState.actions).toEqual([]);
+
+    // Pull to refresh must not start while the menu is open.
+    const startEv = Object.assign(new Event("touchstart"), { touches: [{ clientX: 50, clientY: 50 }] });
+    Object.defineProperty(startEv, "target", { value: pane });
+    const endEv = Object.assign(new Event("touchend"), { touches: [], changedTouches: [{ clientX: 50, clientY: 160 }] });
+    Object.defineProperty(endEv, "target", { value: pane });
+    doc.dispatchEvent(startEv);
+    doc.dispatchEvent(endEv);
+    expect(pulls).toBe(0);
+
+    // Back closes the context menu and does nothing else.
+    win.schedulerRail?.("back", "", openState.context);
+    expect(hiddenCalls).toBe(1);
+    expect(historyBacks).toBe(0);
+    doc.dispatchEvent(new Event("toggle"));
+    expect(published.at(-1).modal).toBe(false);
+    expect(published.at(-1).actions).toHaveLength(1);
   });
 });

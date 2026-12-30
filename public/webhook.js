@@ -6,7 +6,7 @@ import { listFilters } from "./ui/filters.js";
 import { confirmAction } from "./ui/confirm.js";
 import { block, factList, hero } from "./ui/detail.js";
 import { api, following, readGroup, start } from "./lib/api.js";
-import { $, actionButton, badge, bone, button, copyField, copyValue, el, externalLink, relativeEl, show } from "./ui/elements.js";
+import { $, actionButton, badge, bone, button, copyField, copyText, copyValue, el, externalLink, relativeEl, show } from "./ui/elements.js";
 import { contextMenu } from "./ui/menu.js";
 import { notify } from "./ui/notify.js";
 import { repositoryLink } from "./ui/repositories.js";
@@ -240,18 +240,34 @@ function relayPanel() {
       const row = el("li");
       const label = el("span");
       label.append(source?.includes("/") ? repositoryLink(source) : source ?? "Unknown source", " · ", el("code", deliveryId.slice(0, 12)), el("span", reason, "sub"));
+      const replay = {
+        label: "Replay delivery " + deliveryId,
+        icon: "rotate-ccw",
+        run: async () => {
+          if (!await confirmAction({ title: "Replay delivery?", action: "Replay", body: "Relay will retry the original signed webhook.",
+            facts: [["Source", [source ?? "Unknown"]], ["Delivery", [el("code", deliveryId)]]] })) return;
+          try {
+            await api("POST", "/api/relay/replay", { deliveryId, generation });
+            notify("Delivery queued");
+          } finally {
+            await load();
+          }
+        },
+      };
       const action = el("span");
-      action.append(button("Replay delivery " + deliveryId, "rotate-ccw", async () => {
-        if (!await confirmAction({ title: "Replay delivery?", action: "Replay", body: "Relay will retry the original signed webhook.",
-          facts: [["Source", [source ?? "Unknown"]], ["Delivery", [el("code", deliveryId)]]] })) return;
-        try {
-          await api("POST", "/api/relay/replay", { deliveryId, generation });
-          notify("Delivery queued");
-        } finally {
-          await load();
-        }
-      }));
+      action.append(actionButton(replay, ""));
       row.append(label, action);
+      contextMenu(row, () => [[
+        { ...replay, label: "Replay delivery…" },
+        {
+          label: "Copy delivery ID",
+          icon: "copy",
+          run: async () => {
+            if (!(await copyText(deliveryId))) throw new Error("Could not copy delivery ID");
+            notify("Copied delivery ID");
+          },
+        },
+      ]]);
       rows.append(row);
     }
     show(list, [failures, filters.values, more], () => [
