@@ -54,10 +54,10 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open in new tab", "Copy link", "Open on GitHub", "Copy commit SHA", "Copy branch or tag", "Schedule this workflow…", "Only this repository"],
-    `${engine}: push tag run on Runs offers Copy branch or tag, Schedule this workflow… and Only this repository`,
+    ["Open in new tab", "Copy link", "Re-run all jobs", "Open on GitHub", "Copy commit SHA", "Copy branch or tag", "Schedule this workflow…", "Only this repository"],
+    `${engine}: push tag run on Runs offers Re-run all jobs, Copy branch or tag, Schedule this workflow… and Only this repository`,
   );
-  assert.equal(await menu.locator('[role="separator"]').count(), 2, `${engine}: link, run, and repository groups are separated`);
+  assert.equal(await menu.locator('[role="separator"]').count(), 3, `${engine}: link, rerun, run, and repository groups are separated`);
 
   const ghItem = menu.getByRole("menuitem", { name: "Open on GitHub", exact: true });
   assert.equal(await ghItem.getAttribute("target"), "_blank", `${engine}: Open on GitHub opens in a new tab`);
@@ -82,8 +82,8 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open in new tab", "Copy link", "Open on GitHub", "Copy commit SHA", "Copy branch", "Schedule this workflow…", "Only this repository"],
-    `${engine}: pull_request run on Runs offers Copy branch, Schedule this workflow… and Only this repository`,
+    ["Open in new tab", "Copy link", "Re-run all jobs", "Open on GitHub", "Copy commit SHA", "Copy branch", "Schedule this workflow…", "Only this repository"],
+    `${engine}: pull_request run on Runs offers Re-run all jobs, Copy branch, Schedule this workflow… and Only this repository`,
   );
   await menu.getByRole("menuitem", { name: "Copy branch", exact: true }).click();
   await menu.waitFor({ state: "hidden" });
@@ -97,8 +97,8 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open on GitHub", "Copy commit SHA", "Copy branch", "Schedule this workflow…", "Only this repository"],
-    `${engine}: run detail head offers run actions, Schedule this workflow… and Only this repository when listing all repos`,
+    ["Re-run all jobs", "Open on GitHub", "Copy commit SHA", "Copy branch", "Schedule this workflow…", "Only this repository"],
+    `${engine}: run detail head offers Re-run all jobs, run actions, Schedule this workflow… and Only this repository when listing all repos`,
   );
   const prView = (await h.call("GET", `/api/runs/${prFake.id}?repository=acme-labs/site`)).body.run;
   await menu.getByRole("menuitem", { name: "Copy commit SHA", exact: true }).click();
@@ -278,8 +278,8 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open in new tab", "Copy link", "Open on GitHub", "Copy commit SHA", "Copy tag", "Schedule this workflow…", "Runs in this repository"],
-    `${engine}: tag-mode release run on Releases offers Copy tag, Schedule this workflow… and Runs in this repository`,
+    ["Open in new tab", "Copy link", "Re-run all jobs", "Open on GitHub", "Copy commit SHA", "Copy tag", "Schedule this workflow…", "Runs in this repository"],
+    `${engine}: tag-mode release run on Releases offers Re-run all jobs, Copy tag, Schedule this workflow… and Runs in this repository`,
   );
   await menu.getByRole("menuitem", { name: "Copy tag", exact: true }).click();
   await menu.waitFor({ state: "hidden" });
@@ -304,8 +304,8 @@ export async function checkRunJobMenu({ engine, origin, browser, context, page, 
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open in new tab", "Copy link", "Open on GitHub", "Copy commit SHA", "Copy branch", "Schedule this workflow…", "Runs in this repository"],
-    `${engine}: deployment run on Releases offers Copy branch, Schedule this workflow… and Runs in this repository`,
+    ["Open in new tab", "Copy link", "Re-run failed jobs", "Re-run all jobs", "Open on GitHub", "Copy commit SHA", "Copy branch", "Schedule this workflow…", "Runs in this repository"],
+    `${engine}: failed deployment run on Releases offers Re-run failed jobs, Re-run all jobs, Copy branch, Schedule this workflow… and Runs in this repository`,
   );
   await menu.getByRole("menuitem", { name: "Copy branch", exact: true }).click();
   await menu.waitFor({ state: "hidden" });

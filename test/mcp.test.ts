@@ -37,6 +37,8 @@ const TOOLS: Record<string, "read" | "destructive" | undefined> = {
   resolve_attempt: undefined,
   list_runs: "read",
   get_run: "read",
+  rerun_run: undefined,
+  cancel_run: "destructive",
   get_job_log: "read",
   preview_release_notes: "read",
   edit_release_notes: undefined,
@@ -196,6 +198,55 @@ describe("the current protocol", () => {
     expect((await tool(client, "list_runs", { repository: REPOS[0], branch: "v1.0.0", event: "push" })).json().runs.map((r: { id: number }) => r.id)).toEqual([run.id]);
     const [job] = (await tool(client, "get_run", { id: run.id, repository: REPOS[0] })).json().jobs;
     expect((await tool(client, "get_job_log", { id: job.id, repository: REPOS[0] })).text).toBe("released\n");
+  });
+
+  test("rerun_run and cancel_run enforce manageRuns, document warnings, and act on runs in scope", async () => {
+    h = await harness();
+    const failed = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "failure", createdAt: h.clock.t });
+    const outside = h.fake.addRun({ repository: REPOS[1], workflow: "ci.yml", event: "push", ref: "main", status: "in_progress", conclusion: null, createdAt: h.clock.t });
+
+    const reader = await connect((await issue({ runs: true, release: true }, [REPOS[0]], "reader")).secret);
+    const manager = await connect((await issue({ manageRuns: true }, [REPOS[0]], "manager")).secret);
+
+    const listed = await manager.listTools();
+    const rerunTool = listed.tools.find((t) => t.name === "rerun_run")!;
+    const cancelTool = listed.tools.find((t) => t.name === "cancel_run")!;
+    expect(rerunTool.description).toContain("original commit");
+    expect(rerunTool.description).toContain("deployment");
+    expect(rerunTool.description).toContain("manageRuns");
+    expect(rerunTool.description).toContain("get_run");
+    expect(cancelTool.description).toContain("not undone");
+    expect(cancelTool.description).toContain("manageRuns");
+    expect(cancelTool.description).toContain("get_run");
+    expect(manager.getInstructions()).toContain("rerun_run");
+    expect(manager.getInstructions()).toContain("cancel_run");
+
+    // Token with runs + release (no manageRuns) is refused with manageRuns named.
+    const deniedRerun = await tool(reader, "rerun_run", { id: failed.id, repository: REPOS[0], failedOnly: true });
+    expect([deniedRerun.isError, deniedRerun.json().error]).toEqual([true, "This token needs the manageRuns permission"]);
+    const deniedCancel = await tool(reader, "cancel_run", { id: failed.id, repository: REPOS[0] });
+    expect([deniedCancel.isError, deniedCancel.json().error]).toEqual([true, "This token needs the manageRuns permission"]);
+
+    // Token with manageRuns cannot touch repositories outside its list.
+    const outsideCancel = await tool(manager, "cancel_run", { id: outside.id, repository: REPOS[1] });
+    expect(outsideCancel.isError).toBe(true);
+    expect(outsideCancel.json().error).toContain("not installed");
+
+    // Token with manageRuns re-runs failed jobs, then cancels the newly queued run.
+    const rerun = await tool(manager, "rerun_run", { id: failed.id, repository: REPOS[0], failedOnly: true });
+    expect([rerun.isError, rerun.json()]).toEqual([false, { repository: REPOS[0], runId: failed.id, failedOnly: true }]);
+    expect((await tool(reader, "get_run", { id: failed.id, repository: REPOS[0] })).json().run).toMatchObject({
+      status: "queued",
+      attempt: 2,
+      can: { rerun: false, rerunFailed: false, cancel: true },
+    });
+    const cancelled = await tool(manager, "cancel_run", { id: failed.id, repository: REPOS[0] });
+    expect([cancelled.isError, cancelled.json()]).toEqual([false, { repository: REPOS[0], runId: failed.id }]);
+    expect((await tool(reader, "get_run", { id: failed.id, repository: REPOS[0] })).json().run).toMatchObject({
+      status: "completed",
+      conclusion: "cancelled",
+      can: { rerun: true, rerunFailed: true, cancel: false },
+    });
   });
 
   test("feature flag tools enforce the operator's repository grant and reject self-approved release writes", async () => {

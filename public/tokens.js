@@ -16,7 +16,7 @@ import { installedRepositories, repositoryChoices, repositoryLink, repositoryPic
 const SCOPED = { read: "Read", edit: "Edit", pause: "Pause and resume", trigger: "Trigger", delete: "Delete", attempts: "Resolve attempts" };
 const SCOPED_KEYS = /** @type {(keyof typeof SCOPED)[]} */ (Object.keys(SCOPED));
 /** The permissions no schedule scopes: one checkbox and one chip each. */
-const FLAGS = { create: "Create schedules", runs: "Read workflow runs", release: "Cut releases and deploy", flagOwner: "Change feature flags", relay: "Read Relay health and replay webhooks" };
+const FLAGS = { create: "Create schedules", runs: "Read workflow runs", manageRuns: "Re-run and cancel workflow runs", release: "Cut releases and deploy", flagOwner: "Change feature flags", relay: "Read Relay health and replay webhooks" };
 const FLAG_KEYS = /** @type {(keyof typeof FLAGS)[]} */ (Object.keys(FLAGS));
 
 /** The optional limits, each one number field and one line in the access summary. */

@@ -4,6 +4,7 @@ import { askFor, confirmAction } from "./confirm.js";
 import { api, refresh } from "../lib/api.js";
 import { runHref, TIME, when } from "../lib/format.js";
 import { actionButton, agoEl, badge, copyText, el, runBadge, toneDot } from "./elements.js";
+import { runActions } from "./list.js";
 import { contextMenu } from "./menu.js";
 import { notify } from "./notify.js";
 
@@ -67,12 +68,21 @@ function dispatchMenuGroups(o, review, { compact = false, scheduleActions } = {}
   const runUrl = a?.run
     ? (a.run.url || `https://github.com/${a.request.repository.split("/").map(encodeURIComponent).join("/")}/actions/runs/${a.run.id}`)
     : null;
+  const linkedRun = a?.run ? { id: a.run.id, repository: a.request.repository, can: a.run.can } : null;
+  const actions = linkedRun
+    ? runActions(linkedRun, {
+        load: async () => (await api("GET", `/api/runs/${linkedRun.id}?${new URLSearchParams({ repository: linkedRun.repository })}`)).run,
+      })
+    : [];
+  const rerun = actions.filter((action) => !action.danger);
+  const cancel = actions.filter((action) => action.danger);
   const error = a?.dispatch.error;
   return [
     a?.run ? [
       { label: "Open run", icon: "activity", href: runHref(a.request.repository, a.run.id) },
       { label: "Open run on GitHub", icon: "github", href: runUrl, newTab: true },
     ] : [],
+    rerun,
     review,
     !compact ? [
       { label: "Open schedule", icon: "calendar-sync", href: `/?schedule=${o.scheduleId}` },
@@ -88,6 +98,7 @@ function dispatchMenuGroups(o, review, { compact = false, scheduleActions } = {}
         },
       },
     ] : [],
+    cancel,
   ];
 }
 

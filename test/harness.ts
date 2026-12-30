@@ -447,6 +447,11 @@ export async function harness(opts: { start?: string; realTime?: boolean; reposi
     async rewindSqlite(version: 2 | 3 | 13 | 17) {
       if (postgres) throw new Error("Only an SQLite fixture can replay SQLite migrations");
       await app.store.query(`
+        ALTER TABLE starts DROP COLUMN run_attempt;
+        ALTER TABLE deployments DROP COLUMN min_attempt;
+        ALTER TABLE attempts DROP COLUMN min_run_attempt;
+        ALTER TABLE attempts DROP COLUMN workflow_attempt;
+        ALTER TABLE attempts DROP COLUMN workflow_followed_at;
         ALTER TABLE starts DROP COLUMN build_intent;
         ALTER TABLE sessions DROP COLUMN renewing_until;
         ALTER TABLE attempts DROP COLUMN copy_id;

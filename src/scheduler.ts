@@ -349,7 +349,7 @@ export class Scheduler {
 
   checkRun(attempt: AttemptRow, polled = false): Promise<boolean> {
     return this.check(attempt.request.repository, attempt.runId!, polled, { attemptId: attempt.id }, (run) =>
-      this.store.recordWorkflowStatus(attempt.id, run?.status ?? null, run?.conclusion ?? null, this.now()),
+      this.store.recordWorkflowStatus(attempt.id, run?.status ?? null, run?.conclusion ?? null, this.now(), run?.attempt ?? null),
     );
   }
 

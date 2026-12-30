@@ -648,7 +648,7 @@ export class Store {
     return this.schedules.resolveAttempt(attemptId, now, resolution);
   }
 
-  followDeployment(d: Omit<DeploymentRow, "id" | "createdAt">, now: number): Promise<void> {
+  followDeployment(d: Omit<DeploymentRow, "id" | "createdAt" | "minAttempt"> & { minAttempt?: number | null }, now: number): Promise<void> {
     return this.schedules.followDeployment(d, now);
   }
 
@@ -660,8 +660,12 @@ export class Store {
     return this.schedules.deploymentsToPoll(now, minIntervalMs, maxAgeMs, maxLookups, limit);
   }
 
-  recordDeploymentStatus(d: DeploymentRow, run: { id: number; status: string; conclusion: string | null; htmlUrl: string } | null, now: number): Promise<void> {
+  recordDeploymentStatus(d: DeploymentRow, run: { id: number; status: string; conclusion: string | null; htmlUrl: string; attempt?: number } | null, now: number): Promise<void> {
     return this.schedules.recordDeploymentStatus(d, run, now);
+  }
+
+  refollowDeployment(repository: string, runId: number, now: number): Promise<boolean> {
+    return this.schedules.refollowDeployment(repository, runId, now);
   }
 
   pruneDeployments(before: number, maxLookups: number): Promise<void> {
@@ -672,11 +676,15 @@ export class Store {
     return this.schedules.openRun(repository, runId);
   }
 
+  reopenRun(repository: string, runId: number, now: number): Promise<boolean> {
+    return this.schedules.reopenRun(repository, runId, now);
+  }
+
   runsToPoll(now: number, minIntervalMs: number, maxAgeMs: number, limit: number): Promise<AttemptRow[]> {
     return this.schedules.runsToPoll(now, minIntervalMs, maxAgeMs, limit);
   }
 
-  recordWorkflowStatus(attemptId: number, status: string | null, conclusion: string | null, now: number): Promise<void> {
-    return this.schedules.recordWorkflowStatus(attemptId, status, conclusion, now);
+  recordWorkflowStatus(attemptId: number, status: string | null, conclusion: string | null, now: number, runAttempt: number | null = null): Promise<void> {
+    return this.schedules.recordWorkflowStatus(attemptId, status, conclusion, now, runAttempt);
   }
 }

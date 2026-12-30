@@ -95,6 +95,8 @@ const TOKEN_ROUTES = new Set([
   "POST attempts/:id/resolve",
   "GET runs",
   "GET runs/:id",
+  "POST runs/:id/rerun",
+  "POST runs/:id/cancel",
   "GET jobs/:id/log",
   "GET distribution",
   "POST distribution/compare",
@@ -497,14 +499,14 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     return store.locked(async () => {
       const existing = await store.tokenScheduleNamed(token.id, fields.name);
       if (existing) {
-        if (Bun.deepEquals(fieldsOf(existing), fields)) return json({ schedule: await scheduleView(store, existing, allowed) });
+        if (Bun.deepEquals(fieldsOf(existing), fields)) return json({ schedule: await scheduleView(store, existing, allowed, now()) });
         throw new HttpError(409, { error: `This token already has a different schedule named ${fields.name}`, scheduleId: existing.id });
       }
       const { maxSchedules } = token.limits;
       if (maxSchedules && (await store.countTokenSchedules(token.id)) >= maxSchedules) {
         throw new HttpError(409, { error: `This token may create at most ${pluralize(maxSchedules, "schedule")}` });
       }
-      return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(fields, token.id)), allowed) }, 201);
+      return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(fields, token.id)), allowed, now()) }, 201);
     });
   }
 
@@ -670,7 +672,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     return principal.kind === "token" ? all.filter((s) => canRead(principal.token, s)) : all;
   };
   const schedulesView = async (rows?: ScheduleRow[], allowedRepository?: (repository: string) => boolean) =>
-    scheduleViews(store, rows ?? (await store.listSchedules()), allowedRepository);
+    scheduleViews(store, rows ?? (await store.listSchedules()), allowedRepository, now());
 
   /**
    * Dispatch history, newest first, of the given schedules (all of them when undefined), narrowed to a repository
@@ -684,7 +686,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       scheduleIds = scheduleIds ? scheduleIds.filter((i) => inRepository.includes(i)) : inRepository;
     }
     const scan = outcome || allowedRepository ? Math.max(HISTORY_SCAN, limit) : limit;
-    const views = await occurrenceViews(store, await store.listOccurrences({ scheduleIds, limit: scan }), allowedRepository);
+    const views = await occurrenceViews(store, await store.listOccurrences({ scheduleIds, limit: scan }), allowedRepository, now());
     const filtered = outcome ? views.filter((o) => o.outcome === outcome) : views;
     return filtered.slice(0, limit);
   }
@@ -808,7 +810,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
   async function occurrenceResponse(occurrenceId: number, status = 200, allowedRepository?: (repository: string) => boolean): Promise<Response> {
     const o = await store.getOccurrence(occurrenceId);
     if (!o) throw new HttpError(404, { error: "Occurrence not found" });
-    return json({ occurrence: (await occurrenceViews(store, [o], allowedRepository))[0] ?? null }, status);
+    return json({ occurrence: (await occurrenceViews(store, [o], allowedRepository, now()))[0] ?? null }, status);
   }
 
   /** Only a trusted job can read or write its own run. Operator and release tokens have no workflow authority. */
@@ -1173,7 +1175,47 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
     return null;
   }
 
-  async function handleRunsApi({ method, url, principal, parts, resource, rawId, action }: ApiContext): Promise<Response | null> {
+  async function handleRunsApi({ req, method, url, principal, parts, resource, rawId, action }: ApiContext): Promise<Response | null> {
+    if (method === "POST" && resource === "runs" && parts.length === 3 && (action === "rerun" || action === "cancel")) {
+      authorize(principal, "manageRuns");
+      const body = await readJson(req);
+      let failedOnly = false;
+      if (action === "rerun" && body.failedOnly !== undefined) {
+        if (typeof body.failedOnly !== "boolean") {
+          return json({ error: "Invalid request", fields: { failedOnly: "failedOnly must be a boolean" } }, 400);
+        }
+        failedOnly = body.failedOnly;
+      }
+      const repository = await bodyRepository(principal, body);
+      if (!repository) throw new HttpError(404, { error: "GitHub App is not installed on that repository" });
+      const runId = id(rawId);
+      const result = action === "rerun" ? await github.rerunRun(repository, runId, failedOnly) : await github.cancelRun(repository, runId);
+      if (!result.ok) {
+        if (result.kind === "not_found") throw new HttpError(404, { error: "Run not found" });
+        if (result.kind === "refused") {
+          github.invalidateReads(repository);
+          await webhookWorker.markEverything(repository).catch((err) => log.error("Marking saved answers failed", { error: err, repository }));
+          log.warn(action === "cancel" ? "Cancelling workflow run refused" : "Re-running workflow run refused", {
+            repository, runId, ...(action === "rerun" && { failedOnly }), by: who(principal), status: result.status, error: result.message,
+          });
+          throw new HttpError(409, { error: result.message });
+        }
+        log.warn(action === "cancel" ? "Cancelling workflow run failed" : "Re-running workflow run failed", {
+          repository, runId, ...(action === "rerun" && { failedOnly }), by: who(principal), status: result.status, error: result.message,
+        });
+        const verb = action === "cancel" ? "cancel" : "re-run";
+        const done = action === "cancel" ? "cancelled it" : "started it";
+        throw new HttpError(502, { error: `Could not confirm ${verb} for run #${runId}: ${result.message}. GitHub may have ${done}; call get_run before trying again.` });
+      }
+      if (action === "rerun") {
+        await store.reopenRun(repository, runId, now());
+        await store.refollowDeployment(repository, runId, now());
+      }
+      log.info(action === "cancel" ? "Workflow run cancel requested" : "Workflow run re-run requested", {
+        repository, runId, ...(action === "rerun" && { failedOnly }), by: who(principal),
+      });
+      return json({ repository, runId, ...(action === "rerun" && { failedOnly }) }, 202);
+    }
     if (method !== "GET") return null;
     if (resource === "runs" && parts.length === 1) {
       if (!url.searchParams.get("repository")?.trim()) {
@@ -1190,13 +1232,13 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       const limit = limitParam(url, RUNS_LIMIT, 100);
       const checkedAt = new Date(now()).toISOString();
       const runs = await fromGitHub("workflow runs", () => github.listRuns(repository, { ...filter, limit }));
-      return json({ repository, checkedAt, runs: runs.map((r) => runView(r, repository)) });
+      return json({ repository, checkedAt, runs: runs.map((r) => runView(r, repository, undefined, now())) });
     }
     if (resource === "runs" && parts.length === 2) {
       const repository = await repositoryFor(principal, "runs", url);
       const runId = id(rawId);
       const [run, jobs] = await fromGitHub("the run", () => Promise.all([github.getRun(repository, runId), github.listJobs(repository, runId)]), "Run not found");
-      return json({ repository, run: runView(run, repository), jobs: jobs.map(jobView) });
+      return json({ repository, run: runView(run, repository, undefined, now()), jobs: jobs.map(jobView) });
     }
     if (resource === "jobs" && parts.length === 3 && action === "log") {
       const repository = await repositoryFor(principal, "runs", url);
@@ -1334,7 +1376,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       if (method === "POST") {
         const fields = await validateBody(req, principal, "create");
         if (principal.kind === "token") return createForToken(principal.token, fields);
-        return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(fields, null))) }, 201);
+        return json({ schedule: await scheduleView(store, await scheduleOr404(await scheduler.create(fields, null)), undefined, now()) }, 201);
       }
     }
 
@@ -1343,7 +1385,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
       if (method === "GET") {
         const s = await scheduleFor(principal, "read", scheduleId);
         const occurrences = await historyView([scheduleId], 50, {}, allowed);
-        return json({ schedule: await scheduleView(store, s, allowed), occurrences });
+        return json({ schedule: await scheduleView(store, s, allowed, now()), occurrences });
       }
       if (method === "PUT") {
         const { createdByTokenId } = await scheduleFor(principal, "edit", scheduleId);
@@ -1357,7 +1399,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
           }
           await scheduler.update(scheduleId, fields);
         });
-        return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId), allowed) });
+        return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId), allowed, now()) });
       }
       if (method === "DELETE") {
         await scheduleFor(principal, "delete", scheduleId);
@@ -1372,7 +1414,7 @@ export async function createApp({ config, demoRelay, demoObserver, now = Date.no
         await scheduleFor(principal, "pause", scheduleId);
         const done = action === "pause" ? await scheduler.pause(scheduleId) : await scheduler.resume(scheduleId);
         if (!done) throw new HttpError(404, { error: "Schedule not found" });
-        return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId), allowed) });
+        return json({ schedule: await scheduleView(store, await scheduleOr404(scheduleId), allowed, now()) });
       }
       if (action === "trigger") {
         await scheduleFor(principal, "trigger", scheduleId);

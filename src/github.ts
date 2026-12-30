@@ -1,11 +1,11 @@
 import type { AttemptOutcome, DispatchRequest, UsageRow } from "./store";
-import { GitHubActions, LOG_LIMIT_BYTES, type RunFilter, type WorkflowJob, type WorkflowRun } from "./github-actions";
+import { GitHubActions, LOG_LIMIT_BYTES, type RunActionResult, type RunFilter, type WorkflowJob, type WorkflowRun } from "./github-actions";
 import { GitHubReleases, type ReleaseState, type TagRef, type UnreleasedCommit } from "./github-releases";
 import { GitHubError, GitHubTransport, orNotFound, type Answer, type Cause, type GitHubOptions } from "./github-transport";
 import { GitHubWorkflows, readWorkflow, WORKFLOWS, type Workflow } from "./github-workflows";
 
 export { GitHubError, LOG_LIMIT_BYTES, orNotFound, readWorkflow, WORKFLOWS };
-export type { Answer, Cause, ReleaseState, TagRef, UnreleasedCommit, Workflow, WorkflowJob, WorkflowRun };
+export type { Answer, Cause, ReleaseState, RunActionResult, TagRef, UnreleasedCommit, Workflow, WorkflowJob, WorkflowRun };
 
 /**
  * GitHub App client. The repositories it can reach are the ones the App is installed on,
@@ -95,6 +95,14 @@ export class GitHubClient {
 
   getRun(repository: string, runId: number): Promise<WorkflowRun> {
     return this.actions.getRun(repository, runId);
+  }
+
+  rerunRun(repository: string, runId: number, failedOnly = false): Promise<RunActionResult> {
+    return this.actions.rerunRun(repository, runId, failedOnly);
+  }
+
+  cancelRun(repository: string, runId: number): Promise<RunActionResult> {
+    return this.actions.cancelRun(repository, runId);
   }
 
   flagManifest(repository: string, pinned?: string) {

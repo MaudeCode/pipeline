@@ -30,14 +30,30 @@ const DISPATCH: Record<AttemptState, { label: string; tone: Tone }> = {
 
 const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString());
 
-function attemptView(a: AttemptRow) {
+/** GitHub lets a completed run be re-run for up to 30 days after it was first started. */
+const RERUN_WINDOW_MS = 30 * DAY_MS;
+/** Conclusions of a completed run whose failed jobs can be re-run. */
+const RERUN_FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "cancelled"]);
+
+/** What actions GitHub allows on a workflow run, decided solely on the server from its state and start time. */
+function runCan(status: string | null, conclusion: string | null, createdAt: number, now: number) {
+  const active = status !== "completed";
+  const rerun = !active && now - createdAt <= RERUN_WINDOW_MS;
+  return {
+    rerun,
+    rerunFailed: rerun && conclusion !== null && RERUN_FAILED_CONCLUSIONS.has(conclusion),
+    cancel: active,
+  };
+}
+
+function attemptView(a: AttemptRow, now: number) {
   return {
     id: a.id,
     dispatch: { state: a.state, ...DISPATCH[a.state], httpStatus: a.httpStatus, error: a.error },
     createdAt: iso(a.createdAt),
     finishedAt: iso(a.finishedAt),
     request: a.request,
-    run: a.runId === null ? null : { id: a.runId, url: a.htmlUrl, apiUrl: a.runUrl },
+    run: a.runId === null ? null : { id: a.runId, url: a.htmlUrl, apiUrl: a.runUrl, can: runCan(a.workflowStatus, a.workflowConclusion, a.createdAt, now) },
     workflow: a.runId === null ? null : workflowView(a),
     needsReview: a.state === "unknown",
   };
@@ -83,7 +99,7 @@ function workflowPath(path: string | null): string | null {
 }
 
 /** A GitHub run as the API shows it. `active` says whether it can still change, so a page knows to keep following it. */
-export function runView(r: WorkflowRun, repository: string, refType?: RefType) {
+export function runView(r: WorkflowRun, repository: string, refType?: RefType, now = Date.now()) {
   return {
     id: r.id,
     repository,
@@ -99,6 +115,7 @@ export function runView(r: WorkflowRun, repository: string, refType?: RefType) {
     conclusion: r.conclusion,
     badge: workflowBadge(r.status, r.conclusion),
     active: r.status !== "completed",
+    can: runCan(r.status, r.conclusion, r.createdAt, now),
     createdAt: iso(r.createdAt),
     updatedAt: iso(r.updatedAt),
     htmlUrl: r.htmlUrl,
@@ -134,11 +151,11 @@ export const promotionRunTag = (r: WorkflowRun) => titledVersion(r, RUN_TITLES.t
  * How making `tag` public went: its newest TestFlight Public run, queued, running, succeeded or failed (a cancelled
  * run included, so it is offered again). Null when it has none. `runs` are newest first.
  */
-export function promotionView(runs: WorkflowRun[], tag: string, repository: string) {
+export function promotionView(runs: WorkflowRun[], tag: string, repository: string, now = Date.now()) {
   const run = runs.find((r) => promotionRunTag(r) === tag);
   if (!run) return null;
   const state = run.status !== "completed" ? (run.status === "in_progress" ? "running" : "queued") : isFailureConclusion(run.conclusion) || run.conclusion !== "success" ? "failed" : "succeeded";
-  return { tag, state: state as "queued" | "running" | "succeeded" | "failed", run: runView(run, repository) };
+  return { tag, state: state as "queued" | "running" | "succeeded" | "failed", run: runView(run, repository, undefined, now) };
 }
 
 /** What a deployment's run title starts with, which is also the name of the job that deploys. */
@@ -155,7 +172,7 @@ export function deployedRunSha(r: WorkflowRun, environment: Environment): string
 export const announced = (r: WorkflowRun) => r.event === "repository_dispatch";
 
 /** One environment: the commit it runs, its newest deployment run, and how that run went. `deployed` says whether a successful one deployed anything. */
-export function environmentView(workflow: string | null, deployedSha: string | null, latest: { run: WorkflowRun; sha: string; deployed: boolean } | null, repository: string) {
+export function environmentView(workflow: string | null, deployedSha: string | null, latest: { run: WorkflowRun; sha: string; deployed: boolean } | null, repository: string, now = Date.now()) {
   let badge = { label: "No deployment yet", tone: "neutral" as Tone };
   if (latest?.run.conclusion === "success" && !latest.deployed) badge = { label: "Nothing deployed", tone: "neutral" };
   else if (latest) {
@@ -163,7 +180,7 @@ export function environmentView(workflow: string | null, deployedSha: string | n
     // Shown beside the commit that runs there, so a run of another commit says whose it is.
     if (latest.sha !== deployedSha) badge.label = `${latest.sha.slice(0, 7)} ${badge.label.toLowerCase()}`;
   }
-  return { workflow, deployedSha, latestRun: latest && runView(latest.run, repository, "branch"), badge };
+  return { workflow, deployedSha, latestRun: latest && runView(latest.run, repository, "branch", now), badge };
 }
 
 /** How long a release run that succeeded is given for its tag to show in GitHub's tag list. */
@@ -189,7 +206,7 @@ export function releaseAttempt(runs: WorkflowRun[], latest: string | null, repos
     tag,
     state: running ? ("running" as const) : ("failed" as const),
     badge: running ? { label: `Releasing ${tag}`, tone: "pending" as Tone } : { label: `${tag} failed`, tone: "error" as Tone },
-    run: runView(run, repository),
+    run: runView(run, repository, undefined, now),
   };
 }
 
@@ -241,6 +258,8 @@ export type ReleaseViewInput = {
 /** Assemble a repository's release view with one canonical shape across live reads and demo snapshots. */
 export function buildReleaseView(input: ReleaseViewInput) {
   const workflow = input.workflow ?? null;
+  const at = Date.parse(input.checkedAt);
+  const now = Number.isFinite(at) ? at : Date.now();
   return {
     rebuild: input.rebuild ?? null,
     repository: input.repository,
@@ -258,7 +277,7 @@ export function buildReleaseView(input: ReleaseViewInput) {
       releasedAt: iso(input.latest.releasedAt),
     },
     ...input.comparison,
-    runs: input.runs.map((r) => runView(r, input.repository, !workflow && input.latest && r.headBranch === input.latest.tag ? "tag" : undefined)),
+    runs: input.runs.map((r) => runView(r, input.repository, !workflow && input.latest && r.headBranch === input.latest.tag ? "tag" : undefined, now)),
     public: input.public ?? null,
     deployment: input.deployment ?? null,
   };
@@ -284,8 +303,8 @@ export function jobView(j: WorkflowJob) {
 export const OUTCOMES = ["attention", "pending", "ok"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
-function occurrenceView(o: OccurrenceRow, attempts: AttemptRow[]) {
-  const views = attempts.map(attemptView);
+function occurrenceView(o: OccurrenceRow, attempts: AttemptRow[], now: number) {
+  const views = attempts.map((a) => attemptView(a, now));
   const latest = views.at(-1) ?? null;
   const summary =
     o.status === "skipped"
@@ -316,7 +335,7 @@ function occurrenceView(o: OccurrenceRow, attempts: AttemptRow[]) {
 
 type OccurrenceView = ReturnType<typeof occurrenceView>;
 
-export async function occurrenceViews(store: Store, rows: OccurrenceRow[], allowedRepository?: (repository: string) => boolean): Promise<OccurrenceView[]> {
+export async function occurrenceViews(store: Store, rows: OccurrenceRow[], allowedRepository?: (repository: string) => boolean, now = Date.now()): Promise<OccurrenceView[]> {
   const attempts = await store.attemptsFor(rows.map((o) => o.id));
   const byOccurrence = Map.groupBy(attempts, (a) => a.occurrenceId);
   const views: OccurrenceView[] = [];
@@ -324,19 +343,19 @@ export async function occurrenceViews(store: Store, rows: OccurrenceRow[], allow
     const all = byOccurrence.get(o.id) ?? [];
     const visible = allowedRepository ? all.filter((a) => allowedRepository(a.request.repository)) : all;
     if (all.length > 0 && visible.length === 0) continue;
-    views.push(occurrenceView(o, visible));
+    views.push(occurrenceView(o, visible, now));
   }
   return views;
 }
 
-export async function scheduleViews(store: Store, rows: ScheduleRow[], allowedRepository?: (repository: string) => boolean) {
+export async function scheduleViews(store: Store, rows: ScheduleRow[], allowedRepository?: (repository: string) => boolean, now = Date.now()) {
   const occurrences = rows.length ? await store.latestOccurrences(rows.map((s) => s.id)) : [];
-  const latest = new Map((await occurrenceViews(store, occurrences, allowedRepository)).map((view) => [view.scheduleId, view]));
+  const latest = new Map((await occurrenceViews(store, occurrences, allowedRepository, now)).map((view) => [view.scheduleId, view]));
   return rows.map((s) => projectSchedule(s, latest.get(s.id) ?? null));
 }
 
-export async function scheduleView(store: Store, s: ScheduleRow, allowedRepository?: (repository: string) => boolean) {
-  return (await scheduleViews(store, [s], allowedRepository))[0]!;
+export async function scheduleView(store: Store, s: ScheduleRow, allowedRepository?: (repository: string) => boolean, now = Date.now()) {
+  return (await scheduleViews(store, [s], allowedRepository, now))[0]!;
 }
 
 function projectSchedule(s: ScheduleRow, last: OccurrenceView | null) {
