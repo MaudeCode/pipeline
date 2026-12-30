@@ -17,16 +17,16 @@
     "check:web": "bun scripts/check-web-app.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.4.0",
-    "croner": "11.0.0",
-    "jose": "6.2.14",
-    "openid-client": "6.8.8"
+    "@modelcontextprotocol/server": "2.6.0",
+    "croner": "11.2.1",
+    "jose": "6.3.1",
+    "openid-client": "6.9.1"
   },
   "devDependencies": {
     "@maudecode/ci": "github:MaudeCode/.github#60cc6cb44e011fc88703b7d77fd91941b5da941a",
-    "@modelcontextprotocol/client": "2.4.0",
-    "@types/bun": "1.4.4",
-    "playwright-core": "1.63.0",
-    "typescript": "7.0.2"
+    "@modelcontextprotocol/client": "2.6.0",
+    "@types/bun": "1.5.0",
+    "playwright-core": "1.66.1",
+    "typescript": "7.1.2"
   }
 }
