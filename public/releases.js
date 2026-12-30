@@ -104,7 +104,6 @@ const split = splitPage({
   back: "Back to releases",
   render,
   changed(id) {
-    olderBuilds = false;
     actions.resetSelection();
     if (id !== null) void refresh();
   },
@@ -168,10 +167,10 @@ const buildFilters = listFilters({
   onChange: () => { renderList(); renderBuilds(view()); },
 });
 
-/** Whether the open repository's older builds are listed too. */
-let olderBuilds = false;
+/** The repository whose older builds are listed too, until another choice is drawn. @type {string | null} */
+let olderBuildsOf = null;
 $("build-more").append(button("Show older builds", "chevrons-down", async () => {
-  olderBuilds = true;
+  olderBuildsOf = split.selected;
   renderBuilds(view());
   // The button is gone, so the keyboard goes on from the first build it revealed.
   $("build-list").querySelectorAll("a")[RECENT_BUILDS]?.focus();
@@ -302,7 +301,7 @@ function renderBuilds(v) {
   const matching = (history?.builds ?? []).filter((/** @type {any} */ row) =>
     (!buildFilters.values.variant || (row.variant ?? "unknown") === buildFilters.values.variant) &&
     buildFilters.matches([row.version, row.number, row.sha, row.workflow].join(" "), "find"));
-  const listed = olderBuilds ? matching : matching.slice(0, RECENT_BUILDS);
+  const listed = olderBuildsOf ? matching : matching.slice(0, RECENT_BUILDS);
   $("build-more").hidden = listed.length === matching.length;
   show($("build-list"), [history?.builds.length, listed], () => {
     if (!history) return [];
@@ -404,6 +403,7 @@ function renderCommits(repository, v) {
 
 function renderDetail() {
   const repository = split.selected;
+  if (repository !== olderBuildsOf) olderBuildsOf = null;
   $("detail").className = repository ? "detail-pane" : "detail-pane idle";
   $("release").hidden = !repository;
   $("detail-idle").hidden = Boolean(repository);

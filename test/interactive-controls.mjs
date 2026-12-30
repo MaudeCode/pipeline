@@ -629,6 +629,7 @@ export async function checkReleaseDetail({ origin, page }) {
 /** Build history lists the newest builds, and the older ones when asked or searched for.
  * @param {import("./browser-helpers.mjs").Demo} demo */
 export async function checkReleaseBuilds({ origin, page }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(origin + "/releases?repository=example-org/mobile");
   const names = page.locator("#build-list .name");
   const older = page.getByRole("button", { name: "Show older builds" });
@@ -649,6 +650,15 @@ export async function checkReleaseBuilds({ origin, page }) {
   assert.deepEqual(await names.allTextContents(), [...recent, "0.6.0 (38)", "0.5.0 (37)"]);
   assert.equal(await older.isVisible(), false, "every build is listed");
   assert.match(await page.evaluate(() => document.activeElement?.textContent ?? ""), /0\.6\.0 \(38\)/, "the keyboard continues at the first older build");
+
+  // The list's search chooses a repository without a click.
+  await page.locator("#release-filter-button").click();
+  for (const repository of ["web", "mobile"]) {
+    await page.locator("#release-q").fill(repository);
+    await page.locator("#d-head h2", { hasText: repository }).waitFor();
+  }
+  await names.first().waitFor();
+  assert.deepEqual(await names.allTextContents(), recent, "another repository in between hides the older builds again");
 }
 
 /** Removing a repository on a wide screen opens the next one.
