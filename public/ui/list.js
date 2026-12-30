@@ -2,6 +2,7 @@
 // Pick lists: the rows of a list pane, and their placeholders.
 import { runHref } from "../lib/format.js";
 import { agoEl, bone, durationEl, el, markEl, show, toneDot } from "./elements.js";
+import { transferContextMenu } from "./menu.js";
 
 const mounted = new WeakMap();
 
@@ -32,7 +33,13 @@ export function updateRows(list, items, signature, build) {
   const nodes = keyedList(list, items.map(item => item.id), () => el("li"));
   for (const item of items) {
     const li = nodes.get(item.id);
-    if (li) show(li, signature(item), () => Array.from(build(item).childNodes));
+    if (li) {
+      show(li, signature(item), () => {
+        const built = build(item);
+        transferContextMenu(built, li);
+        return Array.from(built.childNodes);
+      });
+    }
   }
 }
 

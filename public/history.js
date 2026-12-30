@@ -99,7 +99,7 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
       o.summary.label,
       o.summary.tone,
       o.attempts.length,
-      a ? [a.id, a.needsReview, a.dispatch.state, a.dispatch.error, a.workflow?.label, a.workflow?.tone, a.run?.id, a.request.repository] : null,
+      a ? [a.id, a.needsReview, a.dispatch.state, a.dispatch.error, a.workflow?.label, a.workflow?.tone, a.run?.id, a.run?.url, a.request.repository] : null,
     ];
   };
 
@@ -131,7 +131,20 @@ if (typeof document !== "undefined" && document.getElementById?.("history-filter
       const list = section?.querySelector("ol");
       const label = dayLabel(rows[0].scheduledAt);
       if (title && title.textContent !== label) title.textContent = label;
-      if (list) updateRows(list, rows, occurrenceSignature, dispatchItem);
+      if (list) {
+        updateRows(list, rows, occurrenceSignature, (o) =>
+          dispatchItem(o, {
+            scheduleActions: () => [
+              {
+                label: "Only this schedule",
+                icon: "list-filter",
+                active: filters.values.schedule === String(o.scheduleId),
+                run: () => filters.set("schedule", String(o.scheduleId)),
+              },
+            ],
+          }),
+        );
+      }
     }
   };
 

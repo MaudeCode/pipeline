@@ -686,3 +686,18 @@ export function contextMenu(node, actions) {
   installListeners();
   return node;
 }
+
+/**
+ * Move any context menu registration from `from` onto `to`, clearing `to` when `from` has none.
+ * Used by row reconcilers (`updateRows`) that adopt a rebuilt row's children into an existing `<li>`.
+ * @param {Element} from @param {Element} to
+ */
+export function transferContextMenu(from, to) {
+  const provider = menus.get(from);
+  if (provider) {
+    menus.set(to, provider);
+    installListeners();
+  } else {
+    menus.delete(to);
+  }
+}

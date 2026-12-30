@@ -186,6 +186,8 @@ A plain page under Settings, one `block` per service. **App Store Connect** and 
 
 `{ compact: true }`, for a schedule's own dispatches, drops the name and the dot: the badge leads the line, then how it was started and why, the actions, and how long ago.
 
+Each dispatch row registers one `contextMenu` on the whole `li`, sharing its review action definitions and conditions with the row's icon buttons: **Open run** and **Open run on GitHub** when there is a run; **Check GitHub**, **Link run…** and **Mark not dispatched…** under the same conditions as the buttons; **Open schedule** and caller-supplied schedule actions (History passes **Only this schedule**, which sets its schedule filter) when not compact; and **Copy error** when the latest attempt recorded an error, copying the full error text. Right-clicking the schedule link or run badge prepends the shared menu's link actions. A compact row with no run, no error and no review actions leaves the browser's menu alone.
+
 ## Components
 
 ### Rows
