@@ -725,14 +725,13 @@ test("the release view suggests the bump the unreleased commits call for, and sa
   expect(await suggested()).toEqual({ bump: "patch", reason: "No features since v1.0.0" });
   h.fake.commit(repository, "feat(ui): a new page");
   expect(await suggested()).toEqual({ bump: "minor", reason: "1 feature since v1.0.0" });
-  // A breaking change is named by a `!` or by a footer in the body, under any type.
+  // A breaking change is named by a `!` or by a footer in the body, under any type. A major is never suggested for it.
   h.fake.commit(repository, "refactor: move the config\n\nBREAKING CHANGE: the old path is gone");
   h.fake.commit(repository, "feat!: drop the v1 API");
-  expect(await suggested()).toEqual({ bump: "major", reason: "2 breaking changes since v1.0.0" });
+  expect(await suggested()).toEqual({ bump: "minor", reason: "2 breaking changes since v1.0.0" });
 });
 
-test("a suggested bump never guesses a first major, starts at v0.1.0, and finishes a prerelease", () => {
-  expect(suggestRelease("v0.4.0", ["feat!: drop the old flags"])).toEqual({ bump: "minor", reason: "1 breaking change since v0.4.0" });
+test("a suggested bump starts at v0.1.0, and finishes a prerelease", () => {
   expect(suggestRelease(null, ["feat: everything"])).toEqual({ bump: "minor", reason: "First release" });
   expect(suggestRelease("v1.1.0-rc.1", ["feat!: more"])).toEqual({ bump: "patch", reason: "Finishes v1.1.0-rc.1" });
   // Past what one comparison lists, the commits are not all read: no bump is suggested, and the reason says why.

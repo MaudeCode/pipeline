@@ -214,12 +214,12 @@ function commitChange(message: string): "breaking" | "feature" | null {
 }
 
 /**
- * The bump the commits since `latest` call for, and why: major for a breaking change, minor for a feature, patch
- * otherwise. Before 1.0.0 a breaking change is a minor: going to 1.0.0 is a decision, not a guess. A prerelease's
+ * The bump the commits since `latest` call for, and why: minor for a breaking change or a feature, patch otherwise.
+ * Never a major: going to one is a decision, not a guess, so a breaking change is only named. A prerelease's
  * patch is its own release. `total` is how many commits there are when `messages` could not list them all; then no
  * bump is suggested.
  */
-export function suggestRelease(latest: string | null, messages: string[], total = messages.length): { bump: Bump | null; reason: string } {
+export function suggestRelease(latest: string | null, messages: string[], total = messages.length): { bump: Exclude<Bump, "major"> | null; reason: string } {
   const v = latest ? parseVersion(latest) : null;
   if (!v) return { bump: "minor", reason: "First release" };
   if (v.pre.length) return { bump: "patch", reason: `Finishes ${latest}` };
@@ -231,10 +231,8 @@ export function suggestRelease(latest: string | null, messages: string[], total 
     const n = changes.filter((c) => c === kind).length;
     return n ? `${pluralize(n, noun)} since ${latest}` : null;
   };
-  const breaking = counted("breaking", "breaking change");
-  if (breaking) return { bump: v.core[0] === 0 ? "minor" : "major", reason: breaking };
-  const features = counted("feature", "feature");
-  if (features) return { bump: "minor", reason: features };
+  const minor = counted("breaking", "breaking change") ?? counted("feature", "feature");
+  if (minor) return { bump: "minor", reason: minor };
   return { bump: "patch", reason: `No features since ${latest}` };
 }
 
