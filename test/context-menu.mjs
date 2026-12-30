@@ -56,7 +56,7 @@ export async function checkContextMenu({ engine, origin, page, h, atRest }) {
   const labels = await menu.locator('[role="menuitem"]').allTextContents();
   assert.deepEqual(
     labels.map((l) => l.trim()),
-    ["Open in new tab", "Copy link", "Runs in this repository", "Open on GitHub", "Copy name"],
+    ["Open in new tab", "Copy link", "Runs in this repository", "New schedule in this repository…", "Open on GitHub", "Copy name"],
     `${engine}: repositoryLink menu lists link actions then repository actions`,
   );
   assert.equal(await menu.locator('[role="separator"]').count(), 1, `${engine}: link actions and repository actions are split by a hairline`);

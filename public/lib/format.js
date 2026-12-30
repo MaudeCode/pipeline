@@ -143,6 +143,19 @@ export function dayLabel(iso) {
 /** The run in the site's own run view. @param {string} repository @param {number} id */
 export const runHref = (repository, id) => `/runs?${new URLSearchParams({ repository, run: String(id) })}`;
 
+/**
+ * Address that opens Schedules with the New schedule editor prefilled.
+ * @param {{ repository?: string | null, workflow?: string | null, ref?: string | null }} [prefill]
+ */
+export function newScheduleHref({ repository, workflow, ref } = {}) {
+  const params = new URLSearchParams();
+  if (repository) params.set("repository", repository);
+  if (workflow) params.set("workflow", workflow);
+  if (ref) params.set("ref", ref);
+  const rest = params.toString();
+  return rest ? `/?new&${rest}` : "/?new";
+}
+
 /** "1 commit", "3 commits". @param {number} n @param {string} noun @param {string} [many] the plural when it is not noun + s */
 export const plural = (n, noun, many = `${noun}s`) => `${n} ${n === 1 ? noun : many}`;
 

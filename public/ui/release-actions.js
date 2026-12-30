@@ -193,7 +193,7 @@ export function releaseRepositoryActions(repository, state, handlers) {
       }
     : null;
 
-  const [runs, defaultGithub, copyName] = /** @type {[Action, Action, Action]} */ (repositoryActions(repository));
+  const [runs, newSchedule, defaultGithub, copyName] = /** @type {[Action, Action, Action, Action]} */ (repositoryActions(repository));
   /** @type {Action} */
   const github = v?.htmlUrl ? { ...defaultGithub, href: v.htmlUrl } : defaultGithub;
 
@@ -230,12 +230,12 @@ export function releaseRepositoryActions(repository, state, handlers) {
   const menu = [
     release,
     [publish, submit, deployStaging, promote],
-    [patch, runs],
+    [patch, newSchedule, runs],
     [github, copyName],
     [remove],
   ];
 
-  return { release, publish, submit, deployStaging, promote, patch, patchButton, runs, github, copyName, remove, menu };
+  return { release, publish, submit, deployStaging, promote, patch, patchButton, newSchedule, runs, github, copyName, remove, menu };
 }
 
 /**

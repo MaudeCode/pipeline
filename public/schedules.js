@@ -18,6 +18,26 @@ let schedules = [];
 
 const detailReads = readGroup();
 
+/**
+ * Consume `/?new&repository=…&workflow=…&ref=…` before filters and splitPage read `location.search`,
+ * replacing the URL with plain Schedules so filters do not adopt the prefill and reload/Back do not reopen the editor.
+ */
+function takeNewPrefill() {
+  const query = new URLSearchParams(location.search);
+  if (!query.has("new")) return null;
+  const prefill = {
+    repository: query.get("repository")?.trim() ?? "",
+    workflow: query.get("workflow")?.trim() ?? "",
+    ref: query.get("ref")?.trim() ?? "",
+  };
+  const clean = new URL(location.href);
+  clean.search = "";
+  history.replaceState(history.state, "", clean);
+  return prefill;
+}
+
+const initialPrefill = takeNewPrefill();
+
 const filters = listFilters({
   name: "schedule",
   label: "Filter schedules",
@@ -140,7 +160,18 @@ function scheduleMenu(id) {
   if (!s) return [];
   const [run, toggle, edit, remove] = scheduleActions(s);
   return [
-    [run, toggle, { ...edit, label: "Edit…" }],
+    [
+      run,
+      toggle,
+      { ...edit, label: "Edit…" },
+      {
+        label: "Duplicate…",
+        icon: "copy",
+        run: async () => {
+          editor.duplicate(liveSchedule(id, s.name));
+        },
+      },
+    ],
     [
       { label: "History of this schedule", icon: "history", href: `/history?schedule=${s.id}` },
       { label: "Runs in this repository", icon: "activity", href: `/runs?${new URLSearchParams({ repository: s.repository })}` },
@@ -348,6 +379,7 @@ function init() {
   schedules = start(load, undefined, () => detailReady).schedules;
   renderSchedules();
   for (const b of document.querySelectorAll("#new-schedule, [data-new-schedule]")) b.addEventListener("click", () => editor.open());
+  if (initialPrefill) editor.openPrefill(initialPrefill);
 }
 
 init();

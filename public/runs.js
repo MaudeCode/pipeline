@@ -148,7 +148,7 @@ function render() {
     updateRows(
       list,
       shown,
-      (r) => [!repository, r.workflow, r.title, r.repository, r.branch, r.refType, r.sha, r.htmlUrl, r.event, r.badge, r.active, r.createdAt, split.selected === String(r.id), params],
+      (r) => [!repository, r.workflow, r.workflowPath, r.title, r.repository, r.branch, r.refType, r.sha, r.htmlUrl, r.event, r.badge, r.active, r.createdAt, split.selected === String(r.id), params],
       (r) => {
         const { li, a } = runItem(r, !repository, () => runRepositoryActions(r));
         split.link(a, r.id);

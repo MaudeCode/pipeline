@@ -1,7 +1,7 @@
 // @ts-check
 // Choosing repositories: the grouped filter, the organization and repository selects, and the checkbox picker.
 import { api, keepAnswer, recallAnswer } from "../lib/api.js";
-import { groupRepositories, repositoryName, repositoryOwner, sameName } from "../lib/format.js";
+import { groupRepositories, newScheduleHref, repositoryName, repositoryOwner, sameName } from "../lib/format.js";
 import { keepCurrent } from "./combobox.js";
 import { checkbox, copyText, el } from "./elements.js";
 import { contextMenu } from "./menu.js";
@@ -196,12 +196,14 @@ export function repositoryPicker(list, options, chosen, installed = null) {
   filterRepositories(groups, empty, "");
 }
 
-/** Actions for a repository name: its runs in Pipeline, GitHub, and copying its name. @param {string} repository @returns {import("./elements.js").Action[]} */
+/** Actions for a repository name: its runs in Pipeline, creating a schedule, GitHub, and copying its name. @param {string} repository @returns {import("./elements.js").Action[]} */
 export function repositoryActions(repository) {
   const runsHref = `/runs?${new URLSearchParams({ repository })}`;
+  const scheduleHref = newScheduleHref({ repository });
   const githubHref = `https://github.com/${repository.split("/").map(encodeURIComponent).join("/")}`;
   return [
     { label: "Runs in this repository", icon: "activity", href: runsHref },
+    { label: "New schedule in this repository…", icon: "calendar-sync", href: scheduleHref },
     { label: "Open on GitHub", icon: "github", href: githubHref },
     {
       label: "Copy name",

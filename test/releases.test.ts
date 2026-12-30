@@ -769,7 +769,7 @@ test("isFailureConclusion classifies only non-quiet non-null conclusions as fail
   expect(workflowBadge("completed", "skipped").tone).toBe("neutral");
   expect(workflowBadge("completed", "neutral").tone).toBe("neutral");
   expect(workflowBadge("completed", null)).toEqual({ label: "Unknown", tone: "error" });
-  const promo = (conclusion: string | null) => promotionView([{ id: 1, name: "TestFlight Public", title: "TestFlight Public v1.0.0", event: "workflow_dispatch", url: "", htmlUrl: "", status: "completed", conclusion, createdAt: 0, updatedAt: 0, headBranch: "main", headSha: "a".repeat(40), attempt: 1 }], "v1.0.0", repository)?.state;
+  const promo = (conclusion: string | null) => promotionView([{ id: 1, name: "TestFlight Public", path: ".github/workflows/testflight-public.yml", title: "TestFlight Public v1.0.0", event: "workflow_dispatch", url: "", htmlUrl: "", status: "completed", conclusion, createdAt: 0, updatedAt: 0, headBranch: "main", headSha: "a".repeat(40), attempt: 1 }], "v1.0.0", repository)?.state;
   expect([promo("success"), promo("failure"), promo("cancelled"), promo("skipped"), promo(null)]).toEqual(["succeeded", "failed", "failed", "failed", "failed"]);
 });
 
