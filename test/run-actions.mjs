@@ -30,7 +30,7 @@ export async function checkRunActions({ engine, origin, context, page, h }) {
     ref: "main",
     status: "completed",
     conclusion: "failure",
-    createdAt: Date.now() - 31 * DAY_MS,
+    createdAt: h.now() - 31 * DAY_MS,
   });
 
   // --- 1. Runs page across all repositories: toolbar buttons, context menus, confirmation, re-run, cancel, refusal ---

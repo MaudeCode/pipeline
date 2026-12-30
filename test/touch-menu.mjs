@@ -364,7 +364,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
     sha: cliStagingSha,
     status: "completed",
     conclusion: "success",
-    createdAt: Date.now() - 60_000,
+    createdAt: h.now() - 60_000,
   });
   await h.call("GET", "/api/releases?fresh=1&repository=acme-labs/cli");
 

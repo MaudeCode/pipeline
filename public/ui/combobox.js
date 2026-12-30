@@ -121,11 +121,15 @@ export class Combobox {
   position() {
     if (this.list.hidden) return;
     const rect = this.input.getBoundingClientRect();
+    // An input scrolled out of the dialog's view has its list at that edge of the screen, not past it.
+    const onScreen = (/** @type {number} */ y) => Math.min(Math.max(y, 0), window.innerHeight);
+    const inputTop = onScreen(rect.top);
+    const inputBottom = onScreen(rect.bottom);
     const gap = 4;
     const edge = 8;
     const maxCap = 240;
-    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - gap - edge);
-    const spaceAbove = Math.max(0, rect.top - gap - edge);
+    const spaceBelow = Math.max(0, window.innerHeight - inputBottom - gap - edge);
+    const spaceAbove = Math.max(0, inputTop - gap - edge);
     const flipUp = spaceBelow < Math.min(maxCap, this.list.scrollHeight + 2) && spaceAbove > spaceBelow;
     const available = flipUp ? spaceAbove : spaceBelow;
     const maxHeight = Math.max(48, Math.min(maxCap, Math.floor(available)));
@@ -136,10 +140,10 @@ export class Combobox {
     this.list.style.maxHeight = `${maxHeight}px`;
     if (flipUp) {
       this.list.style.top = "auto";
-      this.list.style.bottom = `${Math.round(window.innerHeight - rect.top + gap)}px`;
+      this.list.style.bottom = `${Math.round(window.innerHeight - inputTop + gap)}px`;
     } else {
       this.list.style.bottom = "auto";
-      this.list.style.top = `${Math.round(rect.bottom + gap)}px`;
+      this.list.style.top = `${Math.round(inputBottom + gap)}px`;
     }
   }
 

@@ -11,6 +11,7 @@
         "openid-client": "6.8.8",
       },
       "devDependencies": {
+        "@maudecode/ci": "github:MaudeCode/.github#60cc6cb44e011fc88703b7d77fd91941b5da941a",
         "@modelcontextprotocol/client": "2.4.0",
         "@types/bun": "1.4.4",
         "playwright-core": "1.63.0",
@@ -19,6 +20,8 @@
     },
   },
   "packages": {
+    "@maudecode/ci": ["@maudecode/ci@github:MaudeCode/.github#60cc6cb", { "bin": { "maudecode-ci": "bin/maudecode-ci.js" } }, "MaudeCode-.github-60cc6cb", "sha512-TitGcJ3xFpZ1dNZFR6unRkTh4hE/2sTIuYSPEGf4KkCKHFxQISp0h3PF6v+dQQEdkTvPVIlPmcGqzxwk9cn/Gw=="],
+
     "@modelcontextprotocol/client": ["@modelcontextprotocol/client@2.4.0", "", { "dependencies": { "@modelcontextprotocol/core": "2.4.0", "cross-spawn": "^7.0.5", "eventsource": "^3.0.2", "eventsource-parser": "^3.0.8", "jose": "^6.1.3", "pkce-challenge": "^5.0.0", "zod": "^4.2.0" } }, "sha512-LgrD2OphHuG12vfKFKz6SOnq7bKHQmhGJIAYdD+MZBn2npHEyry6uD8zvktodtl5CQM85MO0anUyD9JwmUmxww=="],
 
     "@modelcontextprotocol/core": ["@modelcontextprotocol/core@2.4.0", "", { "dependencies": { "zod": "^4.2.0" } }, "sha512-z8QBKqdfXLPzkLQuG4xp8hrVEMm1PZ1IgxMN2sMbJiFiAKOWXnAzogXn2W4aqIBlP1ea6U5yiqVquvUNM1Cj6Q=="],

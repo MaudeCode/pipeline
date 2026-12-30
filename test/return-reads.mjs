@@ -7,9 +7,9 @@ const RELEASES = "acme-labs/cli";
 /**
  * Someone comes back to an open tab after GitHub delivered something. The page reads once when that read is as new as
  * the event stream it reopened, and again when it is not.
- * @param {import("playwright-core").BrowserContext} signedIn @param {string} origin
- * @param {import("./harness").Harness} h @param {Record<string, unknown> & { id: number }} schedule One with a dispatch, for the pages that name it. */
-export async function checkReturnReads(signedIn, origin, h, schedule) {
+ * @param {import("./browser-helpers.mjs").Demo} demo
+ * @param {"schedules" | "runs" | "releases" | "stream"} part The pages that read schedules, runs or releases, or every order the read and the stream can come in. */
+export async function checkReturnReads({ context: signedIn, origin, h, schedule }, part) {
   let changes = 0; // A repeated name would show from the embedded answer before the read.
   // Pages of one context share its clock, and this one's is stopped.
   const context = await /** @type {import("playwright-core").Browser} */ (signedIn.browser()).newContext({ storageState: await signedIn.storageState() });
@@ -19,9 +19,9 @@ export async function checkReturnReads(signedIn, origin, h, schedule) {
   const named = (/** @type {import("playwright-core").Page} */ tab, /** @type {number} */ n) => tab.locator("main").getByText(`Return ${n}`, { exact: true }).first();
   const added = /** @type {any[]} */ ([]);
   /** For each page: the read that counts, a change it shows, and where that change shows. `loads` pages also read on opening. */
-  const history = { path: "/history", read: "/api/occurrences", loads: false, change: rename, shown: named };
+  const history = { part: "schedules", path: "/history", read: "/api/occurrences", loads: false, change: rename, shown: named };
   const runs = {
-    path: `/runs?repository=${RUNS}`, read: "/api/runs", loads: true,
+    part: "runs", path: `/runs?repository=${RUNS}`, read: "/api/runs", loads: true,
     change(/** @type {number} */ n) {
       const run = h.fake.addRun({ repository: RUNS, workflow: "ci.yml", event: "push", ref: `return-${n}`, status: "completed", conclusion: "success", createdAt: Date.now() });
       added.push(run);
@@ -31,12 +31,12 @@ export async function checkReturnReads(signedIn, origin, h, schedule) {
   };
   const views = [
     history,
-    { path: "/", read: "/api/schedules", loads: false, change: rename, shown: named },
+    { part: "schedules", path: "/", read: "/api/schedules", loads: false, change: rename, shown: named },
     runs,
     { ...runs, path: `${runs.path}&run=1` }, // a chosen run that is gone: its 404 is an answer, not a failed read
     { ...runs, path: "/runs", partial: { repository: null, runs: [], unavailable: [RUNS] } }, // a list GitHub answered only in part
     {
-      path: `/releases?repository=${RELEASES}`, read: `/api/releases?repository=${encodeURIComponent(RELEASES)}`, loads: true,
+      part: "releases", path: `/releases?repository=${RELEASES}`, read: `/api/releases?repository=${encodeURIComponent(RELEASES)}`, loads: true,
       change: (/** @type {number} */ n) => h.call("PUT", `/api/release-repositories?repository=${RELEASES}`, { patchAfterDays: 30 + n }),
       shown: (/** @type {import("playwright-core").Page} */ tab, /** @type {number} */ n) => tab.locator(`#release-list .mark[title="Automatic patch after ${30 + n} days"]`),
     },
@@ -68,7 +68,7 @@ export async function checkReturnReads(signedIn, origin, h, schedule) {
   const holdStream = async (tab) => (await holdRoute(tab, "**/api/events*", { holdAll: true })).release;
 
   try {
-    for (const view of views) {
+    for (const view of views.filter((v) => v.part === part)) {
       // The stream connects while the returning read is on its way, which is the usual order.
       await returning(view, async ({ tab, reads, isRead, connected, show }) => {
         const first = ++changes;
@@ -105,75 +105,79 @@ export async function checkReturnReads(signedIn, origin, h, schedule) {
       });
     }
 
-    // A delivery about another repository than the chosen one, in time for the read on return. The server tells of it only afterwards.
-    await returning(/** @type {(typeof views)[number]} */ (views.at(-1)), async ({ tab, show }) => {
-      const row = (/** @type {string} */ status) => tab.locator("#release-list a", { hasText: "mobile" }).filter({ hasText: status });
-      await row("Failure").waitFor();
-      added.push(h.fake.addRun({ repository: "example-org/mobile", workflow: "release.yml", event: "push", ref: "v0.8.0", status: "completed", conclusion: "success", createdAt: Date.now() }));
-      await delivery("example-org/mobile", 1);
-      await show();
-      await row("Success").waitFor();
-    });
+    if (part === "releases") {
+      // A delivery about another repository than the chosen one, in time for the read on return. The server tells of it only afterwards.
+      await returning(/** @type {(typeof views)[number]} */ (views.at(-1)), async ({ tab, show }) => {
+        const row = (/** @type {string} */ status) => tab.locator("#release-list a", { hasText: "mobile" }).filter({ hasText: status });
+        await row("Failure").waitFor();
+        added.push(h.fake.addRun({ repository: "example-org/mobile", workflow: "release.yml", event: "push", ref: "v0.8.0", status: "completed", conclusion: "success", createdAt: Date.now() }));
+        await delivery("example-org/mobile", 1);
+        await show();
+        await row("Success").waitFor();
+      });
+    }
 
-    await returning(history, async ({ tab, reads, connected, show }) => {
-      const connect = await holdStream(tab);
-      const first = ++changes;
-      await history.change(first);
-      await show();
-      await history.shown(tab, first).waitFor();
-      const stream = connected();
-      connect();
-      await stream;
-      const later = ++changes;
-      await history.change(later);
-      await history.shown(tab, later).waitFor();
-      assert.equal(reads.length, 2, "a returning read that ended before the stream connected still counts");
-    });
-
-    await returning(history, async ({ tab, show }) => {
-      const connect = await holdStream(tab);
-      const first = ++changes;
-      await history.change(first);
-      await show();
-      await history.shown(tab, first).waitFor();
-      const later = ++changes;
-      await history.change(later);
-      connect();
-      await history.shown(tab, later).waitFor(); // changed between the read and the stream
-    });
-
-    await returning(history, async ({ tab, reads, show }) => {
-      const connect = await holdStream(tab);
-      await h.restart();
-      const first = ++changes;
-      await history.change(first);
-      await show();
-      await history.shown(tab, first).waitFor();
-      assert.equal(reads.length, 1, "a restarted server's page is read on return");
-      await h.restart();
-      const later = ++changes;
-      await history.change(later);
-      connect();
-      await history.shown(tab, later).waitFor();
-    });
-
-    // A schedule's dispatches load beside the list, and may fail after the list has been read and the stream has connected.
-    await returning({ ...history, path: `/?schedule=${schedule.id}` }, async ({ tab, reads, isRead, connected, show }) => {
-      const change = ++changes;
-      await rename(change);
-      const stream = connected();
-      await tab.route((url) => isRead(url.href), async (route) => {
+    if (part === "stream") {
+      await returning(history, async ({ tab, reads, connected, show }) => {
+        const connect = await holdStream(tab);
+        const first = ++changes;
+        await history.change(first);
+        await show();
+        await history.shown(tab, first).waitFor();
+        const stream = connected();
+        connect();
         await stream;
-        await named(tab, change).waitFor();
-        await route.fulfill({ status: 503, json: { error: "Read interrupted" } });
-      }, { times: 1 });
-      const failed = tab.waitForResponse((r) => isRead(r.url()) && r.status() === 503);
-      const recovered = tab.waitForResponse((r) => isRead(r.url()) && r.ok());
-      await show();
-      await failed;
-      await recovered;
-      assert.equal(reads.length, 2);
-    });
+        const later = ++changes;
+        await history.change(later);
+        await history.shown(tab, later).waitFor();
+        assert.equal(reads.length, 2, "a returning read that ended before the stream connected still counts");
+      });
+
+      await returning(history, async ({ tab, show }) => {
+        const connect = await holdStream(tab);
+        const first = ++changes;
+        await history.change(first);
+        await show();
+        await history.shown(tab, first).waitFor();
+        const later = ++changes;
+        await history.change(later);
+        connect();
+        await history.shown(tab, later).waitFor(); // changed between the read and the stream
+      });
+
+      await returning(history, async ({ tab, reads, show }) => {
+        const connect = await holdStream(tab);
+        await h.restart();
+        const first = ++changes;
+        await history.change(first);
+        await show();
+        await history.shown(tab, first).waitFor();
+        assert.equal(reads.length, 1, "a restarted server's page is read on return");
+        await h.restart();
+        const later = ++changes;
+        await history.change(later);
+        connect();
+        await history.shown(tab, later).waitFor();
+      });
+
+      // A schedule's dispatches load beside the list, and may fail after the list has been read and the stream has connected.
+      await returning({ ...history, path: `/?schedule=${schedule.id}` }, async ({ tab, reads, isRead, connected, show }) => {
+        const change = ++changes;
+        await rename(change);
+        const stream = connected();
+        await tab.route((url) => isRead(url.href), async (route) => {
+          await stream;
+          await named(tab, change).waitFor();
+          await route.fulfill({ status: 503, json: { error: "Read interrupted" } });
+        }, { times: 1 });
+        const failed = tab.waitForResponse((r) => isRead(r.url()) && r.status() === 503);
+        const recovered = tab.waitForResponse((r) => isRead(r.url()) && r.ok());
+        await show();
+        await failed;
+        await recovered;
+        assert.equal(reads.length, 2);
+      });
+    }
   } finally {
     await context.close();
     for (const run of added) h.fake.runs.splice(h.fake.runs.indexOf(run), 1);
