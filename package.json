@@ -26,7 +26,7 @@
     "@maudecode/ci": "github:MaudeCode/.github#60cc6cb44e011fc88703b7d77fd91941b5da941a",
     "@modelcontextprotocol/client": "2.4.0",
     "@types/bun": "1.4.4",
-    "playwright-core": "1.63.0",
+    "playwright-core": "1.66.1",
     "typescript": "7.0.2"
   }
 }

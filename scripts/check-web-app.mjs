@@ -219,8 +219,8 @@ await Promise.all(Array.from({ length: workers }, async () => {
     const start = performance.now();
     /** @type {Error | undefined} */
     let failure;
-    // A browser to itself: on Linux, WebKit closing one case's context has failed the navigation of another in
-    // the same browser, with "WebKit encountered an internal error".
+    // A browser to itself, so a crash of WebKit's network process fails one case. On Linux that crash gives "WebKit
+    // encountered an internal error" or drops the session cookie: https://github.com/microsoft/playwright/issues/42803
     const browser = await type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
     try {
       if (group === "webhooks") {
