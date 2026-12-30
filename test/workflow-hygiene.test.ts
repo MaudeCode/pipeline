@@ -90,6 +90,25 @@ test("Xcode runner and DEVELOPER_DIR stay aligned across ios.yml and release.yml
   expect(runners.size).toBe(1);
 });
 
+test("the CI gate lets only a release skip the browser checks", () => {
+  const script = loadWorkflow("ci.yml").doc.jobs?.check?.steps?.[0]?.run;
+  expect(script).toBeDefined();
+  const passes = (web: string, version: string) =>
+    Bun.spawnSync(["bash", "-euo", "pipefail", "-c", script!], {
+      env: {
+        ...process.env,
+        RESULTS: JSON.stringify({ test: { result: "success" }, web: { result: web }, docker: { result: "success" } }),
+        PASSED: "{}",
+        VERSION: version,
+      },
+    }).exitCode === 0;
+
+  expect(passes("success", "")).toBe(true);
+  expect(passes("skipped", "")).toBe(false);
+  expect(passes("skipped", "2.9.0")).toBe(true);
+  expect(passes("failure", "2.9.0")).toBe(false);
+});
+
 test("release.yml shares one GHCR revision-check helper across image and manifest without checking out in manifest", () => {
   const { doc } = loadWorkflow("release.yml");
   const helper = doc.env?.CHECK_GHCR_REVISION;

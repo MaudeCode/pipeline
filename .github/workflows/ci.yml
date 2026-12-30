@@ -70,7 +70,8 @@ jobs:
 
   web:
     name: Browser checks
-    if: "${{ !(inputs.passed && fromJSON(inputs.passed)['ci.yml: Browser checks']) }}"
+    # Pull requests and main only. A release (the one caller that gives a version) neither runs nor waits for them.
+    if: ${{ !inputs.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -141,12 +142,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # A job a release skipped because it already passed on the commit counts; any other skip does not.
+      # A release may skip the browser checks, and the tests if they already passed on the commit; no other skip counts.
       - name: Require every job
         env:
           RESULTS: ${{ toJSON(needs) }}
           PASSED: ${{ inputs.passed || '{}' }}
+          VERSION: ${{ inputs.version }}
         run: |
-          echo "$RESULTS" | jq -e --argjson passed "$PASSED" '
-            def ok($job; $check): .[$job].result == "success" or (.[$job].result == "skipped" and $passed[$check] == true);
-            ok("test"; "ci.yml: Typecheck and tests") and ok("web"; "ci.yml: Browser checks") and .docker.result == "success"'
+          echo "$RESULTS" | jq -e --argjson passed "$PASSED" --arg version "$VERSION" '
+            def ok($job; $skippable): .[$job].result == "success" or (.[$job].result == "skipped" and $skippable);
+            ok("test"; $passed["ci.yml: Typecheck and tests"] == true) and ok("web"; $version != "") and .docker.result == "success"'
