@@ -88,7 +88,8 @@ function findLink(target, owner) {
 
 /** Stable identity for an owner + action so reopening the menu while an async action runs keeps it disabled. @param {Element} owner @param {Action} action */
 function actionKey(owner, action) {
-  const ownerId = owner.id
+  const ownerId = (owner instanceof HTMLElement && owner.dataset.menuKey)
+    || owner.id
     || (owner instanceof HTMLAnchorElement ? owner.getAttribute("href") : null)
     || owner.getAttribute("aria-label")
     || owner.textContent?.trim().slice(0, 80)

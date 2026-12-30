@@ -43,7 +43,7 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | Feature and verified inclusion links | `flagLink`, `releaseLink` | `ui/flags.js` |
 | Build notes previews, pending launches and editor | `readEdition`, `renderEdition` | `ui/edition.js` |
 | Schedule editor modal: organization/repository selects, workflow/ref/time zone pickers, repeat builder, cron preview and save | `scheduleEditor` | `ui/schedule-editor.js` |
-| Release cut-version form, repository-scoped post-action waits, cut/public/deploy confirmations and add/patch dialogs | `releaseActions`, `releaseWaits`, `waitMessage`, `publicTag`, `promotion` | `ui/release-actions.js` |
+| Release cut-version form, shared repository/commit/version actions, repository-scoped post-action waits, cut/public/deploy confirmations and add/patch dialogs | `releaseActions`, `releaseRepositoryActions`, `commitMenuActions`, `versionMenuActions`, `releaseWaits`, `waitMessage`, `publicTag`, `promotion` | `ui/release-actions.js` |
 | One dispatch on a timeline | `dispatchItem` | `ui/timeline.js` |
 | API calls and selection-scoped read cancellation (re-exported by `lib/api.js`) | `api`, `readGroup` | `lib/http.js` |
 | What the page showed last visit, current-build server answers, safe first-paint fallback and fresher-copy comparison (re-exported by `lib/api.js`) | `recall`, `keep`, `recallAnswer`, `keepAnswer`, `newer`, `paintKept` | `lib/cache.js` |
@@ -162,6 +162,8 @@ The detail pane has the order of a schedule's, top to bottom:
 - **Runs for vX.Y.Z**: the latest release's runs, as `runItem`s. A tag-last repository releasing a later version, or whose later version failed, shows that version's run here instead, titled with its state from the server ("Releasing v1.2.3", "v1.2.3 failed").
 
 Cutting asks first. For tag-last releases the question says the workflow starts and the tag is created when it succeeds. For enrolled builds the same confirmation lists included and excluded flags with the server’s reasons. A blocking action appears through `notify()` before confirmation. While the repository loads, the hero and the facts are bones at their size.
+
+Right-clicking a repository's list row or its detail head opens the shared `contextMenu` built from the same actions as the pane's buttons: release cuts (Retry for a failed tag-last version first without duplicating it, then Patch, Minor and Major with the suggested bump first), available build and deployment actions (Publish new build, Submit/Resubmit for review, Deploy staging, Promote), Automatic patch release… and Runs in this repository, Open on GitHub and Copy name, and Remove from Releases in red. Starting an action on a non-open row confirms the exact repository, version and commit first and opens that repository once confirmed so its start is followed; Cancel leaves the open repository, form and URL untouched, and removing another row leaves the open repository open. Repositories still loading or that could not be read keep starting actions disabled while still allowing Open on GitHub and Remove. Right-clicking an unreleased commit offers Release `<chosen version>` at `<short sha>` in tag-last repositories, Open on GitHub, Copy SHA and Copy message; right-clicking the latest release version in the hero offers Open on GitHub and Copy version.
 
 ## Tokens page
 
