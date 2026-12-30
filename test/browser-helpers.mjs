@@ -40,6 +40,27 @@ export function atRest(page) {
   return page.waitForFunction(() => document.getAnimations().every((a) => a.effect?.getComputedTiming().iterations === Infinity));
 }
 
+/** Resize the viewport and wait until both `reveal.js`'s sidebar state and any sidebar width transition have settled.
+ * @param {import("playwright-core").Page} page @param {number} width @param {number} height */
+export async function setViewport(page, width, height) {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction(([w, h]) => {
+    if (window.innerWidth !== w || window.innerHeight !== h) return false;
+    const side = document.querySelector(".side");
+    if (!(side instanceof HTMLElement) || !side.checkVisibility()) return true;
+    const tabBar = w <= 640 || h <= 480;
+    if (!tabBar) {
+      let stored = null;
+      try { stored = localStorage.getItem("side"); } catch {}
+      const expectedMode = stored ?? (w <= 1100 ? "rail" : "full");
+      if (document.documentElement.dataset.side !== expectedMode) return false;
+    }
+    const expectedWidth = tabBar ? w : document.documentElement.dataset.side === "rail" ? 64 : 224;
+    return Math.abs(side.getBoundingClientRect().width - expectedWidth) <= 1;
+  }, [width, height]);
+  await atRest(page);
+}
+
 /** @param {import("playwright-core").Page} page @param {string} selector */
 export function retainedAfterRefresh(page, selector) {
   return page.evaluate(async selector => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { box, installPausedClock, required } from "./browser-helpers.mjs";
+import { box, installPausedClock, required, setViewport } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 
 /**
@@ -161,7 +161,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   }, twoFingerPos);
 
   // Scrolling starting on a row cancels long press and scrolls the pane.
-  await page.setViewportSize({ width: 382, height: 368 });
+  await setViewport(page, 382, 368);
   await page.locator(".back").click();
   await page.locator("#schedule-list a").first().waitFor();
   const scrollPos = await touchPress(page.locator("#schedule-list a").first(), { holdMs: 200, release: false, pointerId: 6 });
@@ -178,7 +178,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   }, scrollPos);
 
   // Native touch contextmenu before 500 ms opens menu once, and 500 ms timer does not reopen it.
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await setViewport(page, 1440, 900);
   const nativeTarget = page.locator("#schedule-list a").first();
   await nativeTarget.waitFor();
   await page.evaluate(() => {
@@ -220,8 +220,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   await menu.waitFor({ state: "hidden" });
 
   // Dragging .grip (including after holding 600 ms) resizes the list and opens no menu.
-  await page.setViewportSize({ width: 951, height: 585 });
-  await atRest();
+  await setViewport(page, 951, 585);
   const listWidth = async () => (await box(page.locator(".list-pane"))).width;
   const widthBeforeGrip = await listWidth();
   const gripBounds = await box(page.locator(".grip"));
@@ -235,7 +234,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   await page.mouse.up();
   assert.equal(await listWidth(), widthBeforeGrip + 60, `${engine}: dragging .grip resizes list pane`);
   await page.locator(".grip").dblclick();
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await setViewport(page, 1440, 900);
 
   // --- 3. Plain text and text field keep system long press ---
   const heroPlain = page.locator("#detail .hero .sub").first();
@@ -389,14 +388,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   /** @type {[number, number][]} */
   const viewports = [[382, 580], [594, 368], [385, 571], [669, 867], [951, 585], [1440, 900]];
   for (const [width, height] of viewports) {
-    await page.setViewportSize({ width, height });
-    await page.waitForFunction(([w, h]) => {
-      if (window.innerWidth !== w || window.innerHeight !== h) return false;
-      const side = document.querySelector(".side");
-      if (!side) return true;
-      const expectedSide = w <= 640 || h <= 480 ? w : w <= 1100 ? 64 : 224;
-      return Math.abs(side.getBoundingClientRect().width - expectedSide) <= 1;
-    }, [width, height]);
+    await setViewport(page, width, height);
     // On narrow viewports ensure the list pane is visible; on wide viewports wait for auto-selection to settle.
     if (width <= 900 && (await page.locator(".split.has-selection").count()) > 0) {
       await page.locator(".back").click();

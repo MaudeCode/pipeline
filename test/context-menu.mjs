@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { box } from "./browser-helpers.mjs";
+import { box, setViewport } from "./browser-helpers.mjs";
 
 /**
  * Verify the shared right-click context menu (`ui/menu.js`) and its first use on `repositoryLink`:
@@ -420,8 +420,7 @@ export async function checkContextMenu({ engine, origin, page, h, atRest }) {
   });
 
   // Sheet layout at 382 px (under 640 px) and corner clamping at 669 px, 951 px, and 1440 px.
-  await page.setViewportSize({ width: 382, height: 580 });
-  await page.waitForFunction(() => window.innerWidth === 382);
+  await setViewport(page, 382, 580);
   await page.mouse.click(378, 576, { button: "right" });
   await menu.waitFor();
   await atRest();
@@ -439,8 +438,7 @@ export async function checkContextMenu({ engine, origin, page, h, atRest }) {
   /** @type {[number, number][]} */
   const corners = [[669, 867], [951, 585], [1440, 900]];
   for (const [width, height] of corners) {
-    await page.setViewportSize({ width, height });
-    await page.waitForFunction((w) => window.innerWidth === w, width);
+    await setViewport(page, width, height);
     await page.mouse.click(width - 4, height - 4, { button: "right" });
     await menu.waitFor();
     await atRest();
