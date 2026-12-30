@@ -157,6 +157,7 @@ cases.set("schedule-detail", controls.checkScheduleDetail);
 cases.set("revoked-creator", controls.checkRevokedCreator);
 cases.set("run-detail", controls.checkRunDetail);
 cases.set("release-detail", controls.checkReleaseDetail);
+cases.set("release-builds", controls.checkReleaseBuilds);
 cases.set("release-removal", controls.checkReleaseRemoval);
 cases.set("relay", checkRelay);
 cases.set("relay-pages", checkRelayPages);

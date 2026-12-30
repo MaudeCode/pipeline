@@ -25,6 +25,8 @@ const KEPT = "releases.views";
 const ROW_FRESH_MS = 60_000;
 /** Bound concurrent background GET /api/releases requests so the browser connection pool and DB stay responsive. */
 const MAX_CONCURRENT_ROWS = 4;
+/** Build history shows this many builds until the older ones are asked for. */
+const RECENT_BUILDS = 5;
 
 /** The repositories on the page. @type {string[]} */
 let repositories = [];
@@ -165,6 +167,15 @@ const buildFilters = listFilters({
   onChange: () => { renderList(); renderBuilds(view()); },
 });
 
+/** The repository whose older builds are listed too, until another choice is drawn. @type {string | null} */
+let olderBuildsOf = null;
+$("build-more").append(button("Show older builds", "chevrons-down", async () => {
+  olderBuildsOf = split.selected;
+  renderBuilds(view());
+  // The button is gone, so the keyboard goes on from the first build it revealed.
+  $("build-list").querySelectorAll("a")[RECENT_BUILDS]?.focus();
+}));
+
 /** A build link belongs to the repository it was opened with. @param {string | null} repository */
 function selectedBuild(repository) {
   const query = new URLSearchParams(location.search);
@@ -286,17 +297,20 @@ function renderBuilds(v) {
   });
 
   $("d-history").hidden = !history;
-  show($("build-list"), [history?.builds, buildFilters.values], () => {
+  /** @type {any[]} */
+  const matching = (history?.builds ?? []).filter((/** @type {any} */ row) =>
+    (!buildFilters.values.variant || (row.variant ?? "unknown") === buildFilters.values.variant) &&
+    buildFilters.matches([row.version, row.number, row.sha, row.workflow].join(" "), "find"));
+  const listed = olderBuildsOf ? matching : matching.slice(0, RECENT_BUILDS);
+  $("build-more").hidden = listed.length === matching.length;
+  show($("build-list"), [history?.builds.length, listed], () => {
     if (!history) return [];
-    const items = [];
-    for (const row of history.builds) {
-      if (buildFilters.values.variant && (row.variant ?? "unknown") !== buildFilters.values.variant) continue;
-      if (!buildFilters.matches([row.version, row.number, row.sha, row.workflow].join(" "), "find")) continue;
+    const items = listed.map(row => {
       const { a, li } = pickItem({ name: buildName(row), status: row.status, lead: row.status.label,
         sub: row.workflow ?? "Apple build " + row.appleId, trail: row.sha?.slice(0, 7) });
       a.href = row.href;
-      items.push(li);
-    }
+      return li;
+    });
     return items.length ? items : [el("li", history.builds.length ? "No matching builds" : "No builds recorded", "muted small")];
   });
 }
@@ -389,6 +403,7 @@ function renderCommits(repository, v) {
 
 function renderDetail() {
   const repository = split.selected;
+  if (repository !== olderBuildsOf) olderBuildsOf = null;
   $("detail").className = repository ? "detail-pane" : "detail-pane idle";
   $("release").hidden = !repository;
   $("detail-idle").hidden = Boolean(repository);
