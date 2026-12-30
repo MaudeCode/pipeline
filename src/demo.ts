@@ -184,7 +184,7 @@ export async function seedDemo({ store, source, connect }: Pick<App, "store" | "
     const htmlUrl = `${fake.htmlBase ?? fake.url}/${worker}`;
     const { sha, message } = fake.head(worker);
     const id = fake.runs.find((r) => r.repository === worker && r.ref === tag)?.id ?? 0;
-    const run = { id, name: RUN_TITLES.release, title: `${RUN_TITLES.release} on ${tag}`, event: "push", url: "", htmlUrl: `${htmlUrl}/actions/runs/${id}`, status: "completed", conclusion: "success", createdAt: releasedAt, updatedAt: releasedAt + 3 * MINUTE_MS, headBranch: tag, headSha: sha, attempt: 1 };
+    const run = { id, name: RUN_TITLES.release, path: `.github/workflows/${WORKFLOWS.release}`, title: `${RUN_TITLES.release} on ${tag}`, event: "push", url: "", htmlUrl: `${htmlUrl}/actions/runs/${id}`, status: "completed", conclusion: "success", createdAt: releasedAt, updatedAt: releasedAt + 3 * MINUTE_MS, headBranch: tag, headSha: sha, attempt: 1 };
     const view = buildReleaseView({
       repository: worker,
       checkedAt: new Date(checkedAt).toISOString(),

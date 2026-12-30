@@ -35,6 +35,8 @@ export type FakeRun = {
   id: number;
   repository: string;
   workflow: string;
+  /** Override GitHub's workflow `path` (e.g. a dynamic workflow or `@ref` suffix). */
+  path?: string;
   /** What started it; workflow_dispatch when left out. */
   event?: string;
   ref: string;
@@ -346,6 +348,8 @@ export class FakeGitHub {
     done(site, WORKFLOWS.ci, "push", "main", "success", 3 * 60);
     // A branch name longer than a list row, as dependency bots make them.
     done(site, WORKFLOWS.ci, "pull_request", "fast-update/ghcr.io-example-org-pipeline-1.x", "success", 25);
+    // A workflow GitHub runs by itself, outside `.github/workflows/`, which cannot be scheduled.
+    this.addRun({ repository: site, workflow: "pages-build-deployment", path: "dynamic/pages/pages-build-deployment", event: "dynamic", ref: "main", status: "completed", conclusion: "success", createdAt: ago(6 * 60) });
 
     this.setWorkflows(cli, [NIGHTLY, REBUILD_RELEASE, DEMO_WORKFLOWS[2]!, TESTFLIGHT_PUBLIC, RECORD_STAGING, PROMOTE_PRODUCTION]);
     headAt(cli, 3 * 24 * 60);
@@ -596,7 +600,7 @@ export class FakeGitHub {
     return {
       id: run.id,
       name: workflow?.name ?? run.workflow,
-      path: workflow?.path ?? `.github/workflows/${run.workflow}`,
+      path: run.path ?? workflow?.path ?? (run.workflow.includes("/") ? run.workflow : `.github/workflows/${run.workflow}`),
       display_title: this.runName(run) ?? `${workflow?.name ?? run.workflow} on ${run.ref}`,
       url: `${this.url}/repos/${run.repository}/actions/runs/${run.id}`,
       html_url: `${this.web}/${run.repository}/actions/runs/${run.id}`,

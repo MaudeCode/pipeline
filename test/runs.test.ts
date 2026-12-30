@@ -308,3 +308,24 @@ test("run views report refType only when the server knows whether head_branch is
   const cliRelease = (await h.call("GET", "/api/releases?repository=acme-labs/cli")).body;
   expect(cliRelease.attempt.run.refType).toBeNull();
 });
+
+test("run views expose workflowPath from GitHub's path without any @ref suffix", async () => {
+  h = await harness();
+  h.fake.setWorkflows(REPOS[0], [
+    { name: "CI", path: ".github/workflows/ci.yml", content: "on: push" },
+    { name: "Tagged Path", path: ".github/workflows/nightly.yml@refs/heads/main", content: "on: workflow_dispatch" },
+    { name: "Pages", path: "dynamic/pages/pages-build-deployment" },
+  ]);
+  const ci = h.fake.addRun({ repository: REPOS[0], workflow: "ci.yml", event: "push", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.t });
+  const withRef = h.fake.addRun({ repository: REPOS[0], workflow: "nightly.yml@refs/heads/main", event: "workflow_dispatch", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.t + 1000 });
+  const dynamic = h.fake.addRun({ repository: REPOS[0], workflow: "pages-build-deployment", event: "dynamic", ref: "main", status: "completed", conclusion: "success", createdAt: h.clock.t + 2000 });
+
+  const list = (await h.call("GET", `/api/runs?repository=${REPOS[0]}`)).body.runs as { id: number; workflowPath?: string | null }[];
+  const byId = new Map(list.map((r) => [r.id, r.workflowPath]));
+  expect(byId.get(ci.id)).toBe(".github/workflows/ci.yml");
+  expect(byId.get(withRef.id)).toBe(".github/workflows/nightly.yml");
+  expect(byId.get(dynamic.id)).toBe("dynamic/pages/pages-build-deployment");
+
+  const single = (await h.call("GET", `/api/runs/${withRef.id}?repository=${REPOS[0]}`)).body.run as { workflowPath?: string | null };
+  expect(single.workflowPath).toBe(".github/workflows/nightly.yml");
+});

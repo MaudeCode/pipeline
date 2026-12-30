@@ -1,6 +1,6 @@
 // @ts-check
 // Pick lists: the rows of a list pane, and their placeholders.
-import { runHref } from "../lib/format.js";
+import { newScheduleHref, runHref } from "../lib/format.js";
 import { agoEl, bone, copyText, durationEl, el, markEl, show, toneDot } from "./elements.js";
 import { contextMenu, transferContextMenu } from "./menu.js";
 import { notify } from "./notify.js";
@@ -107,6 +107,24 @@ export function runGitHubAction(r) {
   return r?.htmlUrl ? { label: "Open on GitHub", icon: "github", href: r.htmlUrl, newTab: true } : null;
 }
 
+/** Workflow run events whose branch is ephemeral or a tag, so scheduling should not prefill it. */
+const NO_SCHEDULE_REF_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group", "release"]);
+const WORKFLOWS_DIR = ".github/workflows/";
+
+/**
+ * "Schedule this workflow…" action for a workflow run under `.github/workflows/`.
+ * Returns null for dynamic workflows GitHub runs on its own. Omits `ref` for tags and pull requests.
+ * @param {any} r a run view
+ * @returns {import("./elements.js").Action | null}
+ */
+function runScheduleAction(r) {
+  if (!r?.repository || typeof r.workflowPath !== "string" || !r.workflowPath.startsWith(WORKFLOWS_DIR)) return null;
+  const workflow = r.workflowPath.slice(WORKFLOWS_DIR.length);
+  if (!workflow || workflow.includes("/")) return null;
+  const ref = r.branch && r.refType !== "tag" && !NO_SCHEDULE_REF_EVENTS.has(r.event) ? r.branch : null;
+  return { label: "Schedule this workflow…", icon: "calendar-sync", href: newScheduleHref({ repository: r.repository, workflow, ref }) };
+}
+
 /**
  * Context menu action groups for a workflow run, shared between `runItem` and the Runs detail head.
  * When `repositoryActions` is omitted, offers "Runs in this repository" (for pages outside Runs).
@@ -137,9 +155,12 @@ export function runMenuGroups(r, repositoryActions) {
     } : null,
   ];
   /** @type {import("./menu.js").ActionGroup} */
-  const secondary = repositoryActions
-    ? repositoryActions()
-    : (r.repository ? [{ label: "Runs in this repository", icon: "activity", href: `/runs?${new URLSearchParams({ repository: r.repository })}` }] : []);
+  const secondary = [
+    runScheduleAction(r),
+    ...(repositoryActions
+      ? repositoryActions()
+      : (r.repository ? [{ label: "Runs in this repository", icon: "activity", href: `/runs?${new URLSearchParams({ repository: r.repository })}` }] : [])),
+  ];
   return [primary, secondary];
 }
 

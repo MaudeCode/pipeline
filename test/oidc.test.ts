@@ -473,6 +473,24 @@ describe("OIDC sign-in", () => {
     expect(cookieValue(setCookie(signedIn, "gs_sso"))).toBe("1");
   });
 
+  test("the prefilled schedule editor address survives OIDC sign-in while manual login goes to Schedules", async () => {
+    await setup();
+    const target = "/?new&repository=example-org%2Fapi&workflow=nightly.yml&ref=main";
+    const start = await browser(target);
+    const silent = await callbackFor(start, idp.refuse(start.headers.get("location")!, "login_required"));
+    const signedIn = await callbackFor(silent, idp.approve(silent.headers.get("location")!, ADA));
+    expect(signedIn.status).toBe(200);
+    expect(await signedIn.text()).toContain('content="0;url=/?new&amp;repository=example-org%2Fapi&amp;workflow=nightly.yml&amp;ref=main"');
+
+    // Manual token sign-in still redirects to plain Schedules.
+    const manual = await browser("/login", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: TEST_ORIGIN },
+      body: new URLSearchParams({ token: OPERATOR_TOKEN }),
+    });
+    expect([manual.status, manual.headers.get("location")]).toEqual([303, "/"]);
+  });
+
   // access_denied is the person cancelling; login_required again shows the interactive attempt cannot start another.
   test.each(["access_denied", "login_required"])("an interactive sign-in answered with %s ends at manual login without another redirect", async (error) => {
     await setup();

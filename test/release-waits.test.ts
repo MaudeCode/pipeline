@@ -114,6 +114,10 @@ test("releaseRepositoryActions orders suggested bumps, deduplicates Retry, and d
   expect(loading.patch?.disabled).toBe(true);
   expect(loading.github.href).toBe("https://github.com/acme-labs/site");
   expect(loading.github.disabled).toBeUndefined();
+  expect(loading.newSchedule.label).toBe("New schedule in this repository…");
+  expect(loading.newSchedule.href).toBe("/?new&repository=acme-labs%2Fsite");
+  expect(loading.newSchedule.disabled).toBeUndefined();
+  expect(loading.menu.flat().some((a) => Boolean(a && a.label === "New schedule in this repository…"))).toBe(true);
   expect(loading.remove?.danger).toBe(true);
   expect(loading.remove?.disabled).toBeUndefined();
 

@@ -11,7 +11,14 @@ import { installedRepositories, repositorySelects } from "./repositories.js";
 
 const FIELDS = ["name", "repository", "workflow", "ref", "cron", "timezone", "inputs"];
 const BROWSER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** Valid `owner/repo` shape for a URL-prefilled repository; malformed values are left blank. */
+const REPO_SHAPE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+/** Safe Git ref characters when `/api/refs` cannot supply the full branch list. */
+const SAFE_REF = /^(?![/-])(?!.*(?:\.\.|\/\/|@\{|\.lock$|\/$|\.$|(?:^|\/)\.))[^\x00-\x20\x7f~^:?*[\\<>]{1,255}$/;
+const WORKFLOWS_DIR = ".github/workflows/";
 const field = (/** @type {string} */ id) => /** @type {HTMLInputElement} */ ($(id));
+/** Name for a duplicated schedule: "<name> copy", trimmed to the 100-character limit when needed. @param {string} name */
+const copyName = (name) => (name.length + 5 <= 100 ? `${name} copy` : `${name.slice(0, 95).trimEnd()} copy`);
 
 /**
  * Mount the schedule editor dialog and its workflow, ref, time zone, and cron builder controls.
@@ -39,6 +46,7 @@ export function scheduleEditor({ onSaved }) {
     // A blank name takes the workflow's, so most schedules need no typing here.
     const name = field("f-name");
     if (!name.value.trim()) name.value = workflowPicker.input.value;
+    $("e-workflow").textContent = "";
   });
   const refPicker = new Combobox("ref");
   const timezonePicker = new Combobox("timezone", () => {
@@ -47,8 +55,13 @@ export function scheduleEditor({ onSaved }) {
   });
   timezonePicker.input.addEventListener("input", () => (timezoneEdited = true));
 
-  /** Fill the workflow and ref pickers for the selected repository, keeping the given values. @param {string} workflow @param {string} ref */
-  async function loadRepositoryOptions(workflow, ref) {
+  /**
+   * Fill the workflow and ref pickers for the selected repository.
+   * When `keepUnknown` is true (editing or duplicating an existing schedule), unlisted values stay selectable as `(not found)`.
+   * When false (prefilling a new schedule from a URL), unknown workflows, tags, or invalid refs are left for the person.
+   * @param {string} workflow @param {string} ref @param {{ keepUnknown?: boolean }} [options]
+   */
+  async function loadRepositoryOptions(workflow, ref, { keepUnknown = true } = {}) {
     editorReads.cancel();
     const load = ++repositoryLoad;
     const repository = /** @type {HTMLSelectElement} */ ($("f-repository")).value;
@@ -58,6 +71,7 @@ export function scheduleEditor({ onSaved }) {
       refPicker.disable("Choose a repository first");
       return;
     }
+    const workflowInput = workflow.startsWith(WORKFLOWS_DIR) ? workflow.slice(WORKFLOWS_DIR.length) : workflow;
     const query = `?repository=${encodeURIComponent(repository)}`;
     workflowPicker.disable("Loading workflows…");
     refPicker.disable("Loading branches and tags…");
@@ -67,15 +81,27 @@ export function scheduleEditor({ onSaved }) {
     if (workflows.status === "fulfilled") {
       const { workflows: list, filtered } = workflows.value;
       // A stored schedule may name its workflow by file or by ID; keep whichever it uses.
-      const stored = list.find((/** @type {any} */ w) => w.file === workflow || String(w.id) === workflow);
-      const options = list.map((/** @type {any} */ w) => ({ value: w === stored ? workflow : w.value, label: w.name, detail: w.file }));
-      workflowPicker.setOptions(keepCurrent(options, workflow), true);
-      workflowPicker.value = workflow;
+      const stored = workflowInput
+        ? list.find((/** @type {any} */ w) => w.file === workflowInput || String(w.id) === workflowInput || w.value === workflowInput)
+        : undefined;
+      const selectedWorkflow = stored ? (keepUnknown ? workflowInput : stored.value) : (keepUnknown ? workflowInput : "");
+      const options = list.map((/** @type {any} */ w) => ({ value: w === stored ? selectedWorkflow : w.value, label: w.name, detail: w.file }));
+      workflowPicker.setOptions(keepUnknown ? keepCurrent(options, selectedWorkflow) : options, true);
+      workflowPicker.value = selectedWorkflow;
+      if (!keepUnknown && stored && !field("f-name").value.trim()) {
+        field("f-name").value = stored.name;
+      }
       if (!filtered) $("h-workflow").textContent = "Includes workflows without a workflow_dispatch trigger. Grant the GitHub App Contents: read to list only those it can run.";
-      if (!list.length) $("e-workflow").textContent = filtered ? "No workflows with a workflow_dispatch trigger" : "No active workflows";
+      if (!list.length) {
+        $("e-workflow").textContent = filtered ? "No workflows with a workflow_dispatch trigger" : "No active workflows";
+      } else if (!keepUnknown && workflowInput && !stored) {
+        $("e-workflow").textContent = filtered
+          ? `${workflowInput} was not found or has no workflow_dispatch trigger`
+          : `${workflowInput} was not found`;
+      }
     } else {
-      workflowPicker.setOptions(keepCurrent([], workflow), false);
-      workflowPicker.value = workflow;
+      workflowPicker.setOptions(keepUnknown ? keepCurrent([], workflowInput) : [], false);
+      workflowPicker.value = keepUnknown ? workflowInput : "";
       $("e-workflow").textContent = workflows.reason.message;
     }
 
@@ -85,15 +111,25 @@ export function scheduleEditor({ onSaved }) {
         ...branches.map((/** @type {string} */ b) => ({ value: b, label: b, detail: b === defaultBranch ? "default branch" : "" })),
         ...tags.map((/** @type {string} */ t) => ({ value: t, label: t, detail: "tag" })),
       ];
-      const selected = ref || defaultBranch;
+      /** @type {string} */
+      let selected;
+      if (keepUnknown) {
+        selected = ref || defaultBranch;
+      } else if (!ref) {
+        selected = defaultBranch;
+      } else if (available && !truncated) {
+        selected = branches.includes(ref) ? ref : defaultBranch;
+      } else {
+        selected = SAFE_REF.test(ref) && !(tags.includes(ref) && !branches.includes(ref)) ? ref : defaultBranch;
+      }
       // A truncated or unavailable list cannot be the whole truth, so typed refs stay allowed.
-      refPicker.setOptions(available && !truncated ? keepCurrent(options, selected) : options, available && !truncated);
+      refPicker.setOptions(available && !truncated ? (keepUnknown ? keepCurrent(options, selected) : options) : options, available && !truncated);
       refPicker.value = selected;
       if (!available) $("h-ref").textContent = "Grant the GitHub App Contents: read to choose from branches and tags.";
       else if (truncated) $("h-ref").textContent = "Showing the first 1,000 branches and tags; others can be typed.";
     } else {
       refPicker.setOptions([], false);
-      refPicker.value = ref;
+      refPicker.value = keepUnknown ? ref : "";
       $("e-ref").textContent = refs.reason.message;
     }
   }
@@ -196,6 +232,10 @@ export function scheduleEditor({ onSaved }) {
 
   for (const id of ["f-repeat", "f-weekday", "f-monthday", "f-time", "f-minute"]) $(id).addEventListener("input", syncCron);
   $("f-cron").addEventListener("input", previewCron);
+  $("editor").addEventListener("close", () => {
+    editorReads.cancel();
+    repositoryLoad++;
+  });
 
   /** In-flight or completed load of `/api/meta`; retried on failure or bfcache restore so the editor is never left empty. @type {Promise<void> | null} */
   let optionsLoad = null;
@@ -223,26 +263,43 @@ export function scheduleEditor({ onSaved }) {
     return pending;
   }
 
-  return {
-    /** Open the editor for a new schedule or an existing one. @param {any} [s] */
-    open(s) {
-      editingId = s?.id ?? null;
-      timezoneEdited = false;
-      $("editor-heading").textContent = s ? `Edit ${s.name}` : "New schedule";
-      dialog.open((form) => {
-        if (s) {
-          for (const f of FIELDS) {
-            if (f === "repository") continue;
-            const input = /** @type {HTMLInputElement} */ (form.elements.namedItem(f));
-            input.value = f === "inputs" ? JSON.stringify(s.inputs, null, 2) : s[f];
-          }
+  /**
+   * Open the editor for a new schedule, an existing one, a duplicate, or a URL prefill.
+   * @param {any} [s]
+   * @param {{ duplicate?: boolean, prefill?: { repository?: string, workflow?: string, ref?: string } }} [options]
+   */
+  function open(s, options = {}) {
+    const duplicate = Boolean(s && options.duplicate);
+    const prefill = !s ? options.prefill : undefined;
+    editingId = s && !duplicate ? s.id : null;
+    timezoneEdited = Boolean(s?.timezone);
+    $("editor-heading").textContent = s && !duplicate ? `Edit ${s.name}` : "New schedule";
+    const repo = s ? s.repository : (prefill?.repository && REPO_SHAPE.test(prefill.repository) ? prefill.repository : "");
+    dialog.open((form) => {
+      if (s) {
+        for (const f of FIELDS) {
+          if (f === "repository") continue;
+          const input = /** @type {HTMLInputElement} */ (form.elements.namedItem(f));
+          input.value = f === "name" && duplicate ? copyName(s.name) : f === "inputs" ? JSON.stringify(s.inputs, null, 2) : s[f];
         }
-        repositories.choose(s?.repository);
-        timezonePicker.value = s?.timezone ?? defaultZone;
-        showCron(s?.cron ?? "0 3 * * *");
-      });
-      void ensureOptions();
-      void loadRepositoryOptions(s?.workflow ?? "", s?.ref ?? "");
+      }
+      repositories.choose(repo);
+      timezonePicker.value = s?.timezone ?? defaultZone;
+      showCron(s?.cron ?? "0 3 * * *");
+    });
+    void ensureOptions();
+    void loadRepositoryOptions(s ? s.workflow : (prefill?.workflow ?? ""), s ? s.ref : (prefill?.ref ?? ""), { keepUnknown: Boolean(s) });
+  }
+
+  return {
+    open,
+    /** Open the editor as a new schedule copied from `s` with "<name> copy". @param {any} s */
+    duplicate(s) {
+      open(s, { duplicate: true });
+    },
+    /** Open the editor for a new schedule prefilled from `/?new&repository=…&workflow=…&ref=…`. @param {{ repository?: string, workflow?: string, ref?: string }} prefill */
+    openPrefill(prefill) {
+      open(undefined, { prefill });
     },
   };
 }

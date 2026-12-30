@@ -70,12 +70,21 @@ export type RefType = "branch" | "tag";
 /** GitHub Actions events whose `head_branch` is always a branch, never a tag. */
 const BRANCH_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group", "schedule"]);
 
+/** Strip any `@ref` suffix from GitHub's workflow `path`, returning null when absent or empty. */
+function workflowPath(path: string | null): string | null {
+  if (!path) return null;
+  const at = path.indexOf("@");
+  const clean = (at >= 0 ? path.slice(0, at) : path).trim();
+  return clean || null;
+}
+
 /** A GitHub run as the API shows it. `active` says whether it can still change, so a page knows to keep following it. */
 export function runView(r: WorkflowRun, repository: string, refType?: RefType) {
   return {
     id: r.id,
     repository,
     workflow: r.name,
+    workflowPath: workflowPath(r.path),
     title: r.title,
     event: r.event,
     branch: r.headBranch,

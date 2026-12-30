@@ -18,6 +18,7 @@ export type WorkflowRun = {
   id: number;
   /** The workflow's name, and the run's own title (a commit message, or the run-name). */
   name: string | null;
+  path: string | null;
   title: string | null;
   event: string;
   url: string;
@@ -38,6 +39,7 @@ export type RunFilter = { workflow?: string; branch?: string; event?: string; /*
 type RawRun = {
   id: number;
   name?: string | null;
+  path?: string | null;
   display_title?: string | null;
   event?: string;
   url: string;
@@ -55,6 +57,7 @@ function toRun(r: RawRun): WorkflowRun {
   return {
     id: r.id,
     name: r.name ?? null,
+    path: r.path ?? null,
     title: r.display_title ?? null,
     event: r.event ?? "",
     url: r.url,
