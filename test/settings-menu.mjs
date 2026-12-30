@@ -249,7 +249,7 @@ export async function checkSettingsMenu({ engine, origin, page, h, webhookSecret
   await menu.waitFor();
   assert.deepEqual(
     await menuLabels(),
-    ["Open in new tab", "Copy link", "Runs in this repository", "Open on GitHub", "Copy name"],
+    ["Open in new tab", "Copy link", "Runs in this repository", "New schedule in this repository…", "Open on GitHub", "Copy name"],
     `${engine}: repositoryLink inside Last delivery keeps its own repository menu`,
   );
   await page.keyboard.press("Escape");

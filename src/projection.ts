@@ -70,11 +70,15 @@ export type RefType = "branch" | "tag";
 /** GitHub Actions events whose `head_branch` is always a branch, never a tag. */
 const BRANCH_EVENTS = new Set(["pull_request", "pull_request_target", "merge_group", "schedule"]);
 
-/** Strip any `@ref` suffix from GitHub's workflow `path`, returning null when absent or empty. */
+/** Strip any `@ref` suffix from GitHub's workflow `path`, preserving `@` characters inside `.yml`/`.yaml` filenames. */
 function workflowPath(path: string | null): string | null {
-  if (!path) return null;
-  const at = path.indexOf("@");
-  const clean = (at >= 0 ? path.slice(0, at) : path).trim();
+  const trimmed = path?.trim() ?? "";
+  if (!trimmed) return null;
+  const yamlWithRef = trimmed.match(/^(.+?\.ya?ml)@.*$/i);
+  if (yamlWithRef) return yamlWithRef[1]!.trim() || null;
+  if (/\.ya?ml$/i.test(trimmed)) return trimmed;
+  const at = trimmed.indexOf("@");
+  const clean = (at >= 0 ? trimmed.slice(0, at) : trimmed).trim();
   return clean || null;
 }
 
