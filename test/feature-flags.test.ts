@@ -521,6 +521,24 @@ test("Store cleanup uses only the included numbered product and survives a lost 
   expect(tracker.writes).toBe(2);
 });
 
+test("a release notes edition is bounded by request size across all entries", async () => {
+  await shipment();
+  const own = await workflow(41, "release.yml");
+  const url = builds + "notes";
+  const { snapshotId } = (await h.call("GET", url, undefined, own)).body;
+  const notes = { snapshotId, expectedRevision: 0, requestId: "large-edition", reason: "Reviewed notes" };
+  const entries = Array.from({ length: 238 }, (_, i) => ({
+    sourceId: "change-" + i, summary: "Change " + i, approved: true,
+  }));
+  // Each summary is valid on its own. Rejection must leave the revision available.
+  const large = entries.map(entry => ({ ...entry, summary: entry.summary.padEnd(600, ".") }));
+  expect((await h.call("POST", url, { ...notes, entries: large }, own)).status).toBe(400);
+  expect((await h.call("POST", url, { ...notes, entries }, own)).status).toBe(200);
+  expect((await h.call("GET", url, undefined, own)).body.beta.delta).toEqual(
+    entries.map(({ sourceId, summary }) => ({ sourceId, text: summary, highlights: [] })),
+  );
+});
+
 test("a trusted run saves the notes of its own reservation and of no other build", async () => {
   const { report } = await shipment();
   const send = (body: object, headers: Record<string, string>) => h.call("POST", builds + "notes", body, headers);

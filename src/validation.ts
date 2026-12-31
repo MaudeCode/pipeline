@@ -458,7 +458,7 @@ export function noteWrite(body: Record<string, unknown>) {
   const { runId, snapshotId } = body;
   if (!change || Object.keys(body).length !== 7 || typeof runId !== "string" || !/^[1-9]\d{0,15}$/.test(runId) ||
       typeof snapshotId !== "string" || !/^[a-f0-9-]{36}$/.test(snapshotId) || !Array.isArray(body.entries) ||
-      body.entries.length > 200 || JSON.stringify(body).length > 128_000) return null;
+      JSON.stringify(body).length > 128_000) return null;
   const entries: NoteEntry[] = [];
   const sources = new Set<string>();
   const launches = new Set<string>();
