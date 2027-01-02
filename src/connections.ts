@@ -27,7 +27,8 @@ function sealingKey(operatorToken: string, salt: Buffer) {
 }
 
 export function seal(connections: Connections, operatorToken: string): string {
-  const salt = randomBytes(16);
+  // The key in hand serves again, as each seal has an iv of its own. One made for contents cut short has too little salt.
+  const salt = last?.operatorToken === operatorToken && last.salt.length === 16 ? last.salt : randomBytes(16);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", sealingKey(operatorToken, salt), iv);
   const sealed = Buffer.concat([cipher.update(JSON.stringify(connections), "utf8"), cipher.final()]);
