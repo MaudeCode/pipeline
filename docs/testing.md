@@ -9,11 +9,12 @@ Every added or changed test passes the `test-audit` skill's authoring gate and i
 | clock | Server: `harness()` (`test/harness.ts`) gives the app and the fake GitHub one clock. Move it with `h.clock`, and take fixture times from `h.now()`. Browser: `installPausedClock(page)`, then `page.clock.fastForward()`. |
 | snapshot | Browser: wait for the state only this action creates (`locator.waitFor`, `page.waitForFunction`), then assert on it. Something that follows a scroll or a resize has not moved until that event has been delivered. |
 | unheld | `holdRoute(page, url)` (`test/browser-helpers.mjs`) holds a request until the test releases it. Its `route` fails by name when no such request comes. `within(promise, "what", ms)` puts a limit on any other promise. |
-| ready | `atRest(page)` once animations matter, `setViewport(page, width, height)` for a resize, `trackReads(page)` and `readsFinished(page)` around the reads of Runs and Releases. |
+| ready | `atRest(page)` once animations matter, `setViewport(page, width, height)` for a resize, which also lets the page hear of it, `trackReads(page)` and `readsFinished(page)` around the reads of Runs and Releases. |
 | leak | Each browser case has its own browser, server, database and fake GitHub. Server tests get a database each and call `h.cleanup()`. |
 | fake | `FakeGitHub` answers for GitHub and `FakeOidc` for Pocket ID. Teach them a new answer; do not stub one inside a test. |
-| oversized | One behaviour per case. Start in the state just before it, and add it to `cases` in `scripts/check-web-app.mjs` under its own name. |
-| heavy | A browser case is for layout, focus, scrolling, navigation, history and live connections. HTML the server sends is checked in `test/page-markup.test.ts`, client logic in a Bun test. |
+| oversized | One behaviour per case. A case opens on a blank signed-in page: start in the state just before the behaviour, and add it to `cases` in `scripts/check-web-app.mjs` under its own name. |
+| heavy | A browser case is for layout, focus, scrolling, navigation, history and live connections. HTML the server sends is checked in `test/page-markup.test.ts`, client logic in a Bun test. What a menu offers, in what order and when is `test/actions.test.ts`, over the states of the demo world; what the release form offers is `test/release-waits.test.ts`. In the browser a page opens its menu once and runs one action (`openMenuOn`, `chooseFrom`, `captureCopies`). |
+| sizes | `atEverySize(demo, state, look)` resizes the page as it stands through all six sizes, measures it and takes its picture. Open a state once and check there only what the size changes: overflow, reach, scrolling, navigation. |
 
 ## Limits
 

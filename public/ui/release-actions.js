@@ -25,6 +25,44 @@ const AWAIT_RUNS_MS = 2 * 60_000;
 const failedTag = (v) => (v?.attempt?.state === "failed" ? v.attempt.tag : "");
 /** The tag each choice would cut: the next versions, and the failed one to retry. @param {any} v @returns {Record<string, string>} */
 const choices = (v) => ({ ...v?.next, retry: failedTag(v) });
+/** The tag a choice in the form would cut. @param {any} v @param {string} bump @param {string} custom */
+const tagOf = (v, bump, custom) => (bump === "custom" ? custom.trim() : (choices(v)[bump] ?? ""));
+
+/**
+ * What the cut form offers for a repository's state, and the version it has chosen.
+ * @param {any} v
+ * @param {object} now
+ * @param {string} now.bump the choice as it stands
+ * @param {string} now.custom what was typed as a version
+ * @param {boolean} now.chosen whether the person made that choice
+ * @param {string} now.offeredRetry the failed version Retry was last made the choice for
+ * @param {boolean} now.fresh
+ * @param {string} now.cutting the version being cut
+ */
+export function releaseForm(v, { bump, custom, chosen, offeredRetry, fresh, cutting }) {
+  const failed = failedTag(v);
+  // The bump the commits call for is the choice until the person makes one, unless a failed version is waiting. A
+  // refresh that changes the suggestion changes the line under the choices, never a choice the person made.
+  const suggested = failed ? null : v?.suggested;
+  if (suggested?.bump && !chosen) bump = suggested.bump;
+  // A version that has just failed, here or while being followed, becomes the choice once. After that the choice is
+  // the person's, and a refresh leaves it alone.
+  else if (failed && failed !== offeredRetry) bump = "retry";
+  else if (v && !failed && bump === "retry") bump = "patch";
+  const tag = tagOf(v, bump, custom);
+  const at = v && `${v.defaultBranch} at ${v.head.sha.slice(0, 7)}`;
+  return {
+    bump,
+    tags: choices(v),
+    // The failed version is offered once, as Retry, not again as the bump that happens to equal it.
+    hidden: failed ? BUMP_ORDER.filter((b) => v.next[b] === failed) : ["retry"],
+    hint: suggested ? (suggested.bump ? `${BUMPS[suggested.bump]} suggested · ${suggested.reason}` : suggested.reason) : failed ? `Retry suggested · ${v.attempt.badge.label}` : "",
+    label: cutting ? `Cutting ${cutting}…` : tag ? `Cut ${tag}` : "Cut release",
+    disabled: Boolean(cutting) || !fresh || !tag,
+    effect: !v ? "" : v.mode === "dispatch" ? `Starts the release workflow on ${at}` : `Tags ${at} and starts the release workflow`,
+  };
+}
+
 /** The version eligible for public testing. @param {any} v */
 export const publicTag = (v) => v?.rebuild?.publicTag ?? v?.latest?.tag;
 /** The promotion run the view shows for the latest release, if any. @param {any} v */
@@ -324,7 +362,6 @@ export function releaseActions({ selected, view, fresh, isLinked, repositories, 
   const customRadio = /** @type {HTMLInputElement} */ ($("f-bump-custom"));
   const customChoice = form.querySelector(".version-choice");
   const cutButton = /** @type {HTMLButtonElement} */ ($("cut-button"));
-  const retry = /** @type {HTMLInputElement} */ (form.querySelector('input[value="retry"]'));
   const preflight = readGroup();
 
   /** The failed version Retry was last made the choice for. */
@@ -368,11 +405,10 @@ export function releaseActions({ selected, view, fresh, isLinked, repositories, 
   /** Whether a deployment to an environment is on its way. @param {any} v @param {Environment} environment @param {string | null | undefined} [repository] */
   const deploymentActive = (v, environment, repository = selected()) => Boolean(v?.deployment?.[environment].latestRun?.active || waiting(environment, v, repository));
 
+  /** The choice as it stands. */
+  const chosenBump = () => String(new FormData(form).get("bump"));
   /** The tag the form would cut. */
-  function chosenTag() {
-    const bump = new FormData(form).get("bump");
-    return bump === "custom" ? customTag.value.trim() : (choices(view())[String(bump)] ?? "");
-  }
+  const chosenTag = () => tagOf(view(), chosenBump(), customTag.value);
 
   /** Back to no choice of the person's, so the suggestion is made the choice again. */
   function resetForm() {
@@ -389,32 +425,20 @@ export function releaseActions({ selected, view, fresh, isLinked, repositories, 
 
   function syncForm() {
     const v = view();
-    // Retry comes first and is the default while there is a failed version; otherwise Patch is.
-    /** @type {HTMLElement} */ (retry.parentElement).hidden = !failedTag(v);
-    // The failed version is offered once, as Retry, not again as the bump that happens to equal it.
-    for (const bump of BUMP_ORDER) {
-      const choice = /** @type {HTMLElement} */ (form.querySelector(`input[value="${bump}"]`)?.parentElement);
-      choice.hidden = Boolean(failedTag(v)) && v.next[bump] === failedTag(v);
+    const { bump, tags, hidden, hint, label, disabled, effect } = releaseForm(v, {
+      bump: chosenBump(), custom: customTag.value, chosen, offeredRetry, fresh: fresh(), cutting: cuttingTag(),
+    });
+    for (const radio of /** @type {NodeListOf<HTMLInputElement>} */ (form.querySelectorAll('input[name="bump"]'))) {
+      if (radio !== customRadio) /** @type {HTMLElement} */ (radio.parentElement).hidden = hidden.includes(radio.value);
+      if (radio.value === bump) radio.checked = true;
     }
-    if (v && !failedTag(v) && retry.checked) /** @type {HTMLInputElement} */ (form.querySelector('input[value="patch"]')).checked = true;
-    // A version that has just failed, here or while being followed, becomes the choice once. After that the choice is
-    // the person's, and a refresh leaves it alone.
-    if (failedTag(v) && failedTag(v) !== offeredRetry) retry.checked = true;
     if (v) offeredRetry = failedTag(v);
-    // The bump the commits call for is the choice until the person makes one, unless a failed version is waiting. A
-    // refresh that changes the suggestion changes the line under the choices, never a choice the person made.
-    const suggested = failedTag(v) ? null : v?.suggested;
-    if (suggested?.bump && !chosen) /** @type {HTMLInputElement} */ (form.querySelector(`input[value="${suggested.bump}"]`)).checked = true;
-    $("h-suggested").textContent = suggested ? (suggested.bump ? `${BUMPS[suggested.bump]} suggested · ${suggested.reason}` : suggested.reason) : failedTag(v) ? `Retry suggested · ${v.attempt.badge.label}` : "";
-    for (const code of form.querySelectorAll("code[data-tag]")) code.textContent = choices(v)[/** @type {HTMLElement} */ (code).dataset.tag ?? ""] ?? "";
-    const tag = chosenTag();
-    const activeCut = cuttingTag();
-    const label = /** @type {HTMLElement} */ (cutButton.querySelector("span"));
-    const nextLabel = activeCut ? `Cutting ${activeCut}…` : tag ? `Cut ${tag}` : "Cut release";
-    if (label.textContent !== nextLabel) label.textContent = nextLabel;
-    cutButton.disabled = Boolean(activeCut) || !fresh() || !tag;
-    const at = v && `${v.defaultBranch} at ${v.head.sha.slice(0, 7)}`;
-    $("h-cut").textContent = !v ? "" : v.mode === "dispatch" ? `Starts the release workflow on ${at}` : `Tags ${at} and starts the release workflow`;
+    $("h-suggested").textContent = hint;
+    for (const code of form.querySelectorAll("code[data-tag]")) code.textContent = tags[/** @type {HTMLElement} */ (code).dataset.tag ?? ""] ?? "";
+    const span = /** @type {HTMLElement} */ (cutButton.querySelector("span"));
+    if (span.textContent !== label) span.textContent = label;
+    cutButton.disabled = disabled;
+    $("h-cut").textContent = effect;
   }
 
   /**

@@ -1,6 +1,6 @@
 // Run with Bun so the disposable API harness can be imported. Browser binaries belong to Playwright.
 import { checkAnswerAge } from "../test/answer-age.mjs";
-import { atRest, required, retainedAfterRefresh, signInDemoPage, trackPageDiagnostics } from "../test/browser-helpers.mjs";
+import { atEverySize, atRest, openSignedInPage, required, retainedAfterRefresh, trackPageDiagnostics } from "../test/browser-helpers.mjs";
 import { checkConnections } from "../test/connections-page.mjs";
 import { checkContextMenu } from "../test/context-menu.mjs";
 import { checkDialogPopover } from "../test/dialog-popover.mjs";
@@ -11,7 +11,7 @@ import * as controls from "../test/interactive-controls.mjs";
 import { checkLiveEvents, checkLiveRefreshes } from "../test/live-events.mjs";
 import { checkOidcFlows } from "../test/oidc-flows.mjs";
 import { checkRelay, checkRelayPages } from "../test/relay-page.mjs";
-import { checkReleaseFlows } from "../test/release-flows.mjs";
+import { checkReleaseFlows, checkReleaseLoading } from "../test/release-flows.mjs";
 import { checkReleaseMenu } from "../test/release-menu.mjs";
 import { checkReturnReads } from "../test/return-reads.mjs";
 import { checkRunActions } from "../test/run-actions.mjs";
@@ -23,7 +23,7 @@ import { checkSettingsMenu } from "../test/settings-menu.mjs";
 import * as slow from "../test/slow-github.mjs";
 import { checkStateRaces } from "../test/state-races.mjs";
 import { checkTouchMenu } from "../test/touch-menu.mjs";
-import { checkViewportMatrix } from "../test/viewport-matrix.mjs";
+import * as layout from "../test/viewport-matrix.mjs";
 import { checkWebhooksWorking } from "../test/webhooks-working.mjs";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -40,15 +40,6 @@ console.log(`Screenshots in ${out}`);
 mkdirSync(out, { recursive: true });
 /** @type {[number, number][]} */
 const sizes = [[382, 580], [594, 368], [385, 571], [669, 867], [951, 585], [1440, 900]];
-
-/** @param {import("playwright-core").Page} page @param {string} engine @param {string} prefix @param {boolean} settle */
-const shotSizes = (page, engine, prefix, settle) => async (/** @type {string} */ state) => {
-  for (const [width, height] of sizes) {
-    await page.setViewportSize({ width, height });
-    if (settle) await atRest(page);
-    await page.screenshot({ path: `${out}/${engine}-${width}-${prefix}-${state}.png` });
-  }
-};
 
 /**
  * How long a case may take before it fails by name. Playwright gives up on its own waits after 30 seconds and says
@@ -69,7 +60,7 @@ async function check(engine, browser, group, run) {
   try {
     const idp = await FakeOidc.start();
     provider = idp;
-    const h = await harness({ realTime: group !== "releases" && group !== "release-menu", start: new Date().toISOString(), demo: true, env: {
+    const h = await harness({ realTime: !["release-loading", "releases", "release-menu"].includes(group), start: new Date().toISOString(), demo: true, env: {
       DISPATCH_TIMEOUT_SECONDS: "10", PIPELINE_VERSION: "2.8.0",
       OIDC_ISSUER_URL: idp.issuer, OIDC_CLIENT_ID: idp.clientId, OIDC_CLIENT_SECRET: idp.clientSecret,
       PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "admins",
@@ -90,9 +81,8 @@ async function check(engine, browser, group, run) {
     /** @type {ReturnType<typeof trackPageDiagnostics> | undefined} */
     let diagnostics;
     try {
-      const page = await context.newPage();
+      const page = await openSignedInPage(context, h, origin);
       diagnostics = trackPageDiagnostics(page);
-      await signInDemoPage(page, origin);
       await within(run({
         engine, origin, out, sizes, browser, context, page, h, idp, webhookSecret,
         atRest: () => atRest(page),
@@ -113,8 +103,7 @@ async function check(engine, browser, group, run) {
   }
 }
 
-// Start the long journeys first. The remaining workers take one viewport at a
-// time, so adding a size never increases the number of browsers or active cases.
+// Start the long journeys first.
 /** @type {Map<string, (demo: import("../test/browser-helpers.mjs").Demo) => Promise<void>>} */
 const cases = new Map([
   ["slow-visits", slow.checkSlowVisits],
@@ -127,12 +116,14 @@ const cases = new Map([
   ["live", checkLiveEvents],
   ["runs", checkRunsWebhook],
 ]);
-for (const size of sizes) {
-  const name = String(size[0]);
-  assert(!cases.has(name), `Duplicate viewport or case ${name}`);
-  cases.set(name, demo => checkViewportMatrix(demo, size));
-}
-// Keep short cases at the end to fill gaps as workers finish the viewport tour.
+// Each resizes what it shows through every size, so a size is checked without another browser or visit.
+cases.set("page-sizes", layout.checkPageSizes);
+cases.set("list-sizes", layout.checkListSizes);
+cases.set("release-sizes", layout.checkReleaseSizes);
+cases.set("form-sizes", layout.checkFormSizes);
+cases.set("phone-panes", layout.checkPhonePanes);
+cases.set("wide-panes", layout.checkWidePanes);
+// Keep short cases at the end to fill gaps as workers finish the long ones.
 cases.set("oidc", checkOidcFlows);
 cases.set("dialogs", checkDialogPopover);
 cases.set("context-menu", checkContextMenu);
@@ -146,6 +137,8 @@ cases.set("run-actions", checkRunActions);
 cases.set("run-jobs", controls.checkRunJobs);
 cases.set("token-editor", controls.checkTokenEditor);
 cases.set("release-versions", controls.checkReleaseVersions);
+cases.set("release-states", controls.checkReleaseStates);
+cases.set("filters", controls.checkFilters);
 cases.set("history-reasons", controls.checkHistoryReasons);
 cases.set("sidebar-names", controls.checkSidebarNames);
 cases.set("list-grip", controls.checkListGrip);
@@ -161,10 +154,11 @@ cases.set("release-builds", controls.checkReleaseBuilds);
 cases.set("release-removal", controls.checkReleaseRemoval);
 cases.set("relay", checkRelay);
 cases.set("relay-pages", checkRelayPages);
+cases.set("release-loading", checkReleaseLoading);
 cases.set("releases", checkReleaseFlows);
 cases.set("release-menu", checkReleaseMenu);
-cases.set("flag-import", ({ page, origin, engine }) => checkFlagImport(page, origin, shotSizes(page, engine, "flag", false)));
-cases.set("connections", ({ page, origin, h, engine }) => checkConnections(page, origin, h, shotSizes(page, engine, "connections", true)));
+cases.set("flag-import", demo => checkFlagImport(demo.page, demo.origin, state => atEverySize(demo, `flag-${state}`)));
+cases.set("connections", demo => checkConnections(demo.page, demo.origin, demo.h, state => atEverySize(demo, `connections-${state}`)));
 cases.set("flag-history", ({ page, origin }) => checkFlagHistory(page, origin));
 cases.set("flags", ({ page, origin }) => checkFlags(page, origin));
 cases.set("duo-recovery", duo.checkDuoRecovery);
@@ -195,7 +189,7 @@ assert.equal(new Set(groups).size, groups.length, "Browser case names must be un
  * them alone. Naming the engine and the case runs any of them in WebKit.
  */
 const BOTH_ENGINES = new Set([
-  ...sizes.map(([width]) => String(width)), ...groups.filter(group => group.startsWith("duo-")),
+  ...groups.filter(group => group.startsWith("duo-") || group.endsWith("-sizes") || group.endsWith("-panes")),
   "webhooks", "connections", "slow-visits", "background-stream", "return-to-editor", "oidc", "dialogs", "touch-menu",
   "list-grip", "pane-focus", "combobox-keys", "combobox-free-text", "combobox-place",
 ]);
@@ -224,7 +218,7 @@ await Promise.all(Array.from({ length: workers }, async () => {
     const browser = await type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
     try {
       if (group === "webhooks") {
-        const checked = checkWebhooksWorking(browser, sizes, (state, width) => `${out}/${engine}-${width}-webhook-${state}.png`);
+        const checked = checkWebhooksWorking({ browser, engine, out, sizes });
         await within(checked, `${engine} webhooks to finish`, CASE_LIMIT_MS);
       } else {
         await check(engine, browser, group, required(cases.get(group)));

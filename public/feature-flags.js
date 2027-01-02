@@ -3,6 +3,7 @@
 // that a single flag with its builds and history.
 import { api, following, readGroup, refresh, saveRevision, start } from "./lib/api.js";
 import { pageTitle, repositoryName, repositoryOwner, when } from "./lib/format.js";
+import { flagMenu, flagRepositoryMenu } from "./ui/actions.js";
 import { askRepository, confirmAction } from "./ui/confirm.js";
 import { block, detailHead, factList } from "./ui/detail.js";
 import { $, badge, bone, button, copyText, el, segmented, show, showCount, transition } from "./ui/elements.js";
@@ -11,7 +12,7 @@ import { releaseLink } from "./ui/flags.js";
 import { pickItem, skeletonList } from "./ui/list.js";
 import { contextMenu } from "./ui/menu.js";
 import { notify } from "./ui/notify.js";
-import { installedRepositories, repositoryActions, repositoryLink } from "./ui/repositories.js";
+import { installedRepositories, repositoryLink } from "./ui/repositories.js";
 import { splitPage } from "./ui/split.js";
 
 const path = "/api/feature-flags";
@@ -101,7 +102,7 @@ function render() {
     const url = new URL(a.href);
     url.searchParams.delete("flag");
     a.href = url.href;
-    contextMenu(a, () => repositoryMenuGroups(e.repository));
+    contextMenu(a, () => repositoryMenu(e.repository));
     return li;
   }));
   const chosen = enrolled.find(e => e.repository === split.selected);
@@ -184,37 +185,22 @@ function declarations({ repository, status }) {
   return [facts];
 }
 
-/** Context menu groups for an enrolled repository row or detail head. @param {string} repository @returns {import("./ui/menu.js").ActionGroup[]} */
-function repositoryMenuGroups(repository) {
-  const current = enrolled.find(item => item.repository === repository);
-  return [
-    [current?.status === "inconsistent" ? { label: "Import declarations", icon: "refresh-cw", run: () => importFrom(repository) } : null],
-    [{ label: "Releases", icon: "tag", href: "/releases?" + new URLSearchParams({ repository }) }],
-    repositoryActions(repository),
-  ];
+/** Context menu groups for an enrolled repository row or detail head. @param {string} repository */
+function repositoryMenu(repository) {
+  return flagRepositoryMenu(repository, enrolled.find(item => item.repository === repository)?.status, { importFlags: () => importFrom(repository) });
 }
 
-/** Context menu groups for a feature flag row or detail head. @param {string} repository @param {string} id @returns {import("./ui/menu.js").ActionGroup[]} */
-function flagMenuGroups(repository, id) {
+/** Context menu groups for a feature flag row or detail head. @param {string} repository @param {string} id */
+function menuOf(repository, id) {
   const current = enrolled.find(item => item.repository === repository)?.flags?.find(item => item.id === id);
-  if (!current) return [];
-  return [
-    [
-      current.hold && !current.retired && !current.stale ? { label: "Release hold", icon: "x", run: () => decide(current, "release_hold") } : null,
-      current.status === "inconsistent" ? { label: "Import declarations", icon: "refresh-cw", run: () => importFrom(current.repository) } : null,
-    ],
-    [
-      {
-        label: "Copy flag ID",
-        icon: "copy",
-        run: async () => {
-          if (!(await copyText(current.id))) throw new Error("Could not copy flag ID");
-          notify(`Copied ${current.id}`);
-        },
-      },
-      { label: "Releases", icon: "tag", href: "/releases?" + new URLSearchParams({ repository: current.repository }) },
-    ],
-  ];
+  return current ? flagMenu(current, {
+    releaseHold: () => decide(current, "release_hold"),
+    importFlags: () => importFrom(repository),
+    async copyId() {
+      if (!(await copyText(current.id))) throw new Error("Could not copy flag ID");
+      notify(`Copied ${current.id}`);
+    },
+  }) : [];
 }
 
 /** A repository's flags, each with where it ships. @param {Enrolled} e */
@@ -236,10 +222,10 @@ function drawRepository(e) {
     const { cleanup } = f;
     what.append(name, el("span", f.hold ? "On hold · " + f.hold : cleanup ? ["Cleanup " + cleanup.state, cleanup.ticket?.key].filter(Boolean).join(" · ") : f.rationale, "sub"));
     li.append(what, f.retired || f.stale ? badge(f) : audience(f, f.name + " ships in"));
-    contextMenu(li, () => flagMenuGroups(repository, f.id));
+    contextMenu(li, () => menuOf(repository, f.id));
     list.append(li);
   }
-  return [contextMenu(detailHead(repositoryName(repository), [repositoryLink(repository)], releaseLink(repository)), () => repositoryMenuGroups(repository)),
+  return [contextMenu(detailHead(repositoryName(repository), [repositoryLink(repository)], releaseLink(repository)), () => repositoryMenu(repository)),
     ...(stale ? [el("p", stale, "field-error")] : []),
     ...declarations(e),
     listed.length ? list : !flags && !stale ? skeletonList("rows", 4) : stale ? "" : el("p", flags?.length ? "No matching flags" : "No features declared", "muted")];
@@ -247,7 +233,7 @@ function drawRepository(e) {
 
 /** @param {any} f */
 function head(f) {
-  return contextMenu(detailHead(f.name, [repositoryLink(f.repository), " · ", f.id], releaseLink(f.repository)), () => flagMenuGroups(f.repository, f.id));
+  return contextMenu(detailHead(f.name, [repositoryLink(f.repository), " · ", f.id], releaseLink(f.repository)), () => menuOf(f.repository, f.id));
 }
 
 /** Review what the default branch declares, then record exactly that commit. @param {string} repository */

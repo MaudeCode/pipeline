@@ -59,7 +59,20 @@ export async function setViewport(page, width, height) {
     const expectedWidth = tabBar ? w : document.documentElement.dataset.side === "rail" ? 64 : 224;
     return Math.abs(side.getBoundingClientRect().width - expectedWidth) <= 1;
   }, [width, height]);
+  // A frame later, what listens for the resize has heard of it. Playwright counts the frames, as a page whose clock is paused gets none.
+  await page.waitForFunction(seen => seen.frames++ > 0, await page.evaluateHandle(() => ({ frames: 0 })));
   await atRest(page);
+}
+
+/** Resize the page as it stands through every size, narrow to wide, have `look` measure it and take its picture, unless `state` is null.
+ * @param {Pick<Demo, "page" | "engine" | "out" | "sizes">} demo @param {string | null} state
+ * @param {(width: number, height: number, at: string) => unknown} [look] `at` says where a failure was. */
+export async function atEverySize({ page, engine, out, sizes }, state, look) {
+  for (const [width, height] of sizes) {
+    await setViewport(page, width, height);
+    await look?.(width, height, [engine, width, state].filter(Boolean).join(" "));
+    if (state) await page.screenshot({ path: `${out}/${engine}-${width}-${state}.png` });
+  }
 }
 
 /** @param {import("playwright-core").Page} page @param {string} selector */
@@ -76,25 +89,51 @@ export function retainedAfterRefresh(page, selector) {
 }
 
 /** Submit the operator token on `/login` and wait for the redirect to `/`.
- * @param {import("playwright-core").Page} page @param {string} origin
- * @param {{ token?: string, holdEvents?: boolean, waitForDetail?: boolean }} [opts] */
-export async function signInPage(page, origin, opts = {}) {
-  const { token = OPERATOR_TOKEN, holdEvents = false, waitForDetail = false } = opts;
-  if (holdEvents) await page.route("**/api/events*", () => {});
+ * @param {import("playwright-core").Page} page @param {string} origin @param {string} [token] */
+export async function signInPage(page, origin, token = OPERATOR_TOKEN) {
   // With Pocket ID configured a fresh browser goes to the provider; the manual-login URL keeps the operator token.
   await page.goto(`${origin}/login`);
   await page.locator("#token").fill(token);
   await Promise.all([page.waitForURL(`${origin}/`), page.getByRole("button", { name: "Sign in", exact: true }).click()]);
-  if (waitForDetail) {
-    // WebKit can still be selecting the default schedule and loading its detail after the login redirect.
-    await page.waitForFunction(() => document.querySelector("#schedule-list a[aria-current]") && !document.querySelector("#detail .skeleton"));
-  }
 }
 
-/** Sign in with the operator token on a page whose real event stream is held pending.
- * @param {import("playwright-core").Page} page @param {string} origin */
-export function signInDemoPage(page, origin) {
-  return signInPage(page, origin, { holdEvents: true, waitForDetail: true });
+/** A blank page with the operator's session and its real event stream held pending. The case opens the page it is about, so none pays for another.
+ * @param {import("playwright-core").BrowserContext} context @param {import("./harness").Harness} h @param {string} origin */
+export async function openSignedInPage(context, h, origin) {
+  const [name = "", value = ""] = (await h.signIn()).cookie.split("=");
+  await context.addCookies([{ name, value, url: origin }]);
+  const page = await context.newPage();
+  await page.route("**/api/events*", () => {});
+  return page;
+}
+
+/** The context menu that is open. @param {import("playwright-core").Page} page */
+export const openMenu = page => page.locator('[role="menu"]:popover-open');
+
+/** Right-click `target`, which opens its menu. @param {import("playwright-core").Locator} target */
+export async function openMenuOn(target) {
+  await target.click({ button: "right" });
+  const menu = openMenu(target.page());
+  await menu.waitFor();
+  return menu;
+}
+
+/** Choose an action from the menu of `target`. @param {import("playwright-core").Locator} target @param {string} name */
+export async function chooseFrom(target, name) {
+  const menu = await openMenuOn(target);
+  await menu.getByRole("menuitem", { name, exact: true }).click();
+  await menu.waitFor({ state: "hidden" });
+}
+
+/** Keep what the page copies, as reading the clipboard needs a permission WebKit has not. Call it after every load.
+ * @param {import("playwright-core").Page} page */
+export async function captureCopies(page) {
+  const copied = await page.evaluateHandle(() => {
+    const copied = /** @type {string[]} */ ([]);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (/** @type {string} */ text) => void copied.push(text) } });
+    return copied;
+  });
+  return () => copied.evaluate(texts => texts.at(-1));
 }
 
 /** Wait for the page's `/api/events` EventSource response.

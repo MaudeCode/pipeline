@@ -1,4 +1,5 @@
 // @ts-check
+import { tokenActions } from "./ui/actions.js";
 import { confirmAction } from "./ui/confirm.js";
 import { block, detailHead, hero } from "./ui/detail.js";
 import { updateRows, pickItem } from "./ui/list.js";
@@ -72,7 +73,7 @@ function render() {
       off: !t.lastUsedAt,
     });
     split.link(a, t.id);
-    return contextMenu(li, () => tokenMenuGroups(t.id));
+    return contextMenu(li, () => tokenMenu(t.id));
   });
   renderDetail();
 }
@@ -98,48 +99,26 @@ function renderDetail() {
   show(pane, [t, Boolean(tokens.length)], () => t ? tokenDetails(t) : [el("p", tokens.length ? "Choose a token" : "")]);
 }
 
-/**
- * The actions for a token, defined once so the detail bar and the right-click menus share the same handlers and
- * confirmations. Each handler resolves the latest token by ID so a live refresh behind an open menu cannot act on
- * stale data.
- * @param {any} t
- */
-function tokenActions(t) {
+/** What a token's detail bar and menu offer. Each resolves the latest token, so a refresh behind an open menu cannot leave it acting on stale data. @param {any} t */
+function actionsFor(t) {
   const current = () => tokens.find((x) => x.id === t.id) ?? t;
-  /** @type {import("./ui/elements.js").Action} */
-  const edit = {
-    label: "Edit",
-    icon: "pencil",
-    run: async () => openEditor(current()),
-  };
-  /** @type {import("./ui/elements.js").Action} */
-  const copyName = {
-    label: "Copy name",
-    icon: "copy",
-    run: async () => {
+  return tokenActions({
+    async edit() {
+      openEditor(current());
+    },
+    async copyName() {
       const name = current().name;
       if (!(await copyText(name))) throw new Error("Could not copy token name");
       notify(`Copied ${name}`);
     },
-  };
-  /** @type {import("./ui/elements.js").Action} */
-  const regenerate = {
-    label: "Regenerate",
-    icon: "rotate-ccw",
-    run: async () => {
+    async regenerate() {
       const cur = current();
       if (!(await confirmAction({ title: `Regenerate ${cur.name}?`, body: "Its current secret stops working at once. The new one is shown once.", action: "Regenerate", danger: true }))) return;
       const { token, secret } = await api("POST", `/api/tokens/${cur.id}/regenerate`);
       showSecret(token.name, secret);
       await refresh();
     },
-  };
-  /** @type {import("./ui/elements.js").Action} */
-  const revoke = {
-    label: "Revoke",
-    icon: "ban",
-    danger: true,
-    run: async () => {
+    async revoke() {
       const cur = current();
       if (!(await confirmAction({ title: `Revoke ${cur.name}?`, body: "Its secret stops working at once. Schedules it created keep running.", action: "Revoke", danger: true }))) return;
       await api("DELETE", `/api/tokens/${cur.id}`);
@@ -147,26 +126,17 @@ function tokenActions(t) {
       if (split.selected === String(cur.id)) split.choose(null);
       await refresh();
     },
-  };
-  return { edit, copyName, regenerate, revoke };
+  });
 }
 
-/** @param {number} id @returns {import("./ui/menu.js").ActionGroup[]} */
-function tokenMenuGroups(id) {
+/** @param {number} id */
+function tokenMenu(id) {
   const t = tokens.find((x) => x.id === id);
-  if (!t) return [];
-  const { edit, copyName, regenerate, revoke } = tokenActions(t);
-  return [
-    [{ ...edit, label: "Edit…" }],
-    [copyName],
-    [{ ...regenerate, label: "Regenerate…", danger: true }, { ...revoke, label: "Revoke…", danger: true }],
-  ];
+  return t ? actionsFor(t).menu : [];
 }
 
 /** @param {any} t */
 function tokenDetails(t) {
-  const { edit, regenerate, revoke } = tokenActions(t);
-  const actions = [actionButton(edit), actionButton(regenerate), actionButton(revoke)];
   const used = el("div", undefined, "hero");
   used.append(...hero("Last used", t.lastUsedAt ? relativeEl(t.lastUsedAt) : "Never", t.lastUsedAt ? when(t.lastUsedAt) : "No request has been made with this token.", { off: !t.lastUsedAt }));
 
@@ -189,7 +159,7 @@ function tokenDetails(t) {
   } else repositories.append(el("p", "Every repository the GitHub App is installed on", "muted small"));
 
   return [
-    contextMenu(detailHead(t.name, `Created ${when(t.createdAt)}`, ...actions), () => tokenMenuGroups(t.id)),
+    contextMenu(detailHead(t.name, `Created ${when(t.createdAt)}`, ...actionsFor(t).bar.map((action) => actionButton(action))), () => tokenMenu(t.id)),
     used,
     lines("Access", access, "No access. Edit the token to grant some."),
     repositories,

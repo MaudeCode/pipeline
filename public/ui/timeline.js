@@ -16,7 +16,7 @@ import { notify } from "./notify.js";
  * @param {any} a an attempt view or null
  * @returns {Action[]}
  */
-function reviewActions(a) {
+export function reviewActions(a) {
   /** @type {Action[]} */
   const list = [];
   if (a && (a.needsReview || (a.dispatch.state === "accepted" && !a.run))) {
@@ -63,7 +63,7 @@ function reviewActions(a) {
  * @param {{ compact?: boolean, scheduleActions?: () => (Action | null | undefined | false)[] }} [options]
  * @returns {import("./menu.js").ActionGroup[]}
  */
-function dispatchMenuGroups(o, review, { compact = false, scheduleActions } = {}) {
+export function dispatchMenuGroups(o, review, { compact = false, scheduleActions } = {}) {
   const a = o.latestAttempt;
   const runUrl = a?.run
     ? (a.run.url || `https://github.com/${a.request.repository.split("/").map(encodeURIComponent).join("/")}/actions/runs/${a.run.id}`)

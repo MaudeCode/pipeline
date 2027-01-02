@@ -47,6 +47,9 @@ export async function checkRunJobs({ origin, page }) {
 
   assert.equal(await jobOpen(buildJob), true, `failed build job starts open`);
   assert.equal(await jobOpen(lintJob), false, `passing lint job starts closed`);
+  assert.match(required(await page.locator("#detail .block-head .muted").first().textContent()), /2 of 2 done · 1 failed/, `the jobs' tally`);
+  await lintJob.locator("summary strong").click();
+  assert.equal(await jobOpen(lintJob), true, `a job opens to its steps`);
   assert.equal(await page.locator("#detail .job summary button").count(), 0, `log buttons must not be nested inside <summary>`);
 
   const logHold = await holdRoute(page, "**/api/jobs/*/log*");
@@ -61,6 +64,7 @@ export async function checkRunJobs({ origin, page }) {
 
   await buildJob.getByRole("button", { name: "Show log" }).click();
   await page.locator("#detail pre.log").waitFor();
+  assert(await page.locator("#detail pre.log").evaluate((el) => el.textContent.includes("Error: tests failed") && el.scrollTop > 0), `the log opens at its end`);
   assert.equal(await jobOpen(buildJob), true, `build job remains open once log loads`);
   assert.equal(await page.locator("#detail .job summary button").count(), 0, `Hide log button must not be nested inside <summary>`);
   await buildJob.getByRole("button", { name: "Hide log" }).click();
@@ -526,7 +530,6 @@ export async function checkRunDetail({ origin, page, h }) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await trackReads(page);
   const webRun = required(h.fake.runs.find((r) => r.repository === "example-org/web"));
-  await page.evaluate(() => localStorage.removeItem("runs.view"));
   const runsListHold = await holdRoute(page, (url) => url.pathname === "/api/runs" && url.searchParams.get("repository") === "example-org/web");
   const runDetailHold = await holdRoute(page, (url) => url.pathname === `/api/runs/${webRun.id}`);
   await page.goto(`${origin}/runs?repository=example-org/web&run=${webRun.id}`);
@@ -587,7 +590,6 @@ export async function checkRunDetail({ origin, page, h }) {
 export async function checkReleaseDetail({ origin, page }) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await trackReads(page);
-  await page.evaluate(() => localStorage.removeItem("releases.views"));
   const releaseHold = await holdRoute(page, (url) => url.pathname === "/api/releases" && url.searchParams.get("repository") === "acme-labs/docs");
   await page.goto(origin + "/releases?repository=acme-labs/docs");
   await releaseHold.route;
@@ -679,4 +681,146 @@ export async function checkReleaseRemoval({ origin, page }) {
   await readsFinished(page);
   assert.equal(await page.locator("#detail").evaluate((el) => el.classList.contains("idle")), false, `Removing a release repository settles wide pane onto the next repository instead of idle`);
   assert.equal(await page.locator("#release").isVisible(), true, `Next repository detail is visible after removal`);
+}
+
+/** A list's filters narrow it, show as chips that remove them, and are part of the address, which Forward brings back.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkFilters({ origin, page }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const chips = page.locator(".filter-chips .chip");
+  const query = () => new URL(page.url()).searchParams;
+  /** @param {string} rows @param {(count: number) => boolean} enough */
+  const narrowed = async (rows, enough) => {
+    const count = await page.locator(rows).count();
+    assert(enough(count), `${rows}: ${count} after filtering`);
+  };
+
+  await page.goto(origin + "/runs");
+  const runs = page.locator("#run-list a");
+  await runs.filter({ hasText: "example-org/web" }).first().waitFor();
+  const listed = await runs.count();
+  await page.locator("#run-filter-button").click();
+  await page.locator("#run-q").fill("failure");
+  await narrowed("#run-list a", (n) => n > 0 && n < listed);
+  assert((await runs.evaluateAll((rows) => rows.map((a) => a.getAttribute("title") ?? ""))).every((title) => /failure/i.test(title)), "the search box lists only what it finds");
+  await page.locator("#run-filter-button.active").waitFor();
+  await page.locator("#run-q").fill("");
+  await page.locator("#run-repository").selectOption("example-org/api");
+  await runs.filter({ hasText: "CI on main" }).first().waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(query().get("repository"), "example-org/api", "the filter is in the URL");
+  // Forward across entries can land on a run in another repository than the one listed; it is restored, not dropped.
+  await runs.filter({ hasText: "CI on main" }).first().click();
+  const restored = page.url();
+  await page.goBack();
+  await page.waitForFunction((url) => location.href !== url, restored);
+  await chips.filter({ hasText: "api" }).click();
+  await runs.filter({ hasText: "example-org/web" }).first().waitFor();
+  assert.deepEqual([await chips.count(), query().has("repository")], [0, false], "removing its chip removes the filter");
+  await page.goForward();
+  await page.waitForFunction((url) => location.href === url, restored);
+  await page.locator("#detail h2", { hasText: "CI" }).waitFor();
+  assert.equal(query().get("repository"), "example-org/api", "Forward restores the repository filter with its run");
+
+  // The count of dispatches waiting for review is the way to them, and reads nothing but them.
+  await page.goto(origin + "/history");
+  const entries = page.locator("#history .timeline li:not(.skeleton)");
+  await entries.first().waitFor();
+  const every = await entries.count();
+  const reads = /** @type {string[]} */ ([]);
+  page.on("request", (request) => void reads.push(new URL(request.url()).pathname));
+  const attention = () => page.waitForFunction((all) => { const n = document.querySelectorAll("#history .timeline li").length; return n > 0 && n < all; }, every);
+  const everything = () => page.waitForFunction((all) => document.querySelectorAll("#history .timeline li").length === all, every);
+  await page.locator(".page-head .waiting").click();
+  await attention();
+  assert.deepEqual(reads.filter((path) => ["/api/schedules", "/api/occurrences"].includes(path)), ["/api/occurrences"], "filtering uses the current schedule choices");
+  assert.equal(query().get("outcome"), "attention", "the review count filters the history");
+  await chips.click();
+  await everything();
+  assert.match(required(await page.locator("#history .state a").first().getAttribute("href")), /^\/runs\?repository=/, "History opens runs in the site");
+  await page.locator("#history-filter-button").click();
+  await page.locator("#history-q").fill("needs review");
+  await narrowed("#history .timeline li", (n) => n === 1);
+  await page.locator("#history-q").fill("");
+  await narrowed("#history .timeline li", (n) => n === every);
+  // By repository and by outcome, which the server narrows.
+  await page.locator("#history-repository").selectOption("example-org/mobile");
+  await page.waitForFunction(() => document.querySelectorAll("#history .timeline li").length === 1);
+  await page.locator("#history-repository").selectOption("");
+  await everything();
+  await page.locator("#history-outcome").selectOption("attention");
+  await attention();
+
+  await page.goto(origin + "/");
+  await page.locator("#schedule-list a").first().waitFor();
+  await page.locator("#schedule-filter-button").click();
+  await page.locator("#schedule-repository").selectOption("example-org/web");
+  assert.deepEqual(await page.locator("#schedule-list .name").allTextContents(), ["Web smoke test"], "schedules narrow by repository");
+
+  await page.goto(origin + "/releases?patch=on");
+  await page.locator("#release-list a", { hasText: "mobile" }).waitFor();
+  await narrowed("#release-list a", (n) => n === 1);
+}
+
+/** What a release view says and offers in each state a repository can be in: shipped, failed, hosted, and built with no workflow to trust.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkReleaseStates({ origin, page, h }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await trackReads(page);
+  /** @param {string} repository */
+  const open = async (repository) => {
+    await page.goto(`${origin}/releases?repository=${repository}`);
+    await page.locator("#d-runs a").first().waitFor();
+    await readsFinished(page);
+    return (await h.call("GET", `/api/releases?repository=${repository}`)).body;
+  };
+  /** @param {string} name */
+  const fact = (name) => page.locator("#d-facts div").filter({ has: page.getByText(name, { exact: true }) });
+  const deployment = page.locator("#d-deployment");
+
+  await open("example-org/api");
+  const submission = fact("Submission run").getByRole("link", { name: /^Success\s*, run #\d+$/ });
+  assert.match((await submission.getAttribute("title")) ?? "", /^Success · run #\d+$/, "success belongs to the workflow, not Apple approval");
+  assert.equal(await page.locator("#h-suggested").textContent(), "Minor suggested · 1 feature since v1.4.0");
+  assert.equal(await page.locator("#cut-button").textContent(), "Cut v1.5.0", "the suggested bump is the default");
+
+  // A tag-last repository whose last version failed: the version shows as failed with its run, and comes first to cut again.
+  const cli = await open("acme-labs/cli");
+  await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor();
+  await page.locator("#d-runs a", { hasText: "Release v0.5.0" }).waitFor();
+  assert.equal(await page.locator("#cut-button").textContent(), "Cut v0.5.0", "a failed version is offered again first");
+  assert.equal(await page.locator("form code[data-tag]:visible").filter({ hasText: /^v0\.5\.0$/ }).count(), 1, "the failed version is offered once");
+  // The shipped build is a submission target, even when the next release failed.
+  await fact("Public testing").getByRole("button", { name: "Submit v0.4.0 for review", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Publish new build", exact: true }).click();
+  await page.locator("#ask h2", { hasText: "Publish another build of v0.4.0?" }).waitFor();
+  assert((await page.locator("#ask .facts").innerText()).includes(cli.head.sha.slice(0, 7)), "rebuild confirmation identifies the current head");
+  await page.locator("#ask .actions button", { hasText: "Cancel" }).click();
+
+  // Staging ahead of production offers its commit, production on staging's commit offers nothing, and a commit CI failed on says so.
+  for (const [repository, offered, blocked] of /** @type {const} */ ([["acme-labs/cli", 0, 1], ["acme-labs/site", 1, 0], ["example-org/web", 0, 0]])) {
+    const sha = (repository === "acme-labs/cli" ? cli : await open(repository)).deployment.staging.deployedSha.slice(0, 7);
+    await deployment.getByRole("button", { name: "Deploy staging", exact: true }).and(page.locator(":enabled")).waitFor();
+    assert.deepEqual([await deployment.getByRole("button", { name: `Promote ${sha}`, exact: true }).count(), await deployment.getByText(`${sha} can't be promoted: its CI did not pass`).count()], [offered, blocked], `${repository}: what production is offered`);
+  }
+
+  // An automatic patch release says when it is due, and its dialog holds the days.
+  await open("example-org/mobile");
+  await page.locator("#d-facts dd", { hasText: "v0.8.1 in" }).waitFor();
+  assert.equal(await deployment.isVisible(), false, "a repository without the workflows has no Deployment section");
+  await page.locator('#release-list a .mark[title="Automatic patch after 80 days"]').waitFor({ state: "attached" });
+  await page.locator('#d-head button.active[aria-label="Automatic patch after 80 days"]').click();
+  assert.equal(await page.locator("#f-patch-days").inputValue(), "80", "the dialog holds the days set");
+  await page.keyboard.press("Escape");
+  // The demo app has a declaration and no trusted build workflow. Stop before a confirmation could start a release.
+  await page.locator("#cut-button:not([disabled])").click();
+  await page.locator("#status", { hasText: "Configure a trusted distribution workflow" }).waitFor();
+  assert.equal(await page.locator("#ask").count(), 0, "a blocked build cannot offer a cut");
+  await page.locator("#status").click();
+  await page.locator("#build-filter-button").click();
+  await page.locator("#build-variant").selectOption("internalOnly");
+  await page.keyboard.press("Escape");
+  await page.locator("#build-list a").click();
+  await page.locator("#d-build").getByText("Offline reading improvements", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("build"), "apple-mobile-43");
 }

@@ -1,5 +1,6 @@
 // @ts-check
 // Workflow runs of one repository, and the chosen run's jobs, steps and logs, read from GitHub through /api.
+import { jobActions } from "./ui/actions.js";
 import { installedRepositories, repositoryChoices, repositoryLink } from "./ui/repositories.js";
 import { showChecked } from "./ui/checked.js";
 import { listFilters } from "./ui/filters.js";
@@ -170,68 +171,31 @@ const opensByItself = (job) => job.badge.tone === "error";
  * @type {WeakMap<HTMLElement, JobShellState>} */
 const jobState = new WeakMap();
 
-/**
- * "Show log" or "Hide log" action for a finished job, defined once so the row's icon button and its context menu
- * share the same condition and behavior. Null while the job is still running or queued.
- * @param {JobShellState} state
- * @returns {import("./ui/elements.js").Action | null}
- */
-function jobLogAction(state) {
-  const job = state.job;
-  if (!job || job.active) return null;
-  if (logs.has(job.id)) {
-    return {
-      label: "Hide log",
-      icon: "file-text",
-      active: true,
-      run: async () => {
-        logs.delete(job.id);
-        renderDetail();
-      },
-    };
-  }
-  return {
-    label: "Show log",
-    icon: "file-text",
-    run: async () => {
+/** What a job's log button and menu offer. @param {JobShellState} state */
+function actionsFor({ job }) {
+  const shown = logs.get(job.id);
+  return jobActions(job, Boolean(shown), {
+    async hideLog() {
+      logs.delete(job.id);
+      renderDetail();
+    },
+    async showLog() {
       const repo = home(split.selected) ?? (detail && "run" in detail ? detail.run.repository : "");
       const text = await detailReads.get(`/api/jobs/${job.id}/log?${new URLSearchParams({ repository: repo })}`);
       if (text === null) return;
       const pre = el("pre", text, "log");
       pre.tabIndex = 0;
-      pre.setAttribute("aria-label", `Log of ${state.job?.name ?? job.name}`);
+      pre.setAttribute("aria-label", `Log of ${job.name}`);
       logs.set(job.id, pre);
       opened.set(job.id, true);
       renderDetail();
       pre.scrollTop = pre.scrollHeight; // A failure is at the end.
     },
-  };
-}
-
-/** Context menu groups for a job in the Jobs block. @param {JobShellState} state @returns {import("./ui/menu.js").ActionGroup[]} */
-function jobMenuGroups(state) {
-  const job = state.job;
-  if (!job) return [];
-  const logAction = jobLogAction(state);
-  const loadedLog = !job.active ? logs.get(job.id) : undefined;
-  const loadedText = loadedLog?.textContent ?? "";
-  return [
-    [
-      logAction,
-      loadedLog ? {
-        label: "Copy log",
-        icon: "copy",
-        run: async () => {
-          const text = logs.get(job.id)?.textContent ?? loadedText;
-          if (!(await copyText(text))) throw new Error("Could not copy log");
-          notify("Copied log");
-        },
-      } : null,
-    ],
-    [
-      job.htmlUrl ? { label: "Open job on GitHub", icon: "github", href: job.htmlUrl, newTab: true } : null,
-    ],
-  ];
+    async copyLog() {
+      if (!(await copyText((logs.get(job.id) ?? shown)?.textContent ?? ""))) throw new Error("Could not copy log");
+      notify("Copied log");
+    },
+  });
 }
 
 /** Create one `.job` shell whose `<details>` and open log stay mounted across polls and sibling toggles. @param {number} jobId */
@@ -259,7 +223,7 @@ function createJobShell(jobId) {
     opened.set(jobId, section.open);
   });
   jobState.set(wrap, state);
-  return contextMenu(wrap, () => jobMenuGroups(state));
+  return contextMenu(wrap, () => (state.job ? actionsFor(state).menu : []));
 }
 
 /** Update a mounted `.job` shell in place without detaching `<details>` or an open `<pre class="log">`. @param {HTMLElement} wrap @param {any} job */
@@ -308,7 +272,7 @@ function updateJobShell(wrap, job) {
   } else {
     section.querySelector(":scope > pre.log")?.remove();
   }
-  const logAction = jobLogAction(state);
+  const { log: logAction } = actionsFor(state);
   const wantMode = !logAction ? "" : logAction.active ? "hide" : "show";
   if (state.logMode !== wantMode) {
     state.logButton?.remove();

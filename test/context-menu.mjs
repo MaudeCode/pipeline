@@ -3,7 +3,7 @@ import { box, setViewport } from "./browser-helpers.mjs";
 
 /**
  * Verify the shared right-click context menu (`ui/menu.js`) and its first use on `repositoryLink`:
- * - Right-clicking repository links on Runs, Schedules, Tokens and Webhook opens the menu at the pointer and actions work.
+ * - Right-clicking a repository's link opens the menu at the pointer, and its actions work. Every page makes that link with `repositoryLink`.
  * - Corner clamping at 382 px, 951 px and 1440 px keeps the whole menu inside the window; tall menus scroll.
  * - Browser menu opens (event not defaultPrevented) in search inputs, on selected text, on Shift+right-click, and on empty space.
  * - Keyboard opening (Shift+F10 and ContextMenu key), navigation (Arrows, Home, End, first letter), Enter, Escape/Tab focus return including across a live refresh that rebuilds the DOM node.
@@ -111,53 +111,6 @@ export async function checkContextMenu({ engine, origin, page, h, atRest }) {
     page.waitForURL((url) => url.pathname === "/runs" && url.searchParams.get("repository") === scheduleRepoName),
     menu.getByRole("menuitem", { name: "Runs in this repository" }).click(),
   ]);
-
-  // Runs page repositoryLink menu works.
-  const runsRepo = page.locator('#detail .facts a[href^="/runs?repository="]').first();
-  await runsRepo.waitFor();
-  await installClipboardCapture();
-  await runsRepo.click({ button: "right" });
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Copy name" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__copied), [scheduleRepoName], `${engine}: Runs repositoryLink Copy name works`);
-
-  // Tokens page repositoryLink menu works (pick a token with explicit repository list).
-  await page.goto(origin + "/tokens");
-  await page.locator("#token-list a").first().waitFor();
-  // Select the first token that renders repository links in #d-repos, or find one from the list.
-  const tokenLinks = page.locator("#token-list a");
-  const tokenCount = await tokenLinks.count();
-  let foundTokenRepo = false;
-  for (let i = 0; i < tokenCount; i++) {
-    await tokenLinks.nth(i).click();
-    await page.locator("#detail .detail-head").waitFor();
-    if ((await page.locator('#detail a[href^="/runs?repository="]').count()) > 0) {
-      foundTokenRepo = true;
-      break;
-    }
-  }
-  assert(foundTokenRepo, `${engine}: demo Tokens page has a token with a repositoryLink`);
-  await installClipboardCapture();
-  const tokenRepoLink = page.locator('#detail a[href^="/runs?repository="]').first();
-  const tokenRepoName = (await tokenRepoLink.textContent())?.trim() ?? "";
-  await tokenRepoLink.click({ button: "right" });
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Copy name" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__copied), [tokenRepoName], `${engine}: Tokens repositoryLink Copy name works`);
-
-  // Webhook page repositoryLink menu works.
-  await page.goto(origin + "/webhook");
-  await page.locator('#w-hero a[href^="/runs?repository="]').first().waitFor();
-  await installClipboardCapture();
-  const webhookRepoLink = page.locator('#w-hero a[href^="/runs?repository="]').first();
-  const webhookRepoName = (await webhookRepoLink.textContent())?.trim() ?? "";
-  await webhookRepoLink.click({ button: "right" });
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Copy name" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert.deepEqual(await page.evaluate(() => /** @type {any} */ (window).__copied), [webhookRepoName], `${engine}: Webhook repositoryLink Copy name works`);
 
   // 2. Browser's own menu opens (contextmenu not defaultPrevented and no custom menu):
   //    in a search box, on selected text, on Shift+right-click, and on empty space.
