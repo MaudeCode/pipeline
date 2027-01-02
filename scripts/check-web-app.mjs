@@ -47,17 +47,23 @@ const sizes = [[382, 580], [594, 368], [385, 571], [669, 867], [951, 585], [1440
  */
 const CASE_LIMIT_MS = 60_000;
 
-/** Each case owns its browser, server, fake GitHub, database, cookies and clock.
- * @param {string} engine @param {import("playwright-core").Browser} browser
+/**
+ * The cases where things move as they do for most people: menus, dialogs, dropdown lists, panes and the Duo app's slides.
+ * The rest ask for reduced motion, as waiting for each dialog to rise and each pane to fade took a quarter of their time.
+ */
+const MOVING = new Set(["context-menu", "dialogs", "combobox-place", "phone-panes", "wide-panes", "duo-slides"]);
+
+/** Each case owns its browser, server, fake GitHub, database, cookies and clock. The server and the page are made side by side.
+ * @param {string} engine @param {Promise<import("playwright-core").Browser>} launched
  * @param {string} group @param {(demo: import("../test/browser-helpers.mjs").Demo) => Promise<void>} run */
-async function check(engine, browser, group, run) {
+async function check(engine, launched, group, run) {
   /** @type {import("../test/harness").Harness | undefined} */
   let active;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => required(active).app.fetch(req) });
   const origin = `http://localhost:${server.port}`;
   /** @type {FakeOidc | undefined} */
   let provider;
-  try {
+  const serving = (async () => {
     const idp = await FakeOidc.start();
     provider = idp;
     const h = await harness({ realTime: !["release-loading", "releases", "release-menu"].includes(group), start: new Date().toISOString(), demo: true, env: {
@@ -77,17 +83,21 @@ async function check(engine, browser, group, run) {
     h.fake.runListLagMs = lag;
     // Finish the dispatch's deferred invalidation before a case opens a stream.
     await h.app.drain();
-    const context = await browser.newContext({ isMobile: true, hasTouch: true, colorScheme: "dark" });
+    return { h, idp, webhookSecret, schedule, nightlyId: nightly.body.occurrence.latestAttempt.run.id };
+  })();
+  const settled = serving.catch(() => {}); // Who waits for the page's server throws this.
+  try {
+    const browser = await launched;
+    const context = await browser.newContext({ isMobile: true, hasTouch: true, colorScheme: "dark", reducedMotion: MOVING.has(group) ? "no-preference" : "reduce" });
     /** @type {ReturnType<typeof trackPageDiagnostics> | undefined} */
     let diagnostics;
     try {
-      const page = await openSignedInPage(context, h, origin);
+      const page = await openSignedInPage(context, serving.then(({ h }) => h), origin);
       diagnostics = trackPageDiagnostics(page);
       await within(run({
-        engine, origin, out, sizes, browser, context, page, h, idp, webhookSecret,
+        engine, origin, out, sizes, browser, context, page, ...await serving,
         atRest: () => atRest(page),
         retainedAfterRefresh: selector => retainedAfterRefresh(page, selector),
-        schedule, nightlyId: nightly.body.occurrence.latestAttempt.run.id,
       }), `${engine} ${group} to finish`, CASE_LIMIT_MS);
       diagnostics.assertClean();
     } catch (error) {
@@ -97,6 +107,7 @@ async function check(engine, browser, group, run) {
       await context.close();
     }
   } finally {
+    await settled;
     server.stop(true);
     provider?.stop();
     await active?.cleanup();
@@ -193,7 +204,7 @@ const BOTH_ENGINES = new Set([
   "webhooks", "connections", "slow-visits", "background-stream", "return-to-editor", "oidc", "dialogs", "touch-menu",
   "list-grip", "pane-focus", "combobox-keys", "combobox-free-text", "combobox-place",
 ]);
-for (const group of BOTH_ENGINES) assert(groups.includes(group), `No browser case is called ${group}`);
+for (const group of [...BOTH_ENGINES, ...MOVING]) assert(groups.includes(group), `No browser case is called ${group}`);
 const [, , , selectedEngine, selectedGroup] = process.argv;
 const engines = Object.entries({ chromium, webkit }).filter(([engine]) => !selectedEngine || engine === selectedEngine);
 assert(engines.length, "Expected chromium or webkit");
@@ -206,6 +217,9 @@ const started = performance.now();
 const queue = (selectedGroup ? [selectedGroup] : groups).flatMap(group => engines
   .filter(([engine]) => selectedGroup || engine === "chromium" || BOTH_ENGINES.has(group))
   .map(([engine, type]) => ({ engine, type, group })));
+/** Browsers on their way out. The next case need not wait for them, as nothing of theirs is shared.
+ * @type {Promise<void>[]} */
+const closing = [];
 const workers = Math.min(queue.length, engines.length * Math.max(2, Math.min(4, Math.floor(availableParallelism() / 2))));
 await Promise.all(Array.from({ length: workers }, async () => {
   for (let next; (next = queue.shift());) {
@@ -215,24 +229,25 @@ await Promise.all(Array.from({ length: workers }, async () => {
     let failure;
     // A browser to itself, so a crash of WebKit's network process fails one case. On Linux that crash gives "WebKit
     // encountered an internal error" or drops the session cookie: https://github.com/microsoft/playwright/issues/42803
-    const browser = await type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
+    const launched = type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
     try {
       if (group === "webhooks") {
-        const checked = checkWebhooksWorking({ browser, engine, out, sizes });
+        const checked = checkWebhooksWorking({ browser: await launched, engine, out, sizes });
         await within(checked, `${engine} webhooks to finish`, CASE_LIMIT_MS);
       } else {
-        await check(engine, browser, group, required(cases.get(group)));
+        await check(engine, launched, group, required(cases.get(group)));
       }
     } catch (error) {
       failure = error instanceof Error ? error : new Error(String(error));
     } finally {
-      await browser.close();
+      closing.push(launched.then(browser => browser.close(), () => {})); // A failed launch has failed the case.
     }
     const ms = Math.round(performance.now() - start);
     timings.push({ engine, group, ms, failure });
     console.log(`${engine} ${group} ${failure ? "failed" : "passed"} in ${ms} ms`);
   }
 }));
+await Promise.all(closing);
 const elapsed = Math.round(performance.now() - started);
 timings.sort((a, b) => b.ms - a.ms);
 const failures = timings.flatMap(({ failure }) => failure ?? []);

@@ -41,27 +41,29 @@ export function atRest(page) {
   return page.waitForFunction(() => document.getAnimations().every((a) => a.effect?.getComputedTiming().iterations === Infinity));
 }
 
-/** Resize the viewport and wait until both `reveal.js`'s sidebar state and any sidebar width transition have settled.
+/** Resize the viewport and wait until the page has heard of it: `reveal.js`'s sidebar state, any motion it starts, and a frame more for
+ * what listens for the resize. Playwright counts the frames, as a page whose clock is paused gets none.
  * @param {import("playwright-core").Page} page @param {number} width @param {number} height */
 export async function setViewport(page, width, height) {
   await page.setViewportSize({ width, height });
-  await page.waitForFunction(([w, h]) => {
-    if (window.innerWidth !== w || window.innerHeight !== h) return false;
-    const side = document.querySelector(".side");
-    if (!(side instanceof HTMLElement) || !side.checkVisibility()) return true;
-    const tabBar = w <= 640 || h <= 480;
-    if (!tabBar) {
-      let stored = null;
-      try { stored = localStorage.getItem("side"); } catch {}
-      const expectedMode = stored ?? (w <= 1100 ? "rail" : "full");
-      if (document.documentElement.dataset.side !== expectedMode) return false;
-    }
-    const expectedWidth = tabBar ? w : document.documentElement.dataset.side === "rail" ? 64 : 224;
-    return Math.abs(side.getBoundingClientRect().width - expectedWidth) <= 1;
-  }, [width, height]);
-  // A frame later, what listens for the resize has heard of it. Playwright counts the frames, as a page whose clock is paused gets none.
-  await page.waitForFunction(seen => seen.frames++ > 0, await page.evaluateHandle(() => ({ frames: 0 })));
-  await atRest(page);
+  await page.waitForFunction(({ width: w, height: h, seen }) => {
+    const settled = () => {
+      if (window.innerWidth !== w || window.innerHeight !== h) return false;
+      if (document.getAnimations().some((a) => a.effect?.getComputedTiming().iterations !== Infinity)) return false;
+      const side = document.querySelector(".side");
+      if (!(side instanceof HTMLElement) || !side.checkVisibility()) return true;
+      const tabBar = w <= 640 || h <= 480;
+      if (!tabBar) {
+        let stored = null;
+        try { stored = localStorage.getItem("side"); } catch {}
+        const expectedMode = stored ?? (w <= 1100 ? "rail" : "full");
+        if (document.documentElement.dataset.side !== expectedMode) return false;
+      }
+      const expectedWidth = tabBar ? w : document.documentElement.dataset.side === "rail" ? 64 : 224;
+      return Math.abs(side.getBoundingClientRect().width - expectedWidth) <= 1;
+    };
+    return settled() && seen.frames++ > 0;
+  }, { width, height, seen: await page.evaluateHandle(() => ({ frames: 0 })) });
 }
 
 /** Resize the page as it stands through every size, narrow to wide, have `look` measure it and take its picture, unless `state` is null.
@@ -98,11 +100,15 @@ export async function signInPage(page, origin, token = OPERATOR_TOKEN) {
 }
 
 /** A blank page with the operator's session and its real event stream held pending. The case opens the page it is about, so none pays for another.
- * @param {import("playwright-core").BrowserContext} context @param {import("./harness").Harness} h @param {string} origin */
-export async function openSignedInPage(context, h, origin) {
-  const [name = "", value = ""] = (await h.signIn()).cookie.split("=");
-  await context.addCookies([{ name, value, url: origin }]);
-  const page = await context.newPage();
+ * @param {import("playwright-core").BrowserContext} context @param {Promise<import("./harness").Harness>} serving @param {string} origin */
+export async function openSignedInPage(context, serving, origin) {
+  const [page] = await Promise.all([
+    context.newPage(),
+    serving.then(h => h.signIn()).then(({ cookie }) => {
+      const [name = "", value = ""] = cookie.split("=");
+      return context.addCookies([{ name, value, url: origin }]);
+    }),
+  ]);
   await page.route("**/api/events*", () => {});
   return page;
 }

@@ -8,15 +8,27 @@ const MINUTE = 60_000;
 const WORKER = /** @type {string} */ (DEMO_REPOSITORIES.at(-1));
 const UNREADABLE = tagList(WORKER);
 
+/** An event stream whose page comes back at once when it ends, not after the three seconds the app asks for. @param {Response} response */
+function soonBack(response) {
+  if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) return response;
+  const soon = new TransformStream({
+    transform(chunk, out) {
+      const text = new TextDecoder().decode(chunk);
+      out.enqueue(text.startsWith("retry: ") ? new TextEncoder().encode(text.replace(/^retry: \d+/, "retry: 100")) : chunk);
+    },
+  });
+  return new Response(response.body.pipeThrough(soon), response);
+}
+
 /**
  * What webhooks that are working change in the browser: the Webhook page says whether they are, and why not, and an
  * idle page stops asking while it is told of every change. It has a server of its own, whose scheduler loop it runs.
  * @param {Pick<import("./browser-helpers.mjs").Demo, "browser" | "engine" | "out" | "sizes">} world */
 export async function checkWebhooksWorking({ browser, engine, out, sizes }) {
   const h = await harness({ realTime: true, demo: true, env: { DISPATCH_TIMEOUT_SECONDS: "10" } });
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => h.app.fetch(req) });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (req) => soonBack(await h.app.fetch(req)) });
   const origin = `http://localhost:${server.port}`;
-  const context = await browser.newContext({ colorScheme: "dark" });
+  const context = await browser.newContext({ colorScheme: "dark", reducedMotion: "reduce" });
   const loop = () => tickAndDrain(h);
   try {
     const page = await context.newPage();
