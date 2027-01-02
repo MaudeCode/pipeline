@@ -39,12 +39,13 @@ Every piece of shared UI has one implementation. Find it here and call it; if wh
 | A list's filters: the button, its panel of fields, the chips, the URL | `listFilters` | `ui/filters.js` |
 | A panel opened below its button or above it near the bottom edge | `attachPopover`, `markFilter` | `ui/popover.js` |
 | Shared right-click, long-press and keyboard context menu | `contextMenu` | `ui/menu.js` |
+| What a schedule, token, job, flag and a repository on Feature Flags offer, in their bars and menus; the page supplies the handlers | `scheduleActions`, `tokenActions`, `jobActions`, `flagMenu`, `flagRepositoryMenu` | `ui/actions.js` |
 | Repositories as filter choices, cached and fresh installed repositories with `/api/meta` metadata, the organization and repository selects that pick one, a checkbox picker for several, repository menu actions and a repository name linking to its runs | `repositoryChoices`, `installedRepositories`, `repositorySelects`, `repositoryPicker`, `repositoryActions`, `repositoryLink` | `ui/repositories.js` |
 | Feature and verified inclusion links | `flagLink`, `releaseLink` | `ui/flags.js` |
 | Build notes previews, pending launches and editor | `readEdition`, `renderEdition` | `ui/edition.js` |
 | Schedule editor modal: organization/repository selects, workflow/ref/time zone pickers, repeat builder, cron preview and save | `scheduleEditor` | `ui/schedule-editor.js` |
-| Release cut-version form, shared repository/commit/version actions, repository-scoped post-action waits, cut/public/deploy confirmations and add/patch dialogs | `releaseActions`, `releaseRepositoryActions`, `commitMenuActions`, `versionMenuActions`, `releaseWaits`, `waitMessage`, `publicTag`, `promotion` | `ui/release-actions.js` |
-| One dispatch on a timeline | `dispatchItem` | `ui/timeline.js` |
+| Release cut-version form, shared repository/commit/version actions, repository-scoped post-action waits, cut/public/deploy confirmations and add/patch dialogs | `releaseActions`, `releaseForm`, `releaseRepositoryActions`, `commitMenuActions`, `versionMenuActions`, `releaseWaits`, `waitMessage`, `publicTag`, `promotion` | `ui/release-actions.js` |
+| One dispatch on a timeline, what its menu offers | `dispatchItem`, `reviewActions`, `dispatchMenuGroups` | `ui/timeline.js` |
 | API calls and selection-scoped read cancellation (re-exported by `lib/api.js`) | `api`, `readGroup` | `lib/http.js` |
 | What the page showed last visit, current-build server answers, safe first-paint fallback and fresher-copy comparison (re-exported by `lib/api.js`) | `recall`, `keep`, `recallAnswer`, `keepAnswer`, `newer`, `paintKept` | `lib/cache.js` |
 | Page start, SSE live reload (`refresh(undefined, true)` skips saved answers), confirmed revision writes with one retry using the same receipt, and adaptive GitHub polling (re-exported by `lib/api.js`) | `start`, `refresh`, `following`, `saveRevision` | `lib/live.js` |

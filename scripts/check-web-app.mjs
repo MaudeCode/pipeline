@@ -1,6 +1,6 @@
 // Run with Bun so the disposable API harness can be imported. Browser binaries belong to Playwright.
 import { checkAnswerAge } from "../test/answer-age.mjs";
-import { atRest, required, retainedAfterRefresh, signInDemoPage, trackPageDiagnostics } from "../test/browser-helpers.mjs";
+import { atEverySize, atRest, openSignedInPage, required, retainedAfterRefresh, trackPageDiagnostics } from "../test/browser-helpers.mjs";
 import { checkConnections } from "../test/connections-page.mjs";
 import { checkContextMenu } from "../test/context-menu.mjs";
 import { checkDialogPopover } from "../test/dialog-popover.mjs";
@@ -11,7 +11,7 @@ import * as controls from "../test/interactive-controls.mjs";
 import { checkLiveEvents, checkLiveRefreshes } from "../test/live-events.mjs";
 import { checkOidcFlows } from "../test/oidc-flows.mjs";
 import { checkRelay, checkRelayPages } from "../test/relay-page.mjs";
-import { checkReleaseFlows } from "../test/release-flows.mjs";
+import { checkReleaseFlows, checkReleaseLoading } from "../test/release-flows.mjs";
 import { checkReleaseMenu } from "../test/release-menu.mjs";
 import { checkReturnReads } from "../test/return-reads.mjs";
 import { checkRunActions } from "../test/run-actions.mjs";
@@ -23,7 +23,7 @@ import { checkSettingsMenu } from "../test/settings-menu.mjs";
 import * as slow from "../test/slow-github.mjs";
 import { checkStateRaces } from "../test/state-races.mjs";
 import { checkTouchMenu } from "../test/touch-menu.mjs";
-import { checkViewportMatrix } from "../test/viewport-matrix.mjs";
+import * as layout from "../test/viewport-matrix.mjs";
 import { checkWebhooksWorking } from "../test/webhooks-working.mjs";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -41,35 +41,32 @@ mkdirSync(out, { recursive: true });
 /** @type {[number, number][]} */
 const sizes = [[382, 580], [594, 368], [385, 571], [669, 867], [951, 585], [1440, 900]];
 
-/** @param {import("playwright-core").Page} page @param {string} engine @param {string} prefix @param {boolean} settle */
-const shotSizes = (page, engine, prefix, settle) => async (/** @type {string} */ state) => {
-  for (const [width, height] of sizes) {
-    await page.setViewportSize({ width, height });
-    if (settle) await atRest(page);
-    await page.screenshot({ path: `${out}/${engine}-${width}-${prefix}-${state}.png` });
-  }
-};
-
 /**
  * How long a case may take before it fails by name. Playwright gives up on its own waits after 30 seconds and says
  * what it waited for; this ends the ones it cannot, a promise in the page or in Bun that nothing settles.
  */
 const CASE_LIMIT_MS = 60_000;
 
-/** Each case owns its browser, server, fake GitHub, database, cookies and clock.
- * @param {string} engine @param {import("playwright-core").Browser} browser
+/**
+ * The cases where things move as they do for most people: menus, dialogs, dropdown lists, panes and the Duo app's slides.
+ * The rest ask for reduced motion, as waiting for each dialog to rise and each pane to fade took a quarter of their time.
+ */
+const MOVING = new Set(["context-menu", "dialogs", "combobox-place", "phone-panes", "wide-panes", "duo-slides"]);
+
+/** Each case owns its browser, server, fake GitHub, database, cookies and clock. The server and the page are made side by side.
+ * @param {string} engine @param {Promise<import("playwright-core").Browser>} launched
  * @param {string} group @param {(demo: import("../test/browser-helpers.mjs").Demo) => Promise<void>} run */
-async function check(engine, browser, group, run) {
+async function check(engine, launched, group, run) {
   /** @type {import("../test/harness").Harness | undefined} */
   let active;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => required(active).app.fetch(req) });
   const origin = `http://localhost:${server.port}`;
   /** @type {FakeOidc | undefined} */
   let provider;
-  try {
+  const serving = (async () => {
     const idp = await FakeOidc.start();
     provider = idp;
-    const h = await harness({ realTime: group !== "releases" && group !== "release-menu", start: new Date().toISOString(), demo: true, env: {
+    const h = await harness({ realTime: !["release-loading", "releases", "release-menu"].includes(group), start: new Date().toISOString(), demo: true, env: {
       DISPATCH_TIMEOUT_SECONDS: "10", PIPELINE_VERSION: "2.8.0",
       OIDC_ISSUER_URL: idp.issuer, OIDC_CLIENT_ID: idp.clientId, OIDC_CLIENT_SECRET: idp.clientSecret,
       PUBLIC_URL: origin, OIDC_ALLOWED_GROUPS: "admins",
@@ -86,18 +83,21 @@ async function check(engine, browser, group, run) {
     h.fake.runListLagMs = lag;
     // Finish the dispatch's deferred invalidation before a case opens a stream.
     await h.app.drain();
-    const context = await browser.newContext({ isMobile: true, hasTouch: true, colorScheme: "dark" });
+    return { h, idp, webhookSecret, schedule, nightlyId: nightly.body.occurrence.latestAttempt.run.id };
+  })();
+  const settled = serving.catch(() => {}); // Who waits for the page's server throws this.
+  try {
+    const browser = await launched;
+    const context = await browser.newContext({ isMobile: true, hasTouch: true, colorScheme: "dark", reducedMotion: MOVING.has(group) ? "no-preference" : "reduce" });
     /** @type {ReturnType<typeof trackPageDiagnostics> | undefined} */
     let diagnostics;
     try {
-      const page = await context.newPage();
+      const page = await openSignedInPage(context, serving.then(({ h }) => h), origin);
       diagnostics = trackPageDiagnostics(page);
-      await signInDemoPage(page, origin);
       await within(run({
-        engine, origin, out, sizes, browser, context, page, h, idp, webhookSecret,
+        engine, origin, out, sizes, browser, context, page, ...await serving,
         atRest: () => atRest(page),
         retainedAfterRefresh: selector => retainedAfterRefresh(page, selector),
-        schedule, nightlyId: nightly.body.occurrence.latestAttempt.run.id,
       }), `${engine} ${group} to finish`, CASE_LIMIT_MS);
       diagnostics.assertClean();
     } catch (error) {
@@ -107,14 +107,14 @@ async function check(engine, browser, group, run) {
       await context.close();
     }
   } finally {
+    await settled;
     server.stop(true);
     provider?.stop();
     await active?.cleanup();
   }
 }
 
-// Start the long journeys first. The remaining workers take one viewport at a
-// time, so adding a size never increases the number of browsers or active cases.
+// Start the long journeys first.
 /** @type {Map<string, (demo: import("../test/browser-helpers.mjs").Demo) => Promise<void>>} */
 const cases = new Map([
   ["slow-visits", slow.checkSlowVisits],
@@ -127,12 +127,14 @@ const cases = new Map([
   ["live", checkLiveEvents],
   ["runs", checkRunsWebhook],
 ]);
-for (const size of sizes) {
-  const name = String(size[0]);
-  assert(!cases.has(name), `Duplicate viewport or case ${name}`);
-  cases.set(name, demo => checkViewportMatrix(demo, size));
-}
-// Keep short cases at the end to fill gaps as workers finish the viewport tour.
+// Each resizes what it shows through every size, so a size is checked without another browser or visit.
+cases.set("page-sizes", layout.checkPageSizes);
+cases.set("list-sizes", layout.checkListSizes);
+cases.set("release-sizes", layout.checkReleaseSizes);
+cases.set("form-sizes", layout.checkFormSizes);
+cases.set("phone-panes", layout.checkPhonePanes);
+cases.set("wide-panes", layout.checkWidePanes);
+// Keep short cases at the end to fill gaps as workers finish the long ones.
 cases.set("oidc", checkOidcFlows);
 cases.set("dialogs", checkDialogPopover);
 cases.set("context-menu", checkContextMenu);
@@ -146,6 +148,8 @@ cases.set("run-actions", checkRunActions);
 cases.set("run-jobs", controls.checkRunJobs);
 cases.set("token-editor", controls.checkTokenEditor);
 cases.set("release-versions", controls.checkReleaseVersions);
+cases.set("release-states", controls.checkReleaseStates);
+cases.set("filters", controls.checkFilters);
 cases.set("history-reasons", controls.checkHistoryReasons);
 cases.set("sidebar-names", controls.checkSidebarNames);
 cases.set("list-grip", controls.checkListGrip);
@@ -161,10 +165,11 @@ cases.set("release-builds", controls.checkReleaseBuilds);
 cases.set("release-removal", controls.checkReleaseRemoval);
 cases.set("relay", checkRelay);
 cases.set("relay-pages", checkRelayPages);
+cases.set("release-loading", checkReleaseLoading);
 cases.set("releases", checkReleaseFlows);
 cases.set("release-menu", checkReleaseMenu);
-cases.set("flag-import", ({ page, origin, engine }) => checkFlagImport(page, origin, shotSizes(page, engine, "flag", false)));
-cases.set("connections", ({ page, origin, h, engine }) => checkConnections(page, origin, h, shotSizes(page, engine, "connections", true)));
+cases.set("flag-import", demo => checkFlagImport(demo.page, demo.origin, state => atEverySize(demo, `flag-${state}`)));
+cases.set("connections", demo => checkConnections(demo.page, demo.origin, demo.h, state => atEverySize(demo, `connections-${state}`)));
 cases.set("flag-history", ({ page, origin }) => checkFlagHistory(page, origin));
 cases.set("flags", ({ page, origin }) => checkFlags(page, origin));
 cases.set("duo-recovery", duo.checkDuoRecovery);
@@ -195,11 +200,11 @@ assert.equal(new Set(groups).size, groups.length, "Browser case names must be un
  * them alone. Naming the engine and the case runs any of them in WebKit.
  */
 const BOTH_ENGINES = new Set([
-  ...sizes.map(([width]) => String(width)), ...groups.filter(group => group.startsWith("duo-")),
+  ...groups.filter(group => group.startsWith("duo-") || group.endsWith("-sizes") || group.endsWith("-panes")),
   "webhooks", "connections", "slow-visits", "background-stream", "return-to-editor", "oidc", "dialogs", "touch-menu",
   "list-grip", "pane-focus", "combobox-keys", "combobox-free-text", "combobox-place",
 ]);
-for (const group of BOTH_ENGINES) assert(groups.includes(group), `No browser case is called ${group}`);
+for (const group of [...BOTH_ENGINES, ...MOVING]) assert(groups.includes(group), `No browser case is called ${group}`);
 const [, , , selectedEngine, selectedGroup] = process.argv;
 const engines = Object.entries({ chromium, webkit }).filter(([engine]) => !selectedEngine || engine === selectedEngine);
 assert(engines.length, "Expected chromium or webkit");
@@ -212,6 +217,9 @@ const started = performance.now();
 const queue = (selectedGroup ? [selectedGroup] : groups).flatMap(group => engines
   .filter(([engine]) => selectedGroup || engine === "chromium" || BOTH_ENGINES.has(group))
   .map(([engine, type]) => ({ engine, type, group })));
+/** Browsers on their way out. The next case need not wait for them, as nothing of theirs is shared.
+ * @type {Promise<void>[]} */
+const closing = [];
 const workers = Math.min(queue.length, engines.length * Math.max(2, Math.min(4, Math.floor(availableParallelism() / 2))));
 await Promise.all(Array.from({ length: workers }, async () => {
   for (let next; (next = queue.shift());) {
@@ -221,24 +229,25 @@ await Promise.all(Array.from({ length: workers }, async () => {
     let failure;
     // A browser to itself, so a crash of WebKit's network process fails one case. On Linux that crash gives "WebKit
     // encountered an internal error" or drops the session cookie: https://github.com/microsoft/playwright/issues/42803
-    const browser = await type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
+    const launched = type.launch(engine === "chromium" && process.env.CHROME ? { executablePath: process.env.CHROME } : {});
     try {
       if (group === "webhooks") {
-        const checked = checkWebhooksWorking(browser, sizes, (state, width) => `${out}/${engine}-${width}-webhook-${state}.png`);
+        const checked = checkWebhooksWorking({ browser: await launched, engine, out, sizes });
         await within(checked, `${engine} webhooks to finish`, CASE_LIMIT_MS);
       } else {
-        await check(engine, browser, group, required(cases.get(group)));
+        await check(engine, launched, group, required(cases.get(group)));
       }
     } catch (error) {
       failure = error instanceof Error ? error : new Error(String(error));
     } finally {
-      await browser.close();
+      closing.push(launched.then(browser => browser.close(), () => {})); // A failed launch has failed the case.
     }
     const ms = Math.round(performance.now() - start);
     timings.push({ engine, group, ms, failure });
     console.log(`${engine} ${group} ${failure ? "failed" : "passed"} in ${ms} ms`);
   }
 }));
+await Promise.all(closing);
 const elapsed = Math.round(performance.now() - started);
 timings.sort((a, b) => b.ms - a.ms);
 const failures = timings.flatMap(({ failure }) => failure ?? []);

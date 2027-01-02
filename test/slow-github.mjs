@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { firstView, required, setVisibility } from "./browser-helpers.mjs";
 
-/** A desktop browser that has kept nothing, against a GitHub that takes its usual 250 ms and a server that has saved nothing.
+/** A desktop browser, against a GitHub that takes its usual 250 ms and a server that has saved nothing.
  * @param {import("./browser-helpers.mjs").Demo} demo */
 async function startSlow({ page, h, nightlyId }) {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.evaluate(() => localStorage.clear());
   h.fake.latencyMs = 250;
   // The demo Nightly would otherwise finish mid-poll and legitimately replace the list.
   h.fake.completeRun(nightlyId);

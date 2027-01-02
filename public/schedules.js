@@ -1,4 +1,5 @@
 // @ts-check
+import { scheduleActions } from "./ui/actions.js";
 import { confirmAction } from "./ui/confirm.js";
 import { repositoryChoices, repositoryLink } from "./ui/repositories.js";
 import { listFilters } from "./ui/filters.js";
@@ -99,96 +100,53 @@ async function withSchedule(name, call) {
   }
 }
 
-/** Primary actions for a schedule, shared between the detail bar (`actionButton`) and `contextMenu`.
- * @param {any} s
- * @returns {[import("./ui/elements.js").Action, import("./ui/elements.js").Action, import("./ui/elements.js").Action, import("./ui/elements.js").Action]} */
-function scheduleActions(s) {
+/** What a schedule's detail bar and menu offer, acting on its live state. @param {any} s */
+function actionsFor(s) {
   const { id, name } = s;
   const wantEnabled = !s.enabled;
-  return [
-    {
-      label: "Run now",
-      icon: "zap",
-      run: async () => {
-        const current = liveSchedule(id, name);
-        const { occurrence } = await withSchedule(current.name, () => api("POST", `/api/schedules/${id}/trigger`));
-        notify(`${current.name}: ${occurrence.summary.label}`, occurrence.summary.tone === "error");
-        await refresh();
-      },
+  return scheduleActions(s, {
+    async trigger() {
+      const current = liveSchedule(id, name);
+      const { occurrence } = await withSchedule(current.name, () => api("POST", `/api/schedules/${id}/trigger`));
+      notify(`${current.name}: ${occurrence.summary.label}`, occurrence.summary.tone === "error");
+      await refresh();
     },
-    {
-      label: s.enabled ? "Pause" : "Resume",
-      icon: s.enabled ? "pause" : "play",
-      run: async () => {
-        const current = liveSchedule(id, name);
-        if (current.enabled === wantEnabled) {
-          notify(`${current.name} is already ${wantEnabled ? "active" : "paused"}`);
-          return;
-        }
-        await withSchedule(current.name, () => api("POST", `/api/schedules/${id}/${wantEnabled ? "resume" : "pause"}`));
-        await refresh();
-      },
+    async toggle() {
+      const current = liveSchedule(id, name);
+      if (current.enabled === wantEnabled) {
+        notify(`${current.name} is already ${wantEnabled ? "active" : "paused"}`);
+        return;
+      }
+      await withSchedule(current.name, () => api("POST", `/api/schedules/${id}/${wantEnabled ? "resume" : "pause"}`));
+      await refresh();
     },
-    {
-      label: "Edit",
-      icon: "pencil",
-      run: async () => {
-        editor.open(liveSchedule(id, name));
-      },
+    async edit() {
+      editor.open(liveSchedule(id, name));
     },
-    {
-      label: "Delete",
-      icon: "trash-2",
-      danger: true,
-      run: async () => {
-        const current = liveSchedule(id, name);
-        if (!(await confirmAction({ title: `Delete ${current.name}?`, body: "The schedule and its dispatch history are removed. Runs it started stay on GitHub.", action: "Delete", danger: true }))) return;
-        const confirmed = liveSchedule(id, current.name);
-        await withSchedule(confirmed.name, () => api("DELETE", `/api/schedules/${id}`));
-        notify(`Deleted ${confirmed.name}`);
-        if (split.selected === String(id)) split.choose(null);
-        await refresh();
-      },
+    async duplicate() {
+      editor.duplicate(liveSchedule(id, name));
     },
-  ];
+    async copyCron() {
+      const current = liveSchedule(id, name);
+      if (!(await copyText(current.cron))) throw new Error("Could not copy cron expression");
+      notify(`Copied ${current.cron}`);
+    },
+    async remove() {
+      const current = liveSchedule(id, name);
+      if (!(await confirmAction({ title: `Delete ${current.name}?`, body: "The schedule and its dispatch history are removed. Runs it started stay on GitHub.", action: "Delete", danger: true }))) return;
+      const confirmed = liveSchedule(id, current.name);
+      await withSchedule(confirmed.name, () => api("DELETE", `/api/schedules/${id}`));
+      notify(`Deleted ${confirmed.name}`);
+      if (split.selected === String(id)) split.choose(null);
+      await refresh();
+    },
+  });
 }
 
-/** Context menu groups for schedule `id`, read from its live state when the menu opens.
- * @param {number} id @returns {import("./ui/menu.js").ActionGroup[]} */
+/** Context menu groups for schedule `id`, read from its live state when the menu opens. @param {number} id */
 function scheduleMenu(id) {
   const s = scheduleById(id);
-  if (!s) return [];
-  const [run, toggle, edit, remove] = scheduleActions(s);
-  return [
-    [
-      run,
-      toggle,
-      { ...edit, label: "Edit…" },
-      {
-        label: "Duplicate…",
-        icon: "copy",
-        run: async () => {
-          editor.duplicate(liveSchedule(id, s.name));
-        },
-      },
-    ],
-    [
-      { label: "History of this schedule", icon: "history", href: `/history?schedule=${s.id}` },
-      { label: "Runs in this repository", icon: "activity", href: `/runs?${new URLSearchParams({ repository: s.repository })}` },
-    ],
-    [
-      {
-        label: "Copy cron expression",
-        icon: "copy",
-        run: async () => {
-          const current = liveSchedule(id, s.name);
-          if (!(await copyText(current.cron))) throw new Error("Could not copy cron expression");
-          notify(`Copied ${current.cron}`);
-        },
-      },
-    ],
-    [{ ...remove, label: "Delete…" }],
-  ];
+  return s ? actionsFor(s).menu : [];
 }
 
 /** Schedules by next run, soonest first; paused ones last. */
@@ -252,7 +210,7 @@ function renderDetail() {
 
 /** @param {any} s @param {import("./lib/api.js").FullRead | null} [initialRead] */
 function buildDetail(s, initialRead = null) {
-  const head = detailHead(s.name, `${s.repository} · ${s.workflow} @ ${s.ref}`, ...scheduleActions(s).map((action) => actionButton(action)));
+  const head = detailHead(s.name, `${s.repository} · ${s.workflow} @ ${s.ref}`, ...actionsFor(s).bar.map((action) => actionButton(action)));
   contextMenu(head, () => scheduleMenu(s.id));
   const heroEl = el("div", undefined, "hero");
   heroEl.append(

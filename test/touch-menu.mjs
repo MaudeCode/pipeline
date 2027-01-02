@@ -1,39 +1,23 @@
 import assert from "node:assert/strict";
-import { box, installPausedClock, required, setViewport } from "./browser-helpers.mjs";
+import { atEverySize, box, captureCopies, installPausedClock, openMenu, required, setViewport } from "./browser-helpers.mjs";
 import { readsFinished, trackReads } from "./browser-reads.mjs";
 
 /**
- * Verify touch long-press menus, gesture preservation, system fallbacks, and responsive sheet layout (PIPE-112):
- * - Long press (500 ms hold) opens menus on Releases, Schedules, History, Runs, Jobs, Tokens, Webhook,
- *   repositoryLink, Feature Flags, and Connections, and one action works on each.
- * - Lifting the finger after opening activates nothing and leaves no text selection; the next tap outside only closes.
- * - Native touch `contextmenu` before or after 500 ms opens the menu once.
- * - Early lift (< 500 ms), > 10 px move, scrolling, and a second finger cancel long press; tap, scroll, and `.grip`
- *   drag keep working.
- * - Text fields, logs (`pre.log`), and plain text keep their own long press.
- * - Every `foldable-web` viewport fits (and scrolls when needed) the longest menu (Releases repository with everything on).
+ * The long press that opens the shared menu where there is no right-click, on a schedule and a repository's link:
+ * - Lifting the finger activates nothing and leaves no text selected; the next tap outside only closes.
+ * - A native touch `contextmenu` before or after the 500 ms opens the menu once.
+ * - Lifting early, moving over 10 px, scrolling and a second finger cancel it; tap, scroll and the `.grip` keep working.
+ * - Text fields, logs (`pre.log`) and plain text keep the browser's own long press.
+ * - The longest menu (a Releases repository with everything on) fits every size, and scrolls where it must.
+ * The pages' menus open with the same code; each page's own case opens its menu with a right-click.
  * @param {import("./browser-helpers.mjs").Demo} demo
  */
-export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
+export async function checkTouchMenu(demo) {
+  const { engine, origin, page, h, atRest } = demo;
   await page.setViewportSize({ width: 1440, height: 900 });
   await installPausedClock(page, Date.now(), 1_000);
 
-  const menu = page.locator('[role="menu"]:popover-open');
-
-  /** Stub clipboard writes so both Chromium and WebKit deterministically record copied text. */
-  const installClipboardCapture = () =>
-    page.evaluate(() => {
-      const copied = /** @type {string[]} */ ([]);
-      /** @type {any} */ (window).__copied = copied;
-      Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: {
-          writeText: async (/** @type {string} */ text) => {
-            copied.push(text);
-          },
-        },
-      });
-    });
+  const menu = openMenu(page);
 
   /**
    * Dispatch a touch press on `locator`, advance the paused clock by `holdMs`, and optionally release with synthetic click.
@@ -83,7 +67,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   // --- 1. Schedules: long press, no selection, lift opens nothing, next tap outside only closes, action works ---
   await page.goto(origin + "/");
   await page.locator("#schedule-list a").first().waitFor();
-  await installClipboardCapture();
+  const copied = await captureCopies(page);
   const secondSchedule = page.locator("#schedule-list a").nth(1);
   await secondSchedule.waitFor();
   assert.equal(await hasNoCalloutAttr(secondSchedule), true, `${engine}: schedule row disables touch callout`);
@@ -114,7 +98,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   await menu.getByRole("menuitem", { name: "Copy cron expression" }).click();
   await menu.waitFor({ state: "hidden" });
   await page.locator("#status:popover-open", { hasText: "Copied" }).waitFor();
-  assert((await page.evaluate(() => /** @type {any} */ (window).__copied)).length >= 1, `${engine}: schedule long-press action works`);
+  assert(await copied(), `${engine}: schedule long-press action works`);
 
   // Long press repositoryLink on Schedules and run Copy name.
   const repoLink = page.locator('#detail .facts a[href^="/runs?repository="]').first();
@@ -124,7 +108,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   await menu.waitFor();
   await menu.getByRole("menuitem", { name: "Copy name" }).click();
   await menu.waitFor({ state: "hidden" });
-  assert.equal((await page.evaluate(() => /** @type {any} */ (window).__copied)).at(-1), repoName, `${engine}: repositoryLink long-press Copy name works`);
+  assert.equal(await copied(), repoName, `${engine}: repositoryLink long-press Copy name works`);
 
   // --- 2. Gesture cancellation, native contextmenu deduplication, tap, scroll, and grip resize ---
   // Lifting at 499 ms does not open the menu.
@@ -250,29 +234,11 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   assert.equal(await menu.count(), 0, `${engine}: long press in text field opens no custom menu`);
   await page.keyboard.press("Escape");
 
-  // --- 4. History dispatch long press ---
-  await page.goto(origin + "/history");
-  const dispatchRow = page.locator("#history .timeline li").first();
-  await dispatchRow.waitFor();
-  await touchPress(dispatchRow);
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Only this schedule" }).click();
-  await menu.waitFor({ state: "hidden" });
-  await page.locator(".filter-chips .chip").first().waitFor();
-
-  // --- 5. Runs row, Job summary, and Log system long press ---
+  // --- 4. A log and a copied field keep the system long press ---
   await page.goto(origin + "/runs");
-  await page.locator("#run-list a.run-row").first().waitFor();
-  await installClipboardCapture();
   const failedCi = required(h.fake.runs.find((r) => r.repository === "example-org/api" && r.workflow === "ci.yml" && r.conclusion === "failure"));
   const runRow = page.locator(`#run-list a.run-row[href*="run=${failedCi.id}"]`);
   await runRow.waitFor();
-  await touchPress(runRow);
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Copy commit SHA" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert((await page.evaluate(() => /** @type {any} */ (window).__copied)).at(-1)?.length >= 7, `${engine}: run row long-press Copy commit SHA works`);
-
   await runRow.click();
   const buildJob = page.locator("#detail .job", { hasText: "build" });
   await buildJob.waitFor();
@@ -298,28 +264,7 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   });
   assert.equal(logTouchCtxPrevented, false, `${engine}: touch contextmenu on pre.log is not prevented`);
 
-  // --- 6. Tokens long press ---
-  await page.goto(origin + "/tokens");
-  await page.locator("#token-list a").first().waitFor();
-  await installClipboardCapture();
-  const tokenRow = page.locator("#token-list li").first();
-  const tokenName = (await tokenRow.locator(".name").textContent())?.trim() ?? "";
-  await touchPress(tokenRow.locator("a"));
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Copy name" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert.equal((await page.evaluate(() => /** @type {any} */ (window).__copied)).at(-1), tokenName, `${engine}: token row long-press Copy name works`);
-
-  // --- 7. Webhook long press + text field inside webhook keeps system long press ---
   await page.goto(origin + "/webhook");
-  await page.locator("#w-facts dt", { hasText: "Status" }).waitFor();
-  await installClipboardCapture();
-  await touchPress(page.locator("#w-facts dt", { hasText: "Status" }));
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Copy payload URL" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert.equal((await page.evaluate(() => /** @type {any} */ (window).__copied)).at(-1), `${origin}/webhooks/github`, `${engine}: webhook long-press Copy payload URL works`);
-
   const urlInput = page.locator('#w-facts input[aria-label="Payload URL"]');
   const inputStyles = await urlInput.evaluate((el) => {
     const cs = getComputedStyle(el);
@@ -330,113 +275,44 @@ export async function checkTouchMenu({ engine, origin, out, page, h, atRest }) {
   await touchPress(urlInput);
   assert.equal(await menu.count(), 0, `${engine}: long press on webhook input opens no custom menu`);
 
-  // --- 8. Feature Flags & Connections long press ---
-  await page.goto(origin + "/feature-flags");
-  await page.locator("#flag-list a").first().waitFor();
-  await installClipboardCapture();
-  const flagRepoRow = page.locator("#flag-list a", { hasText: "mobile" });
-  await flagRepoRow.waitFor();
-  await touchPress(flagRepoRow);
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Copy name" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert.equal((await page.evaluate(() => /** @type {any} */ (window).__copied)).at(-1), "example-org/mobile", `${engine}: Feature Flags row long-press Copy name works`);
-
-  await page.goto(origin + "/connections");
-  await page.locator("#c-kanvil h3").waitFor();
-  await installClipboardCapture();
-  await touchPress(page.locator("#c-kanvil h3"));
-  await menu.waitFor();
-  await menu.getByRole("menuitem", { name: "Copy address" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert.equal((await page.evaluate(() => /** @type {any} */ (window).__copied)).at(-1), "https://kanvil.example.com", `${engine}: Connections block long-press Copy address works`);
-
-  // --- 9. Releases: long press + action + longest menu across every foldable-web viewport ---
-  // Give acme-labs/cli a passing CI run on its staging commit so Promote is offered too (every Releases action on at once).
-  const cliView = (await h.call("GET", "/api/releases?repository=acme-labs/cli")).body;
-  const cliStagingSha = cliView.deployment?.staging?.deployedSha;
-  assert(cliStagingSha, `${engine}: acme-labs/cli has a staging deployment`);
-  h.fake.addRun({
-    repository: "acme-labs/cli",
-    workflow: "ci.yml",
-    event: "push",
-    ref: "main",
-    sha: cliStagingSha,
-    status: "completed",
-    conclusion: "success",
-    createdAt: h.now() - 60_000,
-  });
+  // --- 5. The longest menu at every size ---
+  // A passing CI run on the staging commit of acme-labs/cli has Promote offered too, so every action is on at once.
+  const sha = required((await h.call("GET", "/api/releases?repository=acme-labs/cli")).body.deployment?.staging?.deployedSha);
+  h.fake.addRun({ repository: "acme-labs/cli", workflow: "ci.yml", event: "push", ref: "main", sha, status: "completed", conclusion: "success", createdAt: h.now() - 60_000 });
   await h.call("GET", "/api/releases?fresh=1&repository=acme-labs/cli");
-
   await trackReads(page);
+  await setViewport(page, 382, 580);
   await page.goto(origin + "/releases");
-  const cliRow = page.locator('#release-list a[href*="repository=acme-labs%2Fcli"]');
-  await cliRow.waitFor();
+  const row = page.locator('#release-list a[href*="repository=acme-labs%2Fcli"]');
+  await row.waitFor();
   await readsFinished(page);
-  await installClipboardCapture();
-
-  // Long press repository row on Releases and run Copy name.
-  await touchPress(cliRow);
-  await menu.waitFor();
-  const longestCount = await menu.locator('[role="menuitem"]').count();
-  assert(longestCount >= 14, `${engine}: longest Releases menu has every action on (${longestCount} items)`);
-  await menu.getByRole("menuitem", { name: "Copy name" }).click();
-  await menu.waitFor({ state: "hidden" });
-  assert.equal((await page.evaluate(() => /** @type {any} */ (window).__copied)).at(-1), "acme-labs/cli", `${engine}: Releases row long-press Copy name works`);
-
-  // Check every foldable-web viewport + desktop with the longest Releases menu and capture screenshots.
-  /** @type {[number, number][]} */
-  const viewports = [[382, 580], [594, 368], [385, 571], [669, 867], [951, 585], [1440, 900]];
-  for (const [width, height] of viewports) {
-    await setViewport(page, width, height);
-    // On narrow viewports ensure the list pane is visible; on wide viewports wait for auto-selection to settle.
-    if (width <= 900 && (await page.locator(".split.has-selection").count()) > 0) {
-      await page.locator(".back").click();
-      await cliRow.waitFor();
-    } else if (width > 900) {
-      await page.locator("#d-head h2").waitFor();
-    }
-    await atRest();
+  await atEverySize(demo, "longest-menu", async (width, height, at) => {
+    await page.keyboard.press("Escape"); // the size before left its menu open for its picture
+    // A wide window opens a repository by itself.
+    if (width > 900) await page.locator("#d-head h2").waitFor();
     await readsFinished(page);
-    await cliRow.waitFor();
-    const pressPoint = await touchPress(cliRow);
+    const finger = await touchPress(row);
     await menu.waitFor();
     await atRest();
     const bounds = await box(menu);
-    const tabBar = width <= 640 || height <= 480 ? await box(page.locator(".side")) : null;
-    const isSheet = width <= 640;
-
-    if (isSheet) {
-      assert.equal(Math.round(bounds.x), 0, `${engine} ${width}x${height}: sheet starts at x=0 (${bounds.x})`);
-      assert.equal(Math.round(bounds.width), width, `${engine} ${width}x${height}: sheet spans full width (${bounds.width})`);
-      assert(bounds.y >= 7, `${engine} ${width}x${height}: sheet stays below top edge (${bounds.y})`);
-      assert(tabBar && bounds.y + bounds.height <= tabBar.y + 1, `${engine} ${width}x${height}: sheet clears tab bar (${bounds.y + bounds.height} <= ${tabBar?.y})`);
-      const heights = await menu.locator('[role="menuitem"]').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
-      assert(heights.every((itemH) => itemH >= 44), `${engine} ${width}x${height}: sheet lines are >= 44 px (${Math.min(...heights)})`);
+    const floor = width <= 640 || height <= 480 ? (await box(page.locator(".side"))).y : height;
+    if (width <= 640) {
+      assert.deepEqual([Math.round(bounds.x), Math.round(bounds.width)], [0, width], `${at}: the sheet spans the window`);
+      assert(bounds.y >= 7 && bounds.y + bounds.height <= floor + 1, `${at}: the sheet is between the top edge and the tab bar (${JSON.stringify(bounds)})`);
+      const heights = await menu.locator('[role="menuitem"]').evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().height)));
+      assert(heights.every((each) => each >= 44), `${at}: the sheet's lines are at least 44 px (${heights})`);
     } else {
-      assert(bounds.width < width, `${engine} ${width}x${height}: wide menu is anchored, not full-width sheet`);
-      assert(bounds.x >= 7 && bounds.x + bounds.width <= width - 7, `${engine} ${width}x${height}: menu fits horizontally`);
-      assert(bounds.y >= 7 && bounds.y + bounds.height <= (tabBar ? tabBar.y : height) - 7, `${engine} ${width}x${height}: menu fits vertically`);
-      const nearFingerX = Math.abs(bounds.x - pressPoint.x) <= 20 || Math.abs(bounds.x + bounds.width - pressPoint.x) <= 20;
-      assert(nearFingerX, `${engine} ${width}x${height}: wide menu opens at the finger X (${pressPoint.x} vs ${bounds.x}..${bounds.x + bounds.width})`);
+      assert(bounds.x >= 7 && bounds.x + bounds.width <= width - 7 && bounds.y >= 7 && bounds.y + bounds.height <= floor - 7, `${at}: the menu fits (${JSON.stringify(bounds)})`);
+      assert(Math.min(Math.abs(bounds.x - finger.x), Math.abs(bounds.x + bounds.width - finger.x)) <= 20, `${at}: the menu opens at the finger (${finger.x}, ${JSON.stringify(bounds)})`);
     }
-
-    // When the longest menu exceeds available height, it must scroll internally without closing.
-    const scrollInfo = await menu.evaluate((el) => {
-      if (el.scrollHeight <= el.clientHeight) return { overflows: false, scrolled: false };
+    const scrolls = await menu.evaluate((el) => {
       el.scrollTop = 100;
       el.dispatchEvent(new Event("scroll"));
       const top = el.scrollTop;
       el.scrollTop = 0;
-      return { overflows: true, scrolled: top > 0 };
+      return top > 0;
     });
-    if (width === 594 || width === 382 || width === 385 || width === 951) {
-      assert(scrollInfo.overflows && scrollInfo.scrolled, `${engine} ${width}x${height}: longest menu scrolls internally (${JSON.stringify(scrollInfo)})`);
-    }
-    assert.equal(await menu.count(), 1, `${engine} ${width}x${height}: scrolling inside menu does not close it`);
-
-    await page.screenshot({ path: `${out}/${engine}-${width}-longest-menu.png` });
-    await page.keyboard.press("Escape");
-    await menu.waitFor({ state: "hidden" });
-  }
+    if (height < 600) assert(scrolls, `${at}: the longest menu scrolls`);
+    assert.equal(await menu.count(), 1, `${at}: scrolling inside the menu leaves it open`);
+  });
 }

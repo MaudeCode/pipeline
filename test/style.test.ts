@@ -618,7 +618,9 @@ test("notify() lazily mounts #status, tracks open modal dialogs, and dismisses c
   });
 
   await withGlobals({ document: fakeDocument, window: new EventTarget(), MutationObserver: FakeMutationObserver, HTMLDialogElement: FakeDialog }, async () => {
-    const { notify } = await import("../public/ui/notify.js");
+    // A copy of its own, as a page has: another test file may have shown something with the shared one.
+    const own = "../public/ui/notify.js?own";
+    const { notify } = (await import(own)) as typeof import("../public/ui/notify.js");
 
     try {
       // Clearing before any notification does not create a mount.

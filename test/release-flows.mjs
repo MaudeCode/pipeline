@@ -3,8 +3,9 @@ import { holdRoute, installPausedClock, required, setVisibility, waitForEvents }
 import { maxConcurrentReads, readsFinished, trackReads } from "./browser-reads.mjs";
 import { deliver } from "./harness";
 
-/** @param {import("./browser-helpers.mjs").Demo} demo */
-export async function checkReleaseFlows({ engine, origin, out, context, page, h, webhookSecret, atRest }) {
+/** The reads that open Releases: the one on screen first, the rest a few at a time, and none of what is removed or was missed.
+ * @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkReleaseLoading({ engine, origin, context, h, webhookSecret }) {
   // Initial mount skips redundant GET /api/release-repositories, loads the selected repository first,
   // bounds concurrent GET /api/releases fan-out to 4, and aborts an in-flight read when its repo is removed.
   {
@@ -126,7 +127,10 @@ export async function checkReleaseFlows({ engine, origin, out, context, page, h,
       if (added) await h.call("DELETE", `/api/release-repositories?repository=${encodeURIComponent(addedRepo)}`);
     }
   }
+}
 
+/** @param {import("./browser-helpers.mjs").Demo} demo */
+export async function checkReleaseFlows({ engine, origin, out, page, h, webhookSecret, atRest }) {
   await page.setViewportSize({ width: 1440, height: 900 });
   // A row paints before its siblings finish. Advance the poll only after
   // the whole refresh has consumed its responses and scheduled the next read.
@@ -203,19 +207,12 @@ export async function checkReleaseFlows({ engine, origin, out, context, page, h,
   await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor({ timeout: 25_000 });
   await page.locator("#cut-button:not([disabled])").waitFor();
   assert.equal(await page.locator("#cut-button").textContent(), "Cut v0.5.0", `${engine}: a release followed to its failure is offered again`);
-  // Tag last, any unreleased commit can be the one released: the commit under the head has its own button,
-  // the question names that commit, and the workflow is started for it.
+  // Tag last, any unreleased commit can be the one released: the commit under the head has its own button. Its menu, which
+  // asks the same question, is followed in `release-menu`.
   const earlier = (await h.call("GET", "/api/releases?repository=acme-labs/cli")).body.commits[1];
   await page.locator("#d-commits li", { hasText: earlier.message }).getByRole("button", { name: `Release ${earlier.sha.slice(0, 7)}` }).click();
   assert.match(required(await page.locator("#ask .facts dd").nth(1).textContent()), new RegExp(earlier.sha.slice(0, 7)), `${engine}: the question names the commit that was picked`);
-  await page.locator("#ask-submit", { hasText: "Cut v0.5.0" }).click();
-  await page.locator("#d-runs p", { hasText: "Waiting for GitHub" }).waitFor();
-  await poll();
-  await page.locator("#d-runs h3", { hasText: "Releasing v0.5.0" }).waitFor();
-  assert.deepEqual(h.fake.dispatchRequests.at(-1)?.inputs, { tag: "v0.5.0", sha: earlier.sha }, `${engine}: the picked commit is the one released`);
-  h.fake.completeRun(required(h.fake.runs.findLast((r) => r.repository === "acme-labs/cli")).id, "failure");
-  await poll();
-  await page.locator("#d-runs h3", { hasText: "v0.5.0 failed" }).waitFor({ timeout: 25_000 });
+  await page.locator("#ask .actions button", { hasText: "Cancel" }).click();
   // Staging, then production: each names its commit before it starts, waits for GitHub to list its run and follows it.
   const hosted = "acme-labs/site";
   const deployment = page.locator("#d-deployment");
